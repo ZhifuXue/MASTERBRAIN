@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "buildTimestamp": 1797191968,
   "buildTimeISO": "2026-12-13T19:59:28Z",
-  "commit": "bcfa5e7",
+  "commit": "847fd81",
   "portalUrl": "https://evergreen-8b.vercel.app/masterbrain",
   "githubUrl": "https://github.com/ZhifuXue/MASTERBRAIN",
   "driveFolderUrl": "https://drive.google.com/drive/folders/1soCTmNIgY80EvV2vxYw6aOB4M3kMSNG7",
@@ -61,8 +61,8 @@
       "url": "https://drive.usercontent.google.com/download?id=1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu&export=download&confirm=t",
       "portalDownloadUrl": "https://evergreen-8b.vercel.app/masterbrain/download/source",
       "driveViewUrl": "https://drive.google.com/file/d/1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu/view",
-      "sizeBytes": 1047355,
-      "sha256": "0ddb4b5049d3ff7963b2acb20e2b1487af7a74f36ea11c662e7baa59d3735b3e"
+      "sizeBytes": 1047367,
+      "sha256": "d0ebf506b9009f7d7f8359e758c4f31264d13f0574dc2caa785ed2546cb6eed2"
     }
   }
 }
