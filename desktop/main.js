@@ -433,8 +433,8 @@ function createWindow() {
 
   const winIcon64 = path.join(__dirname, 'assets', 'icon-64.png');
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 860,
+    width: 1280,
+    height: 800,
     minWidth: 960,
     minHeight: 620,
     title: 'MASTERBRAIN',
@@ -448,6 +448,7 @@ function createWindow() {
       spellcheck: false,
       backgroundThrottling: true,
       v8CacheOptions: 'none',
+      enableWebSQL: false,
       additionalArguments: [`--jetlite-port=${corePort}`, `--jetlite-token=${sessionToken}`],
     },
   });
@@ -473,19 +474,22 @@ function createWindow() {
     mainWindow.loadURL(`http://127.0.0.1:5173/?port=${corePort}&token=${sessionToken}`);
   }
 
-  // Run an initial memory trim shortly after first paint so startup V8 parse temporaries are freed
+  // Run post-hydration memory trim once initial React mount + /api/workspace fetches settle (~850ms)
   mainWindow.webContents.once('did-finish-load', () => {
     setTimeout(async () => {
       try {
         await session.defaultSession.clearCache();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('jetlite:trim-renderer');
+          await mainWindow.webContents
+            .executeJavaScript(
+              'fetch("/api/system/gc", { method: "POST", headers: { "X-JetLite-Token": window.jetlite?.token || "" } }).catch(() => {}); if (typeof window.gc === "function") { window.gc(); window.gc(); } true;'
+            )
+            .catch(() => {});
+        }
         if (typeof global.gc === 'function') {
           global.gc();
           global.gc();
-        }
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          await mainWindow.webContents
-            .executeJavaScript('if (typeof window.gc === "function") { window.gc(); window.gc(); } true;')
-            .catch(() => {});
         }
       } catch {}
 
@@ -496,7 +500,7 @@ function createWindow() {
           e2eMod.run({ app, mainWindow, corePort, sessionToken, computePrivateMemoryMB });
         }
       }
-    }, 450);
+    }, 850);
   });
 
   mainWindow.on('closed', () => {
@@ -629,9 +633,11 @@ ipcMain.handle('metrics:trim', async () => {
   } catch {}
   try {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.webContents.executeJavaScript('if (typeof window.gc === "function") window.gc();');
+      mainWindow.webContents.send('jetlite:trim-renderer');
+      await mainWindow.webContents.executeJavaScript('if (typeof window.gc === "function") { window.gc(); window.gc(); } true;');
     }
     if (typeof global.gc === 'function') {
+      global.gc();
       global.gc();
     }
   } catch {}
@@ -645,9 +651,16 @@ app.on('open-file', (event, filePath) => {
 
 app.whenReady().then(async () => {
   try {
+    try {
+      session.defaultSession.setSpellCheckerEnabled(false);
+    } catch {}
     const cliArg = process.argv.find((a, i) => i >= (app.isPackaged ? 1 : 2) && !a.startsWith('-') && fs.existsSync(a) && !process.env.MASTERBRAIN_E2E_SCRIPT);
     await startCoreBackend(pendingOpenPath || cliArg || '');
-    buildAppMenu();
+    if (process.platform === 'darwin') {
+      buildAppMenu();
+    } else {
+      Menu.setApplicationMenu(null);
+    }
     createWindow();
   } catch (err) {
     dialog.showErrorBox('MASTERBRAIN Core Startup Error', String(err));

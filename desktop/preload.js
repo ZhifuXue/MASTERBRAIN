@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 function getArg(prefix) {
   const found = process.argv.find((a) => a.startsWith(prefix));
@@ -7,6 +7,16 @@ function getArg(prefix) {
 
 const port = getArg('--jetlite-port=');
 const token = getArg('--jetlite-token=');
+
+ipcRenderer.on('jetlite:trim-renderer', () => {
+  try {
+    webFrame.clearCache();
+    if (typeof window.gc === 'function') {
+      window.gc();
+      window.gc();
+    }
+  } catch {}
+});
 
 contextBridge.exposeInMainWorld('jetlite', {
   apiBase: port ? `http://127.0.0.1:${port}` : '',

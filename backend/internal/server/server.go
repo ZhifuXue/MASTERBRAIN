@@ -49,7 +49,16 @@ func New(initialWorkspace, token, staticDir string) *Server {
 	_ = mime.AddExtensionType(".js", "application/javascript; charset=utf-8")
 	_ = mime.AddExtensionType(".mjs", "application/javascript; charset=utf-8")
 	_ = mime.AddExtensionType(".css", "text/css; charset=utf-8")
+	_ = mime.AddExtensionType(".html", "text/html; charset=utf-8")
+	_ = mime.AddExtensionType(".htm", "text/html; charset=utf-8")
+	_ = mime.AddExtensionType(".md", "text/markdown; charset=utf-8")
 	_ = mime.AddExtensionType(".svg", "image/svg+xml")
+	_ = mime.AddExtensionType(".png", "image/png")
+	_ = mime.AddExtensionType(".jpg", "image/jpeg")
+	_ = mime.AddExtensionType(".jpeg", "image/jpeg")
+	_ = mime.AddExtensionType(".gif", "image/gif")
+	_ = mime.AddExtensionType(".webp", "image/webp")
+	_ = mime.AddExtensionType(".ico", "image/x-icon")
 	_ = mime.AddExtensionType(".wasm", "application/wasm")
 	_ = mime.AddExtensionType(".json", "application/json; charset=utf-8")
 	_ = mime.AddExtensionType(".ttf", "font/ttf")
@@ -208,6 +217,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ai/apply-plan", s.handleAIApplyPlan)
 	mux.HandleFunc("/api/ai/checkpoints", s.handleAICheckpoints)
 	mux.HandleFunc("/api/ai/rollback", s.handleAIRollback)
+
+	// WebStorm & Markdown Built-in Workspace Live Preview Server
+	mux.HandleFunc("/api/preview/raw", s.handlePreviewRaw)
+	mux.HandleFunc("/preview/", s.handleWorkspacePreview)
 
 	// Optional static frontend serving
 	if s.StaticDir != "" {
@@ -2381,6 +2394,128 @@ func (s *Server) handleAIRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, res)
 }
+
+// ==================== WEBSTORM & MARKDOWN LIVE WORKSPACE PREVIEW SERVER ====================
+
+// handlePreviewRaw streams an image, SVG, or asset referenced by Markdown or opened as an Image Tab.
+// Auth is enforced by corsAndAuth via X-JetLite-Token header or ?token=<sessionToken>.
+func (s *Server) handlePreviewRaw(w http.ResponseWriter, r *http.Request) {
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	baseDir := strings.TrimSpace(r.URL.Query().Get("base"))
+	if rawPath == "" {
+		writeError(w, http.StatusBadRequest, "missing path")
+		return
+	}
+
+	var target string
+	if filepath.IsAbs(rawPath) {
+		target = filepath.Clean(rawPath)
+	} else {
+		anchor := s.WS.Root()
+		if baseDir != "" && filepath.IsAbs(baseDir) {
+			anchor = baseDir
+		}
+		if anchor == "" {
+			writeError(w, http.StatusBadRequest, "no workspace or base directory")
+			return
+		}
+		target = filepath.Clean(filepath.Join(anchor, filepath.FromSlash(rawPath)))
+	}
+
+	st, err := os.Stat(target)
+	if err != nil || st.IsDir() {
+		writeError(w, http.StatusNotFound, "asset not found")
+		return
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "asset not readable")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
+}
+
+// handleWorkspacePreview serves workspace files under /preview/<token>/<workspace-rel-path>
+// (matching WebStorm's built-in http://localhost:63342/<project>/<file> preview server)
+// so relative <link href="./style.css">, <script type="module" src="./app.js">, and <img src="../logo.svg">
+// resolve naturally while strictly enforcing sessionToken and workspace directory confinement.
+func (s *Server) handleWorkspacePreview(w http.ResponseWriter, r *http.Request) {
+	trimmed := strings.TrimPrefix(r.URL.Path, "/preview/")
+	slashIdx := strings.IndexByte(trimmed, '/')
+	var tok, rawRel string
+	if slashIdx < 0 {
+		tok = trimmed
+		rawRel = ""
+	} else {
+		tok = trimmed[:slashIdx]
+		rawRel = trimmed[slashIdx+1:]
+	}
+
+	if s.Token != "" && tok != s.Token {
+		writeError(w, http.StatusUnauthorized, "unauthorized preview token")
+		return
+	}
+
+	wsRoot := strings.TrimSpace(s.WS.Root())
+	if wsRoot == "" {
+		writeError(w, http.StatusNotFound, "no active workspace")
+		return
+	}
+	absRoot, err := filepath.Abs(wsRoot)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	decodedRel, err := url.PathUnescape(rawRel)
+	if err != nil {
+		decodedRel = rawRel
+	}
+	cleanRel := strings.TrimPrefix(path.Clean("/"+decodedRel), "/")
+	target := filepath.Join(absRoot, filepath.FromSlash(cleanRel))
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid preview path")
+		return
+	}
+
+	relCheck, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		writeError(w, http.StatusForbidden, "path outside workspace")
+		return
+	}
+
+	st, err := os.Stat(absTarget)
+	if err == nil && st.IsDir() {
+		if !strings.HasSuffix(r.URL.Path, "/") {
+			http.Redirect(w, r, r.URL.Path+"/", http.StatusTemporaryRedirect)
+			return
+		}
+		indexCand := filepath.Join(absTarget, "index.html")
+		if ist, ierr := os.Stat(indexCand); ierr == nil && !ist.IsDir() {
+			absTarget = indexCand
+			st = ist
+		} else {
+			writeError(w, http.StatusNotFound, "index.html not found in directory")
+			return
+		}
+	} else if err != nil {
+		writeError(w, http.StatusNotFound, "preview target not found")
+		return
+	}
+
+	f, err := os.Open(absTarget)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "preview target not readable")
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
+}
+
 
 
 

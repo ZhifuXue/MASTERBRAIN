@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   ChevronDown, ChevronRight, File, Folder, FolderOpen,
   FilePlus, FolderPlus, RefreshCw, Eye, EyeOff, Crosshair, ChevronsDownUp, DownloadCloud
@@ -7,7 +7,8 @@ import { api } from '../../api/client';
 import { FileNode, GitFileStatus } from '../../types';
 import { fmtShortcut } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
-import { NewItemModal } from '../modals/NewItemModal';
+
+const NewItemModal = lazy(() => import('../modals/NewItemModal').then((m) => ({ default: m.NewItemModal })));
 
 interface ProjectTreeProps {
   workspaceRoot: string;
@@ -18,6 +19,7 @@ interface ProjectTreeProps {
   gitFiles: GitFileStatus[];
   onOpenFile: (path: string) => void;
   onOpenSplitFile?: (path: string) => void;
+  onOpenLivePreview?: (path: string) => void;
   onComparePath: (path: string, isDir: boolean) => void;
   onGitDiffFile?: (relPath: string) => void;
   onGitHistoryFile?: (relPath: string) => void;
@@ -57,6 +59,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   gitFiles,
   onOpenFile,
   onOpenSplitFile,
+  onOpenLivePreview,
   onComparePath,
   onGitDiffFile,
   onGitHistoryFile,
@@ -365,6 +368,14 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                   <span>Open in Split Right</span>
                 </div>
               )}
+              {onOpenLivePreview &&
+                ['md', 'mdx', 'markdown', 'html', 'htm', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'csv', 'tsv', 'json', 'yaml', 'yml', 'css', 'jsx', 'tsx', 'vue'].includes(
+                  (ctxMenu.node.extension || '').toLowerCase()
+                ) && (
+                  <div className="ctx-item" onClick={() => { onOpenLivePreview(ctxMenu.node.path); setCtxMenu(null); }}>
+                    <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>⚡ Open Live Preview (WebStorm / MD)</span>
+                  </div>
+                )}
               {(ctxMenu.node.extension === 'py' || ctxMenu.node.extension === 'sh' || ctxMenu.node.name === 'pom.xml') && onRunFile && (
                 <div className="ctx-item" onClick={() => { onRunFile(ctxMenu.node); setCtxMenu(null); }}>
                   <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ Run '{ctxMenu.node.name}'</span>
@@ -410,26 +421,30 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         </div>
       )}
 
-      <NewItemModal
-        open={createModal.open}
-        initialIsDir={createModal.isDir}
-        baseDir={createModal.baseDir}
-        workspaceRoot={workspaceRoot}
-        defaultProjectsDir={defaultProjectsDir}
-        onClose={() => setCreateModal((prev) => ({ ...prev, open: false }))}
-        onCreateScratch={onCreateScratch}
-        onCreated={async ({ createdPath, isDir, openedWorkspace }) => {
-          if (openedWorkspace && onWorkspaceOpened) {
-            await onWorkspaceOpened(openedWorkspace);
-          } else {
-            await loadRoot();
-          }
-          if (!isDir) {
-            onOpenFile(createdPath);
-          }
-          onRefreshGit();
-        }}
-      />
+      {createModal.open && (
+        <Suspense fallback={null}>
+          <NewItemModal
+            open={createModal.open}
+            initialIsDir={createModal.isDir}
+            baseDir={createModal.baseDir}
+            workspaceRoot={workspaceRoot}
+            defaultProjectsDir={defaultProjectsDir}
+            onClose={() => setCreateModal((prev) => ({ ...prev, open: false }))}
+            onCreateScratch={onCreateScratch}
+            onCreated={async ({ createdPath, isDir, openedWorkspace }) => {
+              if (openedWorkspace && onWorkspaceOpened) {
+                await onWorkspaceOpened(openedWorkspace);
+              } else {
+                await loadRoot();
+              }
+              if (!isDir) {
+                onOpenFile(createdPath);
+              }
+              onRefreshGit();
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

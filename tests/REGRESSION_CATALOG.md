@@ -26,6 +26,7 @@
 - **TC-050..053**: `GET/POST/DELETE /api/run/configs` persists user Run/Debug Configurations and `POST /api/run/stream` streams real command output.
 - **TC-060..065**: `GET /api/ai/providers` exposes verified `https://` `consoleUrl` / `webChatUrl` across all cloud & CLI providers; `POST /api/ai/models` pulls live models from upstream `/v1/models` HTTP endpoint and caches them; `DELETE /api/ai/providers` resets/deletes providers; `POST /api/system/open-url` validates HTTP(S) URLs and rejects unsafe schemes (`javascript:`, `file:`).
 - **TC-070**: `/ws/terminal` real PTY WebSocket echoes interactive shell output and processes Backspace (`\x7f`) line-editing properly.
+- **TC-075..078**: `/preview/<token>/<workspace-rel-path>` serves workspace HTML/CSS/JS/SVG assets (including directory `index.html` fallback) identically to WebStorm's built-in preview server, enforces `sessionToken` (`401` on invalid token), blocks `..` path traversal outside workspace root (`403`), and `/api/preview/raw` streams relative/absolute Markdown & image tab assets cleanly.
 
 ---
 
@@ -43,3 +44,5 @@
 - **TC-090**: `Terminal` opens XTerm cleanly, and clicking `×` on the last terminal tab closes the bottom terminal panel (`onClosePanel`) instead of respawning an undeletable tab.
 - **TC-091**: Memory Footprint Gate — Total Private Working Set (`Go Core activeMB + Electron Private Working Set MB`) after GC trim stays `< 100 MB` on cold boot and zero console errors occur across all workflows.
 - **TC-092**: Cyber-Minimalist Labeled Activity Docks & Categorized Feature Hub — left & right docks render explicit Chinese micro-labels (`.rail-label`), and clicking `[data-testid="topbar-feature-hub-btn"]` opens `[data-testid="feature-matrix-modal"]` with 25+ searchable, categorized IDE capabilities.
+- **TC-093**: WebStorm & Markdown Live Preview Studio — opening `.md` renders JetBrains 3-mode switcher (`代码 | 分屏 | 预览`, `[data-testid="editor-preview-switcher"]`), split live Markdown preview (`[data-testid="markdown-live-preview"]`), collapsible `TOC` outline (`[data-testid="md-toc-sidebar"]`), and offline Mermaid SVG flowchart (`[data-testid="md-mermaid-diagram"]`); opening `.html` / clicking right-dock `预览` (`[data-testid="right-rail-webpreview-btn"]`) renders `[data-testid="webstorm-live-preview"]` with responsive viewport switcher (`[data-testid="preview-viewport-bar"]`) and sandboxed preview iframe (`[data-testid="webstorm-preview-iframe"]`).
+

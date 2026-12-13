@@ -14,12 +14,12 @@
 [![Platform: macOS · Windows · Linux](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-f59e0b.svg)](#%E4%B8%80%E5%A6%82%E4%BD%95%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%AE%89%E8%A3%85-download--install)
 
 **告别动辄 3GB–8GB 内存占用的笨重商业 IDE，零订阅费、零云端强制绑定、毫秒级冷启动。**  
-完整复刻并融合 **IntelliJ IDEA + PyCharm + DataGrip + Beyond Compare + AI 原生可视化编程** 核心生产力，一键无缝继承你本机现有的全部插件、快捷键、主题与工程配置。
+完整复刻并融合 **IntelliJ IDEA + PyCharm + WebStorm + DataGrip + Beyond Compare + AI 原生可视化编程** 核心生产力，一键无缝继承你本机现有的全部插件、快捷键、主题与工程配置。
 
 [**📥 下载与安装**](#%E4%B8%80%E5%A6%82%E4%BD%95%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%AE%89%E8%A3%85-download--install) ·
 [**🛠️ 从源码编译**](#%E4%BA%8C%E5%A6%82%E4%BD%95%E4%BB%8E%E6%BA%90%E7%A0%81%E7%BC%96%E8%AF%91%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C%E4%B8%8E%E6%89%93%E5%8C%85-build-from-source) ·
 [**📖 详细使用教程**](#%E4%B8%89%E6%A0%B8%E5%BF%83%E5%8A%9F%E8%83%BD%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97-usage-guide) ·
-[**⌨️ 快捷键速查**](#9-%E5%B8%B8%E7%94%A8%E5%BF%AB%E6%8D%B7%E9%94%AE%E9%80%9F%E6%9F%A5%E8%A1%A8-intellij--pycharm-%E5%85%BC%E5%AE%B9) ·
+[**⌨️ 快捷键速查**](#10-%E5%B8%B8%E7%94%A8%E5%BF%AB%E6%8D%B7%E9%94%AE%E9%80%9F%E6%9F%A5%E8%A1%A8-intellij--pycharm-%E5%85%BC%E5%AE%B9) ·
 [**📜 MIT 开源协议**](./LICENSE)
 
 </div>
@@ -28,7 +28,7 @@
 
 ## ✨ 为什么选择 MASTERBRAIN？ (Why MASTERBRAIN?)
 
-传统重型 IDE（如 JetBrains 全家桶）在开启大型微服务或多项目时动辄吞噬 **3GB ~ 8GB 内存**，索引卡顿、风扇狂转、商业订阅昂贵；而普通轻量编辑器又缺乏企业级 **Git 三路冲突合并、Maven `settings.xml`/Python 构建集成、DataGrip 级数据库客户端与 Beyond Compare 级文件/目录/十六进制对比**。
+传统重型 IDE（如 JetBrains 全家桶）在开启大型微服务或多项目时动辄吞噬 **3GB ~ 8GB 内存**，索引卡顿、风扇狂转、商业订阅昂贵；而普通轻量编辑器又缺乏企业级 **Git 三路冲突合并、Maven `settings.xml`/Python 构建集成、WebStorm 零保存实时预览、DataGrip 级数据库客户端与 Beyond Compare 级文件/目录/十六进制对比**。
 
 **MASTERBRAIN** 采用 **Pure-Go 零 CGO 原生高并发内核（常驻仅 ~4–18 MB）+ 按需懒加载渲染引擎**，彻底重构了 AI 时代的本地全栈编译器：
 
@@ -38,6 +38,7 @@
 | **冷启动速度** | 8 ~ 35 秒（漫长 Indexing） | 1 ~ 3 秒 | **< 0.5 秒瞬时启动（Go 多核并发符号引擎）** |
 | **私有内存占用** | 2,500 MB ~ 8,000 MB | 350 MB ~ 900 MB | **桌面完整版 < 100 MB · UltraLite 模式 ~18 MB** |
 | **AI 时代原生编程** | 需额外付费插件 | 单一厂商绑定 | **内置 AI Hub：直连本机 Claude / Codex / Antigravity CLI + DeepSeek / 豆包 / MiniMax / 通义千问 / Kimi / GLM / Ollama** |
+| **WebStorm & MD 预览** | 需单独安装 WebStorm | 仅基础文本预览 | **内置 `代码 \| 分屏 \| 预览` 三态工作台：HTML/CSS/JS/React/Vue 零保存热预览、响应式设备仿真、SVG/CSV/OpenAPI 预览、Markdown + Mermaid 离线矢量渲染** |
 | **数据库客户端 (DB)** | 需单独购买 DataGrip | 简陋插件 | **原生内置 MySQL（首位默认）/ PostgreSQL / SQLite 驱动，粘贴 JDBC/DSN 连接串即连，支持表结构补全与一键生成实体类** |
 | **Beyond Compare** | 需单独购买外部软件 | 仅单文件对比 | **内置文件夹递归同步对比、双栏文本逐块合并、二进制 Hex 十六进制字节级对比** |
 | **多 IDE 生态兼容** | 仅兼容自身格式 | 仅兼容 `.vscode` | **原生兼容 `.idea` + `.vscode` + Eclipse `.project`，支持一键导入本地现有 IDE 全部配置与插件** |
@@ -297,7 +298,21 @@ cd backend && go test -race -v ./...
   - **Text Compare（双栏文本与剪贴板对比）**：支持忽略空白符差异与实时编辑合并。
   - **Hex Compare（二进制十六进制对比）**：字节级双栏 Hex 偏移量与 ASCII 差异高亮。
 
-### 9. 常用快捷键速查表 (IntelliJ / PyCharm 兼容)
+### 9. WebStorm 实时热预览与 Markdown / Mermaid 分屏预览
+- **JetBrains 经典三态切换栏 (`代码 | 分屏 | 预览`)**：
+  - 打开任意 `.md`、`.html`、`.svg`、`.css`、`.jsx`/`.tsx`、`.vue`、`.csv` 或 OpenAPI `.json`/`.yaml` 文件时，编辑器面包屑右侧自动展示 **`代码 | 分屏 | 预览`** 三态切换器（其中 `.md`、`.html`、`.svg` 默认开启左右**分屏实时预览**，图片资源默认进入高清预览画布）。
+  - 也可随时点击右侧栏 **`预览` (Web Preview)** 图标、菜单 `View → WebStorm 实时浏览器预览`，或在左侧文件树右键文件选择 `⚡ Open Live Preview (WebStorm / MD)`。
+- **WebStorm 全栈前端实时预览工作台**：
+  - **140ms 零保存热预览 (`实时缓冲`) + 内置静态资源服务 (`/preview/<token>/...`)**：敲击键盘修改 HTML / CSS / JS / React JSX / Vue SFC 时无需按保存即可实时刷新画面，同时原生解析工程内相对路径 `<link href="./style.css">`、`<script type="module" src="./app.js">` 与本地图片。
+  - **本地 Dev Server 自动探测 (`URL / DevServer`)**：一键探测并连接本机正在运行的 Vite (`:5173`)、Next/React (`:3000`)、Spring/Go (`:8080`) 等服务端口，或输入任意本地/远端 URL 实时联调，支持一键调用系统外部浏览器打开。
+  - **响应式设备视口仿真 & 内置 JS 控制台**：顶部一键切换 `自适应 Full` / `Desktop 1280×800` / `Tablet 768×1024` / `Mobile 390×844` 视口尺寸，底部内置 **Live JS Console** 实时捕获 `console.log / warn / error` 与未捕获异常；CSS 编辑器内原生支持 WebStorm 风格行内色块取色器（Color Swatches）。
+  - **多格式开发者预览矩阵**：内置 **SVG 矢量实时画布 & 二进制图片检视器**（棋盘格透明底 / 25%–400% 缩放 / 像素尺寸测量）、**CSV / TSV 表格排序筛选视图**，以及 **JSON 树形折叠 & OpenAPI / Swagger 接口预览器**（支持一键生成 `.http` 调试请求）。
+- **JetBrains 级 Markdown + Mermaid 离线矢量预览**：
+  - 完整支持 **GFM 表格**、**GitHub Alerts**（`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]` / `[!WARNING]` / `[!CAUTION]`）、`$LaTeX$` 公式、本地相对路径图片流式加载、**可折叠 `TOC 大纲` 导航**以及 **赛博深色 / 纸张浅色** 双阅读主题。
+  - **双向交互联动**：编辑器与预览区支持同步滚动（`Sync`）、双击预览段落精准定位源码行、在预览区直接点击 `- [ ]` 任务复选框反向勾选修改 Markdown 源码，代码块内置一键复制与 `sql` / `bash` / `http` 一键运行按钮。
+  - **零依赖离线 Mermaid 矢量图引擎**：原生离线将 ` ```mermaid ` 代码块（`flowchart TD/LR`、`graph`、`sequenceDiagram`）实时渲染为高清矢量 SVG 架构图。
+
+### 10. 常用快捷键速查表 (IntelliJ / PyCharm 兼容)
 
 | 功能操作 | Windows / Linux 快捷键 | macOS 快捷键 |
 | :--- | :--- | :--- |

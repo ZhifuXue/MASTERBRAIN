@@ -207,8 +207,11 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     setQuickModel(defaultM);
     setTestFeedback(null);
     if (showSettings) setEditProv({ ...currentProvider });
-    // Automatically pull live model catalog from upstream provider!
-    pullModelsForProvider(currentProvider);
+    // Automatically pull live model catalog when provider is ready (CLI, local Ollama/vLLM, or configured API Key)
+    const isLocalHttp = /127\.0\.0\.1|localhost/i.test(currentProvider.baseUrl || '');
+    if (currentProvider.mode === 'cli' || Boolean(currentProvider.apiKey) || isLocalHttp || currentProvider.id === 'openrouter') {
+      pullModelsForProvider(currentProvider);
+    }
   }, [currentProvider?.id]);
 
   useEffect(() => {

@@ -41,6 +41,7 @@ interface CodeEditorProps {
   onCompareClipboard?: () => void;
   onToggleBlame?: () => void;
   onOpenCommitDiff?: (hash: string, filePath: string) => void;
+  onScrollChange?: (fraction: number, topLine: number) => void;
 }
 
 function formatRelativeAge(unixSec: number): string {
@@ -125,6 +126,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onCompareClipboard,
   onToggleBlame,
   onOpenCommitDiff,
+  onScrollChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -205,13 +207,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
     onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
-    language, keymap, openInlineAiAtEditor, fetchBlameForLine,
+    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine,
   });
   callbacksRef.current = {
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
     onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
-    language, keymap, openInlineAiAtEditor, fetchBlameForLine,
+    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine,
   };
   const [blameReady, setBlameReady] = useState(false);
 
@@ -235,6 +237,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       insertSpaces,
       wordWrap,
       automaticLayout: true,
+      colorDecorators: true,
       minimap: { enabled: minimap, maxColumn: 90 },
       scrollBeyondLastLine: false,
       smoothScrolling: true,
@@ -246,6 +249,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       padding: { top: 8, bottom: 16 },
     });
     editorRef.current = ed;
+
+    ed.onDidScrollChange(() => {
+      if (!callbacksRef.current.onScrollChange) return;
+      const scrollTop = ed.getScrollTop();
+      const maxScroll = Math.max(1, ed.getScrollHeight() - ed.getLayoutInfo().height);
+      const frac = Math.min(1, Math.max(0, scrollTop / maxScroll));
+      const ranges = ed.getVisibleRanges();
+      const topLine = ranges[0]?.startLineNumber || 1;
+      callbacksRef.current.onScrollChange(frac, topLine);
+    });
 
     // Ctrl/Cmd+S save
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {

@@ -10,9 +10,11 @@ export interface FileNode {
   children?: FileNode[];
 }
 
+export type FilePreviewMode = 'editor' | 'split' | 'preview';
+
 export interface OpenTab {
   id: string;
-  kind: 'file' | 'diff' | 'compare' | 'database' | 'http';
+  kind: 'file' | 'diff' | 'compare' | 'database' | 'http' | 'webpreview';
   title: string;
   path?: string;
   relPath?: string;
@@ -25,6 +27,8 @@ export interface OpenTab {
   lineCount?: number;
   jumpLine?: number;
   jumpNonce?: number;
+  previewMode?: FilePreviewMode;
+  previewUrl?: string;
   // For diff tabs
   diffOriginal?: string;
   diffModified?: string;

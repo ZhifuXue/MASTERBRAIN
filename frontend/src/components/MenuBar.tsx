@@ -222,6 +222,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         { id: 'open-migrate', label: '一键迁移 IntelliJ / VS Code / Eclipse 配置与插件...' },
         { id: 'open-marketplace', label: '插件市场 (JetBrains & Open VSX Marketplace)...' },
         { type: 'sep' },
+        { id: 'toggle-web-preview', label: 'WebStorm 内置浏览器与实时网页预览 (Live Browser Preview)', accent: true },
+        { id: 'toggle-file-preview', label: '切换当前文件分屏 / 纯预览 (Markdown / HTML / SVG / CSV / OpenAPI)' },
         { id: 'toggle-compare', label: 'Beyond Compare 目录 / 文本 / 十六进制对比' },
         { id: 'toggle-db', label: 'Database 数据库客户端与 SQL 控制台 (MySQL / PG / SQLite)' },
         { id: 'db-autodiscover', label: '自动扫描当前工程数据源 (Auto-Discover DBs)' },
@@ -268,6 +270,15 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           id: 'open-feature-hub',
           label: '打开全景功能矩阵 (Command & Feature Hub)',
           accent: true,
+        },
+        {
+          id: 'toggle-file-preview',
+          label: '切换 Markdown / WebStorm 实时预览视图 (Code / Split / Preview)',
+          accent: true,
+        },
+        {
+          id: 'toggle-web-preview',
+          label: '打开 WebStorm 内置浏览器预览台 (Built-in Browser)',
         },
         {
           id: 'cycle-theme',

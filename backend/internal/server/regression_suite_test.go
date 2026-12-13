@@ -451,4 +451,73 @@ func TestMasterbrainFullRegressionSuite(t *testing.T) {
 		}
 		t.Fatalf("terminal PTY did not process Backspace (\\x7f) into ABCD; output was:\n%q", collected.String())
 	})
+
+	// ==================== TC-075..078: WebStorm Workspace Preview Server & Raw Asset Endpoint ====================
+	t.Run("TC075_WebStormAndMarkdownPreviewServer", func(t *testing.T) {
+		wsRoot := srv.WS.Root()
+		if wsRoot == "" {
+			t.Fatalf("expected active workspace root from previous project scaffold tests")
+		}
+		webDir := filepath.Join(wsRoot, "web-preview-e2e")
+		if err := os.MkdirAll(webDir, 0o755); err != nil {
+			t.Fatalf("mkdir webDir: %v", err)
+		}
+		htmlContent := `<!doctype html><html><head><link rel="stylesheet" href="./style.css"></head><body><h1>MASTERBRAIN WebStorm Live</h1></body></html>`
+		cssContent := `body { background: #070a10; color: #5ce8ff; }`
+		svgContent := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#5ce8ff"/></svg>`
+		_ = os.WriteFile(filepath.Join(webDir, "index.html"), []byte(htmlContent), 0o644)
+		_ = os.WriteFile(filepath.Join(webDir, "style.css"), []byte(cssContent), 0o644)
+		_ = os.WriteFile(filepath.Join(webDir, "badge.svg"), []byte(svgContent), 0o644)
+
+		// 1. Valid token serves HTML & CSS & directory index.html with proper MIME types
+		htmlReq := httptest.NewRequest(http.MethodGet, "/preview/"+tok+"/web-preview-e2e/index.html", nil)
+		htmlRR := httptest.NewRecorder()
+		h.ServeHTTP(htmlRR, htmlReq)
+		if htmlRR.Code != http.StatusOK || !strings.Contains(htmlRR.Body.String(), "MASTERBRAIN WebStorm Live") {
+			t.Fatalf("expected 200 HTML preview, got %d: %s", htmlRR.Code, htmlRR.Body.String())
+		}
+		if ct := htmlRR.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
+			t.Fatalf("expected text/html content-type, got %q", ct)
+		}
+
+		dirReq := httptest.NewRequest(http.MethodGet, "/preview/"+tok+"/web-preview-e2e/", nil)
+		dirRR := httptest.NewRecorder()
+		h.ServeHTTP(dirRR, dirReq)
+		if dirRR.Code != http.StatusOK || !strings.Contains(dirRR.Body.String(), "MASTERBRAIN WebStorm Live") {
+			t.Fatalf("expected directory index.html fallback 200, got %d", dirRR.Code)
+		}
+
+		cssReq := httptest.NewRequest(http.MethodGet, "/preview/"+tok+"/web-preview-e2e/style.css", nil)
+		cssRR := httptest.NewRecorder()
+		h.ServeHTTP(cssRR, cssReq)
+		if cssRR.Code != http.StatusOK || !strings.Contains(cssRR.Header().Get("Content-Type"), "text/css") {
+			t.Fatalf("expected 200 text/css, got %d (%s)", cssRR.Code, cssRR.Header().Get("Content-Type"))
+		}
+
+		// 2. Invalid token is rejected with 401 Unauthorized
+		unauthReq := httptest.NewRequest(http.MethodGet, "/preview/bad-token/web-preview-e2e/index.html", nil)
+		unauthRR := httptest.NewRecorder()
+		h.ServeHTTP(unauthRR, unauthReq)
+		if unauthRR.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for bad preview token, got %d", unauthRR.Code)
+		}
+
+		// 3. Encoded path traversal attempt cannot escape workspace root
+		travReq := httptest.NewRequest(http.MethodGet, "/preview/"+tok+"/%2e%2e/%2e%2e/etc/hosts", nil)
+		travRR := httptest.NewRecorder()
+		h.ServeHTTP(travRR, travReq)
+		if travRR.Code != http.StatusNotFound && travRR.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 or 404 on traversal path, got %d", travRR.Code)
+		}
+
+		// 4. /api/preview/raw streams relative SVG asset for Markdown / SVG Studio
+		rawRR := reqJSON(t, h, http.MethodGet, "/api/preview/raw?path=badge.svg&base="+webDir, nil, tok)
+		if rawRR.Code != http.StatusOK || !strings.Contains(rawRR.Body.String(), "<circle") {
+			t.Fatalf("expected 200 SVG from /api/preview/raw, got %d: %s", rawRR.Code, rawRR.Body.String())
+		}
+		if ct := rawRR.Header().Get("Content-Type"); !strings.Contains(ct, "image/svg+xml") {
+			t.Fatalf("expected image/svg+xml content-type, got %q", ct)
+		}
+	})
 }
+

@@ -99,9 +99,11 @@ export const FeatureMatrixModal: React.FC<FeatureMatrixModalProps> = ({
       {
         key: 'data',
         code: '05',
-        title: '数据库与对比套件 · DATA & COMPARE',
+        title: '实时预览、数据库与对比 · PREVIEW, DATA & COMPARE',
         accentColor: 'var(--cyan)',
         items: [
+          { id: 'toggle-web-preview', title: 'WebStorm 内置网页与响应式预览', subtitle: '支持 HTML/CSS/JS/SVG/React 实时零保存热预览、移动端视口仿真与 DevServer 直连', badge: 'WebStorm', icon: <Eye size={15} color="var(--accent-text)" /> },
+          { id: 'toggle-file-preview', title: 'Markdown / Mermaid / OpenAPI 预览', subtitle: '支持 GFM 表格、可点击任务清单、Mermaid 流程图、CSV 表格与 Swagger 接口预览', badge: 'MD + API', icon: <FileCode2 size={15} color="var(--green-bright)" /> },
           { id: 'toggle-db', title: '内置数据库客户端 (MySQL 首位)', subtitle: '纯 Go 直连 MySQL / PostgreSQL / SQLite，支持粘贴 JDBC/DSN 连接串', badge: 'DataGrip', icon: <Database size={15} color="var(--orange)" /> },
           { id: 'db-autodiscover', title: '自动扫描工程数据库配置', subtitle: '从 application.yml / .env / settings.py 自动提取数据源连接', icon: <Zap size={15} color="var(--yellow)" /> },
           { id: 'toggle-compare', title: 'Beyond Compare 全功能对比套件', subtitle: '文件夹递归同步对比、双栏文本逐块合并、二进制 Hex 十六进制对比', badge: 'BC Suite', icon: <GitCompare size={15} color="var(--cyan)" /> },

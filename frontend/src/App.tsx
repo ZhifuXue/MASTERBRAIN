@@ -5,30 +5,37 @@ import {
   X, Check, FileCode, Eye, ChevronDown, ChevronRight, Download, DownloadCloud, Upload, RefreshCw,
   Plus, GitMerge, Zap, Clock, AlertCircle, AlertTriangle, History, Wand2, ListChecks,
   Sun, Moon, StickyNote, ArrowLeft, ArrowRight, ArrowLeftRight, Radio, Trash2, Send, Crosshair,
-  ShieldCheck, Layers, MoreHorizontal, Rocket, LayoutGrid,
+  ShieldCheck, Layers, MoreHorizontal, Rocket, LayoutGrid, Globe, Code2,
 } from 'lucide-react';
 import { api, streamSSE } from './api/client';
 import { queueImportedTheme, queueLiveTemplates, queueSQLSchema } from './editor/monacoRegistry';
 import { BrandLogo } from './components/BrandLogo';
 import { MenuBar } from './components/MenuBar';
 import { ProjectTreePanel } from './components/panels/ProjectTreePanel';
-import { GitCommitPanel, GitLogPanel } from './components/panels/GitPanel';
-import { MavenPythonPanel } from './components/panels/MavenPythonPanel';
 import { AiAssistantPanel } from './components/panels/AiAssistantPanel';
-import { GlobalSearchPanel, SearchEverywhereModal, SearchEverywhereScope } from './components/modals/SearchModals';
-import { RecentFilesModal } from './components/modals/RecentFilesModal';
-import { RenameSymbolModal } from './components/modals/RenameSymbolModal';
-import { FileStructureModal, SymbolPickerModal, VcsPopupModal } from './components/modals/NavPopups';
+import type { SearchEverywhereScope } from './components/modals/SearchModals';
 import { useDialog } from './components/modals/DialogContext';
 import { fmtShortcut } from './utils/platform';
+import { detectPreviewFlavor } from './utils/previewDetect';
 import {
-  ApplyPlanResult, BookmarkItem, DiagnosticItem, FileNode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
+  ApplyPlanResult, BookmarkItem, DiagnosticItem, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
   LiveTemplate, OpenTab, PortProcess, RenameReport, RollbackResult, RunConfig, ScratchFile, SymbolItem, TodoItem, UsageItem, VisualEditPlan
 } from './types';
 
-// Lazy-loaded heavy modules (keeps 4MB Monaco & XTerm completely out of cold-boot memory!)
+// Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, Git/Maven/Search/Preview completely out of cold-boot memory!)
 const CodeEditor = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.CodeEditor })));
 const MonacoDiffView = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.MonacoDiffView })));
+const LivePreviewPanel = lazy(() => import('./components/panels/LivePreviewPanel').then((m) => ({ default: m.LivePreviewPanel })));
+const GitCommitPanel = lazy(() => import('./components/panels/GitPanel').then((m) => ({ default: m.GitCommitPanel })));
+const GitLogPanel = lazy(() => import('./components/panels/GitPanel').then((m) => ({ default: m.GitLogPanel })));
+const MavenPythonPanel = lazy(() => import('./components/panels/MavenPythonPanel').then((m) => ({ default: m.MavenPythonPanel })));
+const GlobalSearchPanel = lazy(() => import('./components/modals/SearchModals').then((m) => ({ default: m.GlobalSearchPanel })));
+const SearchEverywhereModal = lazy(() => import('./components/modals/SearchModals').then((m) => ({ default: m.SearchEverywhereModal })));
+const RecentFilesModal = lazy(() => import('./components/modals/RecentFilesModal').then((m) => ({ default: m.RecentFilesModal })));
+const RenameSymbolModal = lazy(() => import('./components/modals/RenameSymbolModal').then((m) => ({ default: m.RenameSymbolModal })));
+const FileStructureModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.FileStructureModal })));
+const SymbolPickerModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.SymbolPickerModal })));
+const VcsPopupModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.VcsPopupModal })));
 const BeyondComparePanel = lazy(() => import('./components/panels/BeyondComparePanel').then((m) => ({ default: m.BeyondComparePanel })));
 const DatabasePanel = lazy(() => import('./components/panels/DatabasePanel').then((m) => ({ default: m.DatabasePanel })));
 const TerminalPanel = lazy(() => import('./components/panels/TerminalPanel').then((m) => ({ default: m.TerminalPanel })));
@@ -60,7 +67,9 @@ const TAB_FILE_BADGES: Record<string, { label: string; bg: string; fg: string }>
   sql: { label: 'DB', bg: 'rgba(94, 194, 110, 0.2)', fg: '#6cc472' },
   xml: { label: '<>', bg: 'rgba(224, 176, 82, 0.16)', fg: '#e0b052' },
   json: { label: '{}', bg: 'rgba(152, 160, 176, 0.16)', fg: '#b8c0ce' },
-  md: { label: 'MD', bg: 'rgba(152, 160, 176, 0.16)', fg: '#9ea6b5' },
+  md: { label: 'MD', bg: 'rgba(0, 210, 238, 0.18)', fg: '#5ce8ff' },
+  svg: { label: 'SV', bg: 'rgba(25, 240, 160, 0.18)', fg: '#19f0a0' },
+  csv: { label: 'CS', bg: 'rgba(247, 201, 72, 0.18)', fg: '#f7c948' },
   sh: { label: '$_', bg: 'rgba(94, 194, 110, 0.2)', fg: '#6cc472' },
   yml: { label: 'Y', bg: 'rgba(236, 91, 103, 0.18)', fg: '#ec737e' },
   yaml: { label: 'Y', bg: 'rgba(236, 91, 103, 0.18)', fg: '#ec737e' },
@@ -70,6 +79,7 @@ const TAB_FILE_BADGES: Record<string, { label: string; bg: string; fg: string }>
 };
 
 function renderTabIcon(tab: OpenTab) {
+  if (tab.kind === 'webpreview') return <Globe size={12} color="var(--accent-text)" />;
   if (tab.kind === 'compare') return <GitCompare size={12} color="var(--cyan)" />;
   if (tab.kind === 'database') return <Database size={12} color="var(--orange)" />;
   if (tab.kind === 'diff') return <GitCompare size={12} color="var(--accent-text)" />;
@@ -550,14 +560,32 @@ export const App: React.FC = () => {
     });
   };
 
-  const openFile = async (filePath: string, jumpLine?: number, inSplit = false, skipNav = false) => {
+  const [editorScrollFrac, setEditorScrollFrac] = useState(0);
+
+  const openFile = async (
+    filePath: string,
+    jumpLine?: number,
+    inSplit = false,
+    skipNav = false,
+    forcePreviewMode?: FilePreviewMode
+  ) => {
     const existing = tabs.find((t) => t.kind === 'file' && t.path === filePath);
     if (existing) {
       if (inSplit) setSplitTabId(existing.id);
       else setActiveTabId(existing.id);
-      if (jumpLine) {
+      if (jumpLine || forcePreviewMode) {
         const nonce = Date.now();
-        setTabs((prev) => prev.map((t) => (t.id === existing.id ? { ...t, jumpLine, jumpNonce: nonce } : t)));
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === existing.id
+              ? {
+                  ...t,
+                  ...(jumpLine ? { jumpLine, jumpNonce: nonce } : {}),
+                  ...(forcePreviewMode ? { previewMode: forcePreviewMode } : {}),
+                }
+              : t
+          )
+        );
       }
       if (!skipNav && existing.path) pushNavEntry(existing.path, jumpLine);
       setRecentFiles((prev) => [{ path: existing.path!, relPath: existing.relPath || existing.title, title: existing.title }, ...prev.filter((x) => x.path !== existing.path)].slice(0, 25));
@@ -565,6 +593,7 @@ export const App: React.FC = () => {
     }
     try {
       const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(filePath)}`);
+      const prevCap = detectPreviewFlavor(fc.path, fc.language, fc.isBinary);
       const tab: OpenTab = {
         id: `file:${fc.path}`,
         kind: 'file',
@@ -580,6 +609,7 @@ export const App: React.FC = () => {
         lineCount: fc.lineCount || 1,
         jumpLine,
         jumpNonce: jumpLine ? Date.now() : undefined,
+        previewMode: forcePreviewMode || prevCap?.defaultMode || 'editor',
       };
       setTabs((prev) => [...prev, tab]);
       if (inSplit) setSplitTabId(tab.id);
@@ -892,11 +922,14 @@ export const App: React.FC = () => {
     });
   };
 
-  const openSingletonTab = (kind: 'compare' | 'database', title: string) => {
+  const openSingletonTab = (kind: 'compare' | 'database' | 'webpreview', title: string, previewUrl?: string) => {
     const id = `tool:${kind}`;
-    if (!tabs.find((t) => t.id === id)) {
-      setTabs((prev) => [...prev, { id, kind, title }]);
-    }
+    setTabs((prev) => {
+      const existing = prev.find((t) => t.id === id);
+      if (!existing) return [...prev, { id, kind, title, previewUrl }];
+      if (previewUrl) return prev.map((t) => (t.id === id ? { ...t, previewUrl } : t));
+      return prev;
+    });
     setActiveTabId(id);
   };
 
@@ -1176,6 +1209,20 @@ export const App: React.FC = () => {
       case 'toggle-project': setLeftTool((c) => (c === 'project' ? null : 'project')); break;
       case 'toggle-compare': openSingletonTab('compare', 'Beyond Compare'); break;
       case 'toggle-db': openSingletonTab('database', 'Database'); break;
+      case 'toggle-web-preview': openSingletonTab('webpreview', 'Web Preview'); break;
+      case 'toggle-file-preview': {
+        if (activeTab?.kind === 'file') {
+          const cap = detectPreviewFlavor(activeTab.path, activeTab.language, activeTab.isBinary);
+          if (cap) {
+            const cur = activeTab.previewMode || cap.defaultMode;
+            const next: FilePreviewMode = cur === 'editor' ? 'split' : cur === 'split' ? 'preview' : 'editor';
+            setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, previewMode: next } : t)));
+            break;
+          }
+        }
+        openSingletonTab('webpreview', 'Web Preview');
+        break;
+      }
       case 'toggle-git': setLeftTool('git'); break;
       case 'toggle-git-log': setGitLogSubTab('log'); setBottomTool('gitlog'); break;
       case 'vcs-popup': setShowVcsPopup(true); break;
@@ -1989,6 +2036,7 @@ export const App: React.FC = () => {
                   gitFiles={gitStatus?.files || []}
                   onOpenFile={(p) => openFile(p)}
                   onOpenSplitFile={(p) => openFile(p, undefined, true)}
+                  onOpenLivePreview={(p) => openFile(p, undefined, false, false, 'split')}
                   onComparePath={(p, isDir) => {
                     setCompareSeed({ path: p, isDir });
                     openSingletonTab('compare', 'Beyond Compare');
@@ -2018,27 +2066,33 @@ export const App: React.FC = () => {
                 />
               )}
               {leftTool === 'git' && (
-                <GitCommitPanel
-                  workspaceRoot={workspaceRoot}
-                  status={gitStatus}
-                  onRefresh={refreshGit}
-                  onOpenDiff={handleOpenGitDiff}
-                  onOpenConflictResolver={handleOpenConflictResolver}
-                  onCompareBranch={(target) => setCompareBranchTarget(target)}
-                  onAIGenerateCommit={(diff) => runOneShotAI('commit-msg', 'Generate a clean commit message for this diff.', [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }])}
-                  onAICodeReview={(diff, title) => {
-                    setRightTool('ai');
-                    setPendingAI({
-                      action: 'code-review',
-                      prompt: `Review ${title} carefully for bugs, edge cases, and improvements.`,
-                      attachments: [{ kind: 'git-diff', title, content: diff }],
-                    });
-                  }}
-                  theme={theme}
-                  fontSize={fontSize}
-                />
+                <Suspense fallback={null}>
+                  <GitCommitPanel
+                    workspaceRoot={workspaceRoot}
+                    status={gitStatus}
+                    onRefresh={refreshGit}
+                    onOpenDiff={handleOpenGitDiff}
+                    onOpenConflictResolver={handleOpenConflictResolver}
+                    onCompareBranch={(target) => setCompareBranchTarget(target)}
+                    onAIGenerateCommit={(diff) => runOneShotAI('commit-msg', 'Generate a clean commit message for this diff.', [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }])}
+                    onAICodeReview={(diff, title) => {
+                      setRightTool('ai');
+                      setPendingAI({
+                        action: 'code-review',
+                        prompt: `Review ${title} carefully for bugs, edge cases, and improvements.`,
+                        attachments: [{ kind: 'git-diff', title, content: diff }],
+                      });
+                    }}
+                    theme={theme}
+                    fontSize={fontSize}
+                  />
+                </Suspense>
               )}
-              {leftTool === 'search' && <GlobalSearchPanel onOpenFile={(p, l) => openFile(p, l)} />}
+              {leftTool === 'search' && (
+                <Suspense fallback={null}>
+                  <GlobalSearchPanel onOpenFile={(p, l) => openFile(p, l)} />
+                </Suspense>
+              )}
               {leftTool === 'structure' && (
                 <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
                   <div className="panel-header"><span>Structure ({symbols.length})</span></div>
@@ -2227,6 +2281,51 @@ export const App: React.FC = () => {
                       <Columns2 size={11.5} /> Split
                     </button>
                   </div>
+
+                  {/* JetBrains / WebStorm 3-Mode Live Preview Switcher (Code | Split | Preview) */}
+                  {(() => {
+                    const cap = detectPreviewFlavor(activeTab.path, activeTab.language, activeTab.isBinary);
+                    if (!cap) return null;
+                    const curMode: FilePreviewMode = activeTab.previewMode || cap.defaultMode;
+                    const setMode = (m: FilePreviewMode) =>
+                      setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, previewMode: m } : t)));
+                    return (
+                      <div className="segmented" data-testid="editor-preview-switcher" title={`${cap.label} (代码 / 分屏实时预览 / 纯预览)`}>
+                        {!activeTab.isBinary && (
+                          <button
+                            type="button"
+                            data-testid="preview-mode-editor"
+                            className={`seg-btn ${curMode === 'editor' ? 'active' : ''}`}
+                            style={{ padding: '2px 7px', fontSize: 11 }}
+                            onClick={() => setMode('editor')}
+                          >
+                            <Code2 size={11} /> 代码
+                          </button>
+                        )}
+                        {!activeTab.isBinary && (
+                          <button
+                            type="button"
+                            data-testid="preview-mode-split"
+                            className={`seg-btn ${curMode === 'split' ? 'active' : ''}`}
+                            style={{ padding: '2px 7px', fontSize: 11 }}
+                            onClick={() => setMode('split')}
+                          >
+                            <Columns2 size={11} /> 分屏
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="preview-mode-preview"
+                          className={`seg-btn ${curMode === 'preview' ? 'active' : ''}`}
+                          style={{ padding: '2px 7px', fontSize: 11 }}
+                          onClick={() => setMode('preview')}
+                        >
+                          <Globe size={11} /> 预览
+                        </button>
+                      </div>
+                    );
+                  })()}
+
                   {activeTab.dirty && (
                     <button className="btn btn-primary btn-sm" onClick={() => saveTab(activeTab.id)}>
                       Save
@@ -2403,105 +2502,170 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              {activeTab?.kind === 'file' && (
-                <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading Editor…</div>}>
-                  <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      {activeTab.isBinary ? (
-                        <div style={{ padding: 24, color: 'var(--text-secondary)' }}>
+              {activeTab?.kind === 'file' && (() => {
+                const prevCap = detectPreviewFlavor(activeTab.path, activeTab.language, activeTab.isBinary);
+                const curPreviewMode: FilePreviewMode = prevCap ? (activeTab.previewMode || prevCap.defaultMode) : 'editor';
+                const showCodePane = !activeTab.isBinary && curPreviewMode !== 'preview';
+                const showPreviewPane = Boolean(prevCap) && (curPreviewMode === 'split' || curPreviewMode === 'preview');
+
+                return (
+                  <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading Editor &amp; Preview…</div>}>
+                    <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+                      {showCodePane && (
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <CodeEditor
+                            path={activeTab.path!}
+                            fileRelPath={activeTab.relPath || activeTab.title}
+                            value={activeTab.content || ''}
+                            language={activeTab.language || 'plaintext'}
+                            theme={theme}
+                            keymap={keymap}
+                            aiProviderId={aiProviderId}
+                            workspaceRoot={workspaceRoot}
+                            inlineAiSignal={inlineAiSignal}
+                            fontSize={fontSize}
+                            fontFamily={appState?.fontFamily}
+                            lineHeight={appState?.lineHeight}
+                            tabSize={tabSize}
+                            insertSpaces={appState?.insertSpaces !== false}
+                            wordWrap={appState?.wordWrap || 'off'}
+                            minimap={!!appState?.minimap}
+                            jumpLine={activeTab.jumpLine}
+                            jumpNonce={activeTab.jumpNonce}
+                            blameLines={blameLines}
+                            showBlame={showBlame}
+                            diagnostics={diagnostics}
+                            onScrollChange={(frac) => setEditorScrollFrac(frac)}
+                            onFormat={formatActiveFile}
+                            onCompareClipboard={compareActiveWithClipboard}
+                            onToggleBlame={() => setShowBlame((v) => !v)}
+                            onOpenCommitDiff={handleOpenCommitDiff}
+                            onGoToDefinition={handleGoToDefinition}
+                            onGoToImplementation={handleGoToImplementation}
+                            onFileStructure={() => setShowFileStructure(true)}
+                            onNextDiagnostic={handleNextDiagnostic}
+                            onFindUsages={findUsagesForWord}
+                            onRenameSymbol={(w) => setRenameTarget(w)}
+                            onExecuteSQL={executeSQLFromEditor}
+                            onChange={(val) => {
+                              if (activeTab.path) setLastEditLoc({ path: activeTab.path, line: cursor.line || 1 });
+                              setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content: val, dirty: val !== t.savedContent } : t)));
+                            }}
+                            onSave={() => saveTab(activeTab.id)}
+                            onCursorChange={(line, col, sel) => { setCursor({ line, col }); setSelectedCode(sel); }}
+                            onAIAction={(action, code) => {
+                              setRightTool('ai');
+                              setPendingAI({
+                                action,
+                                prompt: `Perform "${action}" on the selected code from ${activeTab.relPath}.`,
+                                attachments: [{ kind: 'selection', title: activeTab.relPath || activeTab.title, path: activeTab.path, content: code }],
+                              });
+                            }}
+                            onToggleBookmark={async (line) => {
+                              const list = await api<BookmarkItem[]>('/api/bookmarks', {
+                                method: 'POST',
+                                body: JSON.stringify({ path: activeTab.path, line, label: `${activeTab.title} (L${line})` }),
+                              });
+                              setBookmarks(list || []);
+                              showToast(`Bookmarked ${activeTab.title}:${line}`);
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {activeTab.isBinary && !showPreviewPane && (
+                        <div style={{ flex: 1, padding: 24, color: 'var(--text-secondary)' }}>
                           Binary file ({activeTab.title}). Use <b>Beyond Compare → Binary / Hex Compare</b> to inspect bytes.
                         </div>
-                      ) : (
-                        <CodeEditor
-                          path={activeTab.path!}
-                          fileRelPath={activeTab.relPath || activeTab.title}
-                          value={activeTab.content || ''}
-                          language={activeTab.language || 'plaintext'}
-                          theme={theme}
-                          keymap={keymap}
-                          aiProviderId={aiProviderId}
+                      )}
+
+                      {showPreviewPane && prevCap && (
+                        <LivePreviewPanel
+                          flavor={prevCap.flavor}
+                          filePath={activeTab.path}
+                          relPath={activeTab.relPath || activeTab.title}
                           workspaceRoot={workspaceRoot}
-                          inlineAiSignal={inlineAiSignal}
-                          fontSize={fontSize}
-                          fontFamily={appState?.fontFamily}
-                          lineHeight={appState?.lineHeight}
-                          tabSize={tabSize}
-                          insertSpaces={appState?.insertSpaces !== false}
-                          wordWrap={appState?.wordWrap || 'off'}
-                          minimap={!!appState?.minimap}
-                          jumpLine={activeTab.jumpLine}
-                          jumpNonce={activeTab.jumpNonce}
-                          blameLines={blameLines}
-                          showBlame={showBlame}
-                          diagnostics={diagnostics}
-                          onFormat={formatActiveFile}
-                          onCompareClipboard={compareActiveWithClipboard}
-                          onToggleBlame={() => setShowBlame((v) => !v)}
-                          onOpenCommitDiff={handleOpenCommitDiff}
-                          onGoToDefinition={handleGoToDefinition}
-                          onGoToImplementation={handleGoToImplementation}
-                          onFileStructure={() => setShowFileStructure(true)}
-                          onNextDiagnostic={handleNextDiagnostic}
-                          onFindUsages={findUsagesForWord}
-                          onRenameSymbol={(w) => setRenameTarget(w)}
-                          onExecuteSQL={executeSQLFromEditor}
-                          onChange={(val) => {
-                            if (activeTab.path) setLastEditLoc({ path: activeTab.path, line: cursor.line || 1 });
-                            setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content: val, dirty: val !== t.savedContent } : t)));
+                          content={activeTab.content || ''}
+                          scrollFraction={editorScrollFrac}
+                          onUpdateContent={(nextVal) => {
+                            setTabs((prev) =>
+                              prev.map((t) => (t.id === activeTab.id ? { ...t, content: nextVal, dirty: nextVal !== t.savedContent } : t))
+                            );
                           }}
-                          onSave={() => saveTab(activeTab.id)}
-                          onCursorChange={(line, col, sel) => { setCursor({ line, col }); setSelectedCode(sel); }}
-                          onAIAction={(action, code) => {
-                            setRightTool('ai');
-                            setPendingAI({
-                              action,
-                              prompt: `Perform "${action}" on the selected code from ${activeTab.relPath}.`,
-                              attachments: [{ kind: 'selection', title: activeTab.relPath || activeTab.title, path: activeTab.path, content: code }],
-                            });
+                          onJumpToLine={(ln) => {
+                            const nonce = Date.now();
+                            setTabs((prev) =>
+                              prev.map((t) =>
+                                t.id === activeTab.id
+                                  ? {
+                                      ...t,
+                                      previewMode: t.previewMode === 'preview' ? 'split' : t.previewMode,
+                                      jumpLine: ln,
+                                      jumpNonce: nonce,
+                                    }
+                                  : t
+                              )
+                            );
                           }}
-                          onToggleBookmark={async (line) => {
-                            const list = await api<BookmarkItem[]>('/api/bookmarks', {
-                              method: 'POST',
-                              body: JSON.stringify({ path: activeTab.path, line, label: `${activeTab.title} (L${line})` }),
-                            });
-                            setBookmarks(list || []);
-                            showToast(`Bookmarked ${activeTab.title}:${line}`);
+                          onRunSnippet={(lang, code) => {
+                            if (lang === 'sql') {
+                              executeSQLFromEditor(code);
+                            } else if (lang === 'http') {
+                              createScratch('http', code);
+                            } else {
+                              setBottomTool('terminal');
+                              setTermLaunch({ id: `md-${Date.now()}`, title: `MD · ${lang}`, cmd: code.trim() });
+                            }
                           }}
+                          onCreateHttpScratch={(httpText) => createScratch('http', httpText)}
                         />
                       )}
+
+                      {!showPreviewPane && splitTab && splitTab.kind === 'file' && (
+                        <div style={{ flex: 1, minWidth: 0, borderLeft: '1px solid var(--border-strong)' }}>
+                          <CodeEditor
+                            path={`${splitTab.path}#split`}
+                            fileRelPath={splitTab.relPath || splitTab.title}
+                            value={splitTab.content || ''}
+                            language={splitTab.language || 'plaintext'}
+                            theme={theme}
+                            keymap={keymap}
+                            fontSize={fontSize}
+                            fontFamily={appState?.fontFamily}
+                            lineHeight={appState?.lineHeight}
+                            tabSize={tabSize}
+                            insertSpaces={appState?.insertSpaces !== false}
+                            wordWrap={appState?.wordWrap || 'off'}
+                            minimap={!!appState?.minimap}
+                            onToggleBlame={() => setShowBlame((v) => !v)}
+                            onOpenCommitDiff={handleOpenCommitDiff}
+                            onGoToDefinition={handleGoToDefinition}
+                            onGoToImplementation={handleGoToImplementation}
+                            onFileStructure={() => setShowFileStructure(true)}
+                            onFindUsages={findUsagesForWord}
+                            onRenameSymbol={(w) => setRenameTarget(w)}
+                            onExecuteSQL={executeSQLFromEditor}
+                            onChange={(val) => {
+                              if (splitTab.path) setLastEditLoc({ path: splitTab.path, line: 1 });
+                              setTabs((prev) => prev.map((t) => (t.id === splitTab.id ? { ...t, content: val, dirty: val !== t.savedContent } : t)));
+                            }}
+                            onSave={() => saveTab(splitTab.id)}
+                          />
+                        </div>
+                      )}
                     </div>
-                    {splitTab && splitTab.kind === 'file' && (
-                      <div style={{ flex: 1, minWidth: 0, borderLeft: '1px solid var(--border-strong)' }}>
-                        <CodeEditor
-                          path={`${splitTab.path}#split`}
-                          fileRelPath={splitTab.relPath || splitTab.title}
-                          value={splitTab.content || ''}
-                          language={splitTab.language || 'plaintext'}
-                          theme={theme}
-                          keymap={keymap}
-                          fontSize={fontSize}
-                          fontFamily={appState?.fontFamily}
-                          lineHeight={appState?.lineHeight}
-                          tabSize={tabSize}
-                          insertSpaces={appState?.insertSpaces !== false}
-                          wordWrap={appState?.wordWrap || 'off'}
-                          minimap={!!appState?.minimap}
-                          onToggleBlame={() => setShowBlame((v) => !v)}
-                          onOpenCommitDiff={handleOpenCommitDiff}
-                          onGoToDefinition={handleGoToDefinition}
-                          onGoToImplementation={handleGoToImplementation}
-                          onFileStructure={() => setShowFileStructure(true)}
-                          onFindUsages={findUsagesForWord}
-                          onRenameSymbol={(w) => setRenameTarget(w)}
-                          onExecuteSQL={executeSQLFromEditor}
-                          onChange={(val) => {
-                            if (splitTab.path) setLastEditLoc({ path: splitTab.path, line: 1 });
-                            setTabs((prev) => prev.map((t) => (t.id === splitTab.id ? { ...t, content: val, dirty: val !== t.savedContent } : t)));
-                          }}
-                          onSave={() => saveTab(splitTab.id)}
-                        />
-                      </div>
-                    )}
+                  </Suspense>
+                );
+              })()}
+
+              {activeTab?.kind === 'webpreview' && (
+                <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading WebStorm Live Browser…</div>}>
+                  <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+                    <LivePreviewPanel
+                      flavor="browser"
+                      workspaceRoot={workspaceRoot}
+                      initialUrl={activeTab.previewUrl}
+                    />
                   </div>
                 </Suspense>
               )}
@@ -2776,21 +2940,23 @@ export const App: React.FC = () => {
                     </div>
                   )}
                   {bottomTool === 'gitlog' && (
-                    <GitLogPanel
-                      workspaceRoot={workspaceRoot}
-                      fileFilter={gitHistoryFile}
-                      initialSubTab={gitLogSubTab}
-                      onClearFileFilter={() => setGitHistoryFile('')}
-                      onRefreshGit={refreshGit}
-                      onOpenCommitFileDiff={handleOpenCommitDiff}
-                      onOpenStashFileDiff={handleOpenStashFileDiff}
-                      onOpenConflictResolver={handleOpenConflictResolver}
-                      onCompareBranch={(target) => setCompareBranchTarget(target)}
-                      onAICodeReview={(diff, title) => {
-                        setRightTool('ai');
-                        setPendingAI({ action: 'code-review', prompt: `Code review for ${title}`, attachments: [{ kind: 'git-diff', title, content: diff }] });
-                      }}
-                    />
+                    <Suspense fallback={null}>
+                      <GitLogPanel
+                        workspaceRoot={workspaceRoot}
+                        fileFilter={gitHistoryFile}
+                        initialSubTab={gitLogSubTab}
+                        onClearFileFilter={() => setGitHistoryFile('')}
+                        onRefreshGit={refreshGit}
+                        onOpenCommitFileDiff={handleOpenCommitDiff}
+                        onOpenStashFileDiff={handleOpenStashFileDiff}
+                        onOpenConflictResolver={handleOpenConflictResolver}
+                        onCompareBranch={(target) => setCompareBranchTarget(target)}
+                        onAICodeReview={(diff, title) => {
+                          setRightTool('ai');
+                          setPendingAI({ action: 'code-review', prompt: `Code review for ${title}`, attachments: [{ kind: 'git-diff', title, content: diff }] });
+                        }}
+                      />
+                    </Suspense>
                   )}
                   {bottomTool === 'ports' && (
                     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -2938,17 +3104,19 @@ export const App: React.FC = () => {
                 />
               )}
               {rightTool === 'toolchain' && (
-                <MavenPythonPanel
-                  workspaceRoot={workspaceRoot}
-                  activeFilePath={activeTab?.kind === 'file' ? activeTab.path : undefined}
-                  skipTests={skipTests}
-                  onToggleSkipTests={() => setSkipTests((v) => !v)}
-                  activePython={activePython}
-                  onActivePythonChange={setActivePython}
-                  onRunCommand={runCommand}
-                  onMavenLoaded={setMavenProjects}
-                  onPythonLoaded={setPythonInfo}
-                />
+                <Suspense fallback={null}>
+                  <MavenPythonPanel
+                    workspaceRoot={workspaceRoot}
+                    activeFilePath={activeTab?.kind === 'file' ? activeTab.path : undefined}
+                    skipTests={skipTests}
+                    onToggleSkipTests={() => setSkipTests((v) => !v)}
+                    activePython={activePython}
+                    onActivePythonChange={setActivePython}
+                    onRunCommand={runCommand}
+                    onMavenLoaded={setMavenProjects}
+                    onPythonLoaded={setPythonInfo}
+                  />
+                </Suspense>
               )}
             </div>
           </>
@@ -2971,6 +3139,15 @@ export const App: React.FC = () => {
           <button className={`rail-btn ${activeTab?.kind === 'compare' ? 'active' : ''}`} title="Beyond Compare 文件/文件夹/Hex对比套件" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
             <GitCompare size={15.5} />
             <span className="rail-label">对比</span>
+          </button>
+          <button
+            className={`rail-btn ${activeTab?.kind === 'webpreview' ? 'active' : ''}`}
+            data-testid="right-rail-webpreview-btn"
+            title="WebStorm 内置浏览器与实时预览 (HTML / CSS / JS / DevServer / Markdown)"
+            onClick={() => openSingletonTab('webpreview', 'Web Preview')}
+          >
+            <Globe size={15.5} />
+            <span className="rail-label">预览</span>
           </button>
 
           <div className="rail-sep" />
@@ -3077,72 +3254,83 @@ export const App: React.FC = () => {
       )}
 
       {/* ==================== MODALS ==================== */}
-      <SearchEverywhereModal
-        open={showEverywhere}
-        initialScope={searchScope}
-        onClose={() => setShowEverywhere(false)}
-        onOpenFile={(p, l) => openFile(p, l)}
-        onRunAction={handleAction}
-      />
-      <RecentFilesModal
-        open={showRecentFiles}
-        recentFiles={recentFiles}
-        onClose={() => setShowRecentFiles(false)}
-        onOpenFile={(p) => openFile(p)}
-        onSelectTool={handleAction}
-      />
-      <RenameSymbolModal
-        open={renameTarget !== null}
-        initialWord={renameTarget || ''}
-        onClose={() => setRenameTarget(null)}
-        onApplied={async (rep: RenameReport) => {
-          await reloadModifiedTabs(rep.changes.map((c) => c.path));
-          refreshGit();
-          showToast(`Renamed "${rep.oldName}" → "${rep.newName}" (${rep.totalOccurrences} hits in ${rep.filesAffected} files)`);
-        }}
-      />
-      <FileStructureModal
-        open={showFileStructure}
-        fileName={activeTab?.kind === 'file' ? activeTab.title : ''}
-        symbols={symbols}
-        onClose={() => setShowFileStructure(false)}
-        onJump={(line) => {
-          if (activeTab?.kind === 'file' && activeTab.path) {
-            openFile(activeTab.path, line);
-          }
-        }}
-      />
-      <SymbolPickerModal
-        open={symbolPicker.open}
-        title={symbolPicker.title}
-        items={symbolPicker.items}
-        onClose={() => setSymbolPicker((p) => ({ ...p, open: false }))}
-        onSelect={(sym) => openFile(sym.path, sym.line)}
-      />
-      <VcsPopupModal
-        open={showVcsPopup}
-        branchName={gitStatus?.branch || 'HEAD'}
-        conflictCount={gitStatus?.conflictCount || 0}
-        inProgressState={gitStatus?.inProgressState}
-        branches={gitBranches}
-        onClose={() => setShowVcsPopup(false)}
-        onAction={(act, arg) => {
-          switch (act) {
-            case 'commit': setLeftTool('git'); break;
-            case 'pull': runQuickGitOp('pull'); break;
-            case 'push': runQuickGitOp('push'); break;
-            case 'branches': setGitLogSubTab('branches'); setBottomTool('gitlog'); break;
-            case 'compare-branch': if (arg) setCompareBranchTarget(arg); break;
-            case 'stash': setGitLogSubTab('stash'); setBottomTool('gitlog'); break;
-            case 'conflicts': handleOpenConflictResolver(); break;
-            case 'log': setGitLogSubTab('log'); setBottomTool('gitlog'); break;
-            case 'blame': setShowBlame((v) => !v); break;
-            case 'history': setShowHistory(true); break;
-          }
-        }}
-      />
-
       <Suspense fallback={null}>
+        {showEverywhere && (
+          <SearchEverywhereModal
+            open={showEverywhere}
+            initialScope={searchScope}
+            onClose={() => setShowEverywhere(false)}
+            onOpenFile={(p, l) => openFile(p, l)}
+            onRunAction={handleAction}
+          />
+        )}
+        {showRecentFiles && (
+          <RecentFilesModal
+            open={showRecentFiles}
+            recentFiles={recentFiles}
+            onClose={() => setShowRecentFiles(false)}
+            onOpenFile={(p) => openFile(p)}
+            onSelectTool={handleAction}
+          />
+        )}
+        {renameTarget !== null && (
+          <RenameSymbolModal
+            open={renameTarget !== null}
+            initialWord={renameTarget || ''}
+            onClose={() => setRenameTarget(null)}
+            onApplied={async (rep: RenameReport) => {
+              await reloadModifiedTabs(rep.changes.map((c) => c.path));
+              refreshGit();
+              showToast(`Renamed "${rep.oldName}" → "${rep.newName}" (${rep.totalOccurrences} hits in ${rep.filesAffected} files)`);
+            }}
+          />
+        )}
+        {showFileStructure && (
+          <FileStructureModal
+            open={showFileStructure}
+            fileName={activeTab?.kind === 'file' ? activeTab.title : ''}
+            symbols={symbols}
+            onClose={() => setShowFileStructure(false)}
+            onJump={(line) => {
+              if (activeTab?.kind === 'file' && activeTab.path) {
+                openFile(activeTab.path, line);
+              }
+            }}
+          />
+        )}
+        {symbolPicker.open && (
+          <SymbolPickerModal
+            open={symbolPicker.open}
+            title={symbolPicker.title}
+            items={symbolPicker.items}
+            onClose={() => setSymbolPicker((p) => ({ ...p, open: false }))}
+            onSelect={(sym) => openFile(sym.path, sym.line)}
+          />
+        )}
+        {showVcsPopup && (
+          <VcsPopupModal
+            open={showVcsPopup}
+            branchName={gitStatus?.branch || 'HEAD'}
+            conflictCount={gitStatus?.conflictCount || 0}
+            inProgressState={gitStatus?.inProgressState}
+            branches={gitBranches}
+            onClose={() => setShowVcsPopup(false)}
+            onAction={(act, arg) => {
+              switch (act) {
+                case 'commit': setLeftTool('git'); break;
+                case 'pull': runQuickGitOp('pull'); break;
+                case 'push': runQuickGitOp('push'); break;
+                case 'branches': setGitLogSubTab('branches'); setBottomTool('gitlog'); break;
+                case 'compare-branch': if (arg) setCompareBranchTarget(arg); break;
+                case 'stash': setGitLogSubTab('stash'); setBottomTool('gitlog'); break;
+                case 'conflicts': handleOpenConflictResolver(); break;
+                case 'log': setGitLogSubTab('log'); setBottomTool('gitlog'); break;
+                case 'blame': setShowBlame((v) => !v); break;
+                case 'history': setShowHistory(true); break;
+              }
+            }}
+          />
+        )}
         {showNewProject && (
           <NewProjectModal
             open={showNewProject}
