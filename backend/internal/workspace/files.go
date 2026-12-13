@@ -1,0 +1,643 @@
+package workspace
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+var DefaultIgnoredDirs = map[string]bool{
+	".git":         true,
+	"node_modules": true,
+	".venv":        true,
+	"venv":         true,
+	"__pycache__":  true,
+	".pytest_cache": true,
+	".mypy_cache":  true,
+	".ruff_cache":  true,
+	"target":       true,
+	"build":        true,
+	"dist":         true,
+	".gradle":      true,
+	".next":        true,
+	".nuxt":        true,
+	".cache":       true,
+}
+
+type FileNode struct {
+	Name        string      `json:"name"`
+	Path        string      `json:"path"`
+	RelPath     string      `json:"relPath"`
+	IsDir       bool        `json:"isDir"`
+	Size        int64       `json:"size"`
+	ModTime     time.Time   `json:"modTime"`
+	Extension   string      `json:"extension,omitempty"`
+	HasChildren bool        `json:"hasChildren,omitempty"`
+	Children    []*FileNode `json:"children,omitempty"`
+}
+
+type FileContent struct {
+	Path      string    `json:"path"`
+	RelPath   string    `json:"relPath"`
+	Name      string    `json:"name"`
+	Content   string    `json:"content"`
+	IsBinary  bool      `json:"isBinary"`
+	Size      int64     `json:"size"`
+	LineCount int       `json:"lineCount"`
+	EOL       string    `json:"eol"`
+	ModTime   time.Time `json:"modTime"`
+	Language  string    `json:"language"`
+}
+
+type Bookmark struct {
+	ID      string `json:"id"`
+	Path    string `json:"path"`
+	Line    int    `json:"line"`
+	Label   string `json:"label"`
+	Created int64  `json:"created"`
+}
+
+type KeybindingRule struct {
+	Source  string `json:"source"`  // "jetbrains", "vscode", "eclipse", "user"
+	Key     string `json:"key"`     // e.g. "ctrl+shift+p" or "meta shift R"
+	Command string `json:"command"` // IDE action/command ID
+	When    string `json:"when,omitempty"`
+}
+
+type ImportedSDK struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"` // "jdk", "python", "maven", "gradle", "node"
+	Path    string `json:"path"`
+	Version string `json:"version,omitempty"`
+	Source  string `json:"source"`
+}
+
+type AppState struct {
+	RecentWorkspaces  []string          `json:"recentWorkspaces"`
+	Bookmarks         []Bookmark        `json:"bookmarks"`
+	ActiveTheme       string            `json:"activeTheme"`
+	Keymap            string            `json:"keymap"`
+	FontSize          int               `json:"fontSize"`
+	FontFamily        string            `json:"fontFamily,omitempty"`
+	LineHeight        float64           `json:"lineHeight,omitempty"`
+	TabSize           int               `json:"tabSize"`
+	InsertSpaces      *bool             `json:"insertSpaces,omitempty"`
+	WordWrap          string            `json:"wordWrap,omitempty"`     // "off", "on", "bounded"
+	Minimap           *bool             `json:"minimap,omitempty"`
+	FormatOnSave      bool              `json:"formatOnSave,omitempty"`
+	AutoSave          string            `json:"autoSave,omitempty"`     // "off", "afterDelay", "onFocusChange"
+	TrimTrailingWS    bool              `json:"trimTrailingWhitespace,omitempty"`
+	Encoding          string            `json:"encoding,omitempty"`     // "UTF-8", etc.
+	DefaultEOL        string            `json:"defaultEol,omitempty"`   // "LF", "CRLF"
+	TerminalShell     string            `json:"terminalShell,omitempty"`
+	PythonInterpreter string            `json:"pythonInterpreter,omitempty"`
+	JavaHome          string            `json:"javaHome,omitempty"`
+	MavenHome         string            `json:"mavenHome,omitempty"`
+	MavenSettingsPath string            `json:"mavenSettingsPath,omitempty"`
+	MavenLocalRepo    string            `json:"mavenLocalRepo,omitempty"`
+	MavenVMOptions    string            `json:"mavenVmOptions,omitempty"`
+	MavenOffline      bool              `json:"mavenOffline,omitempty"`
+	GradleHome        string            `json:"gradleHome,omitempty"`
+	GradleUserHome    string            `json:"gradleUserHome,omitempty"`
+	GitPath           string            `json:"gitPath,omitempty"`
+	DefaultCloneDir   string            `json:"defaultCloneDir,omitempty"`
+	HTTPProxy         string            `json:"httpProxy,omitempty"`
+	ExcludedGlobs     []string          `json:"excludedGlobs,omitempty"`
+	CustomKeybindings []KeybindingRule  `json:"customKeybindings,omitempty"`
+	ImportedSDKs      []ImportedSDK     `json:"importedSdks,omitempty"`
+	FileAssociations  map[string]string `json:"fileAssociations,omitempty"`
+	LastMigratedFrom  string            `json:"lastMigratedFrom,omitempty"`
+}
+
+type Manager struct {
+	mu        sync.RWMutex
+	root      string
+	configDir string
+	state     AppState
+	History   *HistoryManager
+}
+
+func NewManager(initialRoot string) *Manager {
+	home, _ := os.UserHomeDir()
+	cfgDir := filepath.Join(home, ".jetlite")
+	_ = os.MkdirAll(cfgDir, 0755)
+	_ = os.MkdirAll(filepath.Join(cfgDir, "plugins"), 0755)
+	_ = os.MkdirAll(filepath.Join(cfgDir, "themes"), 0755)
+
+	insSpaces := true
+	showMini := false
+	m := &Manager{
+		configDir: cfgDir,
+		History:   NewHistoryManager(cfgDir),
+		state: AppState{
+			ActiveTheme:  "darcula",
+			Keymap:       "intellij-mac",
+			FontSize:     13,
+			TabSize:      4,
+			InsertSpaces: &insSpaces,
+			WordWrap:     "off",
+			Minimap:      &showMini,
+			Encoding:     "UTF-8",
+			DefaultEOL:   "LF",
+		},
+	}
+	m.loadState()
+	if initialRoot != "" {
+		if abs, err := filepath.Abs(initialRoot); err == nil {
+			if st, err := os.Stat(abs); err == nil && st.IsDir() {
+				m.SetRoot(abs)
+			}
+		}
+	}
+	return m
+}
+
+func (m *Manager) ConfigDir() string {
+	return m.configDir
+}
+
+func (m *Manager) Root() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.root
+}
+
+func (m *Manager) SetRoot(dir string) error {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return errors.New("path is not a directory")
+	}
+	m.mu.Lock()
+	m.root = abs
+	// Move to front of recent workspaces
+	filtered := []string{abs}
+	for _, r := range m.state.RecentWorkspaces {
+		if r != abs {
+			filtered = append(filtered, r)
+		}
+		if len(filtered) >= 15 {
+			break
+		}
+	}
+	m.state.RecentWorkspaces = filtered
+	m.mu.Unlock()
+	m.saveState()
+	return nil
+}
+
+func (m *Manager) State() AppState {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.state
+}
+
+func (m *Manager) UpdateState(fn func(s *AppState)) AppState {
+	m.mu.Lock()
+	fn(&m.state)
+	cp := m.state
+	m.mu.Unlock()
+	m.saveState()
+	return cp
+}
+
+func (m *Manager) loadState() {
+	data, err := os.ReadFile(filepath.Join(m.configDir, "state.json"))
+	if err != nil {
+		return
+	}
+	_ = json.Unmarshal(data, &m.state)
+	if m.state.ActiveTheme == "" {
+		m.state.ActiveTheme = "darcula"
+	}
+	if m.state.FontSize == 0 {
+		m.state.FontSize = 13
+	}
+	if m.state.TabSize == 0 {
+		m.state.TabSize = 4
+	}
+}
+
+func (m *Manager) saveState() {
+	m.mu.RLock()
+	data, err := json.MarshalIndent(m.state, "", "  ")
+	m.mu.RUnlock()
+	if err == nil {
+		_ = os.WriteFile(filepath.Join(m.configDir, "state.json"), data, 0644)
+	}
+}
+
+func DefaultProjectsDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return filepath.Join(os.TempDir(), "JetLiteProjects")
+	}
+	return filepath.Join(home, "JetLiteProjects")
+}
+
+func (m *Manager) ResolvePath(p string) (string, error) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		r := m.Root()
+		if r == "" {
+			return "", errors.New("no workspace opened")
+		}
+		return r, nil
+	}
+	norm := filepath.FromSlash(p)
+	if filepath.IsAbs(norm) {
+		return filepath.Clean(norm), nil
+	}
+	r := m.Root()
+	if r == "" {
+		return filepath.Abs(norm)
+	}
+	return filepath.Clean(filepath.Join(r, norm)), nil
+}
+
+func (m *Manager) RelPath(absPath string) string {
+	r := m.Root()
+	if r == "" {
+		return absPath
+	}
+	rel, err := filepath.Rel(r, absPath)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return absPath
+	}
+	return filepath.ToSlash(rel)
+}
+
+func (m *Manager) ListDir(dir string, showHidden bool, depth int) ([]*FileNode, error) {
+	abs, err := m.ResolvePath(dir)
+	if err != nil {
+		return nil, err
+	}
+	if depth <= 0 {
+		depth = 1
+	}
+	return m.readDirRecursive(abs, showHidden, depth)
+}
+
+func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int) ([]*FileNode, error) {
+	entries, err := os.ReadDir(abs)
+	if err != nil {
+		return nil, err
+	}
+	nodes := make([]*FileNode, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !showHidden && strings.HasPrefix(name, ".") &&
+			name != ".idea" && name != ".run" && name != ".vscode" &&
+			name != ".project" && name != ".classpath" && name != ".settings" &&
+			name != ".env" && name != ".gitignore" && name != ".editorconfig" && name != ".github" {
+			continue
+		}
+		full := filepath.Join(abs, name)
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		node := &FileNode{
+			Name:    name,
+			Path:    full,
+			RelPath: m.RelPath(full),
+			IsDir:   entry.IsDir(),
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+		}
+		if !node.IsDir {
+			node.Extension = strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
+		} else {
+			node.HasChildren = true
+			if depth > 1 && !DefaultIgnoredDirs[name] {
+				children, err := m.readDirRecursive(full, showHidden, depth-1)
+				if err == nil {
+					node.Children = children
+					node.HasChildren = len(children) > 0
+				}
+			}
+		}
+		nodes = append(nodes, node)
+	}
+	sort.Slice(nodes, func(i, j int) bool {
+		if nodes[i].IsDir != nodes[j].IsDir {
+			return nodes[i].IsDir
+		}
+		return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name)
+	})
+	return nodes, nil
+}
+
+func IsBinaryBytes(data []byte) bool {
+	sample := data
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	if bytes.IndexByte(sample, 0) >= 0 {
+		return true
+	}
+	return false
+}
+
+func DetectLanguage(path string) string {
+	base := strings.ToLower(filepath.Base(path))
+	switch base {
+	case "dockerfile":
+		return "dockerfile"
+	case "makefile":
+		return "makefile"
+	case "pom.xml":
+		return "xml"
+	case "cmakelists.txt":
+		return "cmake"
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
+	switch ext {
+	case "java":
+		return "java"
+	case "kt", "kts":
+		return "kotlin"
+	case "py", "pyi", "pyw":
+		return "python"
+	case "ts", "tsx":
+		return "typescript"
+	case "js", "jsx", "mjs", "cjs":
+		return "javascript"
+	case "go":
+		return "go"
+	case "rs":
+		return "rust"
+	case "c", "h":
+		return "c"
+	case "cpp", "cc", "cxx", "hpp":
+		return "cpp"
+	case "cs":
+		return "csharp"
+	case "sql":
+		return "sql"
+	case "xml", "iml", "icls", "svg", "xsd", "wsdl", "launch", "project", "classpath":
+		return "xml"
+	case "html", "htm":
+		return "html"
+	case "css":
+		return "css"
+	case "scss":
+		return "scss"
+	case "less":
+		return "less"
+	case "json", "jsonc", "code-workspace", "code-snippets":
+		return "json"
+	case "yaml", "yml":
+		return "yaml"
+	case "toml", "ini", "cfg", "conf", "properties", "editorconfig", "prefs", "epf":
+		return "ini"
+	case "md", "markdown":
+		return "markdown"
+	case "sh", "bash", "zsh", "command":
+		return "shell"
+	case "ps1":
+		return "powershell"
+	case "bat", "cmd":
+		return "bat"
+	case "gradle", "groovy":
+		return "groovy"
+	case "http", "rest":
+		return "http"
+	case "rb":
+		return "ruby"
+	case "php":
+		return "php"
+	case "swift":
+		return "swift"
+	case "proto":
+		return "protobuf"
+	case "graphql", "gql":
+		return "graphql"
+	default:
+		return "plaintext"
+	}
+}
+
+func (m *Manager) ReadFile(path string) (*FileContent, error) {
+	abs, err := m.ResolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, errors.New("cannot read directory as file")
+	}
+	const maxTextSize = 20 * 1024 * 1024 // 20MB safety cap for text editor
+	if info.Size() > maxTextSize {
+		return &FileContent{
+			Path:     abs,
+			RelPath:  m.RelPath(abs),
+			Name:     filepath.Base(abs),
+			IsBinary: true,
+			Size:     info.Size(),
+			ModTime:  info.ModTime(),
+			Language: DetectLanguage(abs),
+		}, nil
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, err
+	}
+	if IsBinaryBytes(data) {
+		return &FileContent{
+			Path:     abs,
+			RelPath:  m.RelPath(abs),
+			Name:     filepath.Base(abs),
+			IsBinary: true,
+			Size:     info.Size(),
+			ModTime:  info.ModTime(),
+			Language: DetectLanguage(abs),
+		}, nil
+	}
+	eol := "LF"
+	if bytes.Contains(data, []byte("\r\n")) {
+		eol = "CRLF"
+	}
+	str := string(data)
+	lineCount := strings.Count(str, "\n") + 1
+	return &FileContent{
+		Path:      abs,
+		RelPath:   m.RelPath(abs),
+		Name:      filepath.Base(abs),
+		Content:   str,
+		IsBinary:  false,
+		Size:      info.Size(),
+		LineCount: lineCount,
+		EOL:       eol,
+		ModTime:   info.ModTime(),
+		Language:  DetectLanguage(abs),
+	}, nil
+}
+
+func (m *Manager) WriteFile(path string, content string) error {
+	abs, err := m.ResolvePath(path)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+		return err
+	}
+	// Preserve pre-edit state in Local History if file already existed and has no snapshot yet
+	if m.History != nil {
+		if prev, err := os.ReadFile(abs); err == nil && len(m.History.List(abs)) == 0 {
+			_, _ = m.History.RecordSnapshot(abs, prev, "Before edit")
+		}
+	}
+	tmp := abs + ".jetlite.tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, abs); err != nil {
+		return err
+	}
+	if m.History != nil {
+		_, _ = m.History.RecordSnapshot(abs, []byte(content), "")
+	}
+	return nil
+}
+
+func (m *Manager) CreateEntry(path string, isDir bool) error {
+	_, err := m.CreateEntryWithContent(path, isDir, "")
+	return err
+}
+
+func (m *Manager) CreateEntryWithContent(path string, isDir bool, content string) (string, error) {
+	if strings.TrimSpace(path) == "" {
+		return "", errors.New("file or directory path is required")
+	}
+	abs, err := m.ResolvePath(path)
+	if err != nil {
+		return "", err
+	}
+	if isDir {
+		if err := os.MkdirAll(abs, 0755); err != nil {
+			return "", err
+		}
+		return abs, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(abs, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if err != nil {
+		return "", err
+	}
+	if content != "" {
+		if _, wErr := f.WriteString(content); wErr != nil {
+			_ = f.Close()
+			return "", wErr
+		}
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	if content != "" && m.History != nil {
+		_, _ = m.History.RecordSnapshot(abs, []byte(content), "Created file")
+	}
+	return abs, nil
+}
+
+func (m *Manager) RenameEntry(oldPath, newPath string) error {
+	src, err := m.ResolvePath(oldPath)
+	if err != nil {
+		return err
+	}
+	dst, err := m.ResolvePath(newPath)
+	if err != nil {
+		return err
+	}
+	return os.Rename(src, dst)
+}
+
+func (m *Manager) DeleteEntry(path string) error {
+	abs, err := m.ResolvePath(path)
+	if err != nil {
+		return err
+	}
+	r := m.Root()
+	if r != "" && abs == r {
+		return errors.New("refusing to delete workspace root")
+	}
+	return os.RemoveAll(abs)
+}
+
+func CopyFileOrDir(src, dst string) error {
+	info, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		if err := os.MkdirAll(dst, info.Mode()); err != nil {
+			return err
+		}
+		entries, err := os.ReadDir(src)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := CopyFileOrDir(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode())
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Close()
+}
+
+func ListSystemDrivesOrHome() []map[string]string {
+	home, _ := os.UserHomeDir()
+	res := []map[string]string{}
+	if home != "" {
+		res = append(res, map[string]string{"name": "Home", "path": home})
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		res = append(res, map[string]string{"name": "Current Dir", "path": cwd})
+	}
+	res = append(res, map[string]string{"name": "Root", "path": string(filepath.Separator)})
+	if fmt.Sprintf("%c", filepath.Separator) == `\` {
+		for _, drv := range []string{"C:\\", "D:\\", "E:\\", "F:\\"} {
+			if _, err := os.Stat(drv); err == nil {
+				res = append(res, map[string]string{"name": drv, "path": drv})
+			}
+		}
+	}
+	return res
+}

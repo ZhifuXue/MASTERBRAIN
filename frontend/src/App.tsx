@@ -1,0 +1,3251 @@
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FolderOpen, GitBranch, Search, Sparkles, Database, GitCompare, Terminal as TermIcon,
+  Play, Square, Settings, Columns2, ListTree, Bookmark, Puzzle, GitCommit, Hammer,
+  X, Check, FileCode, Eye, ChevronDown, ChevronRight, Download, DownloadCloud, Upload, RefreshCw,
+  Plus, GitMerge, Zap, Clock, AlertCircle, AlertTriangle, History, Wand2, ListChecks,
+  Sun, Moon, StickyNote, ArrowLeft, ArrowRight, ArrowLeftRight, Radio, Trash2, Send, Crosshair,
+  ShieldCheck, Layers, MoreHorizontal, Rocket,
+} from 'lucide-react';
+import { api, streamSSE } from './api/client';
+import { queueImportedTheme, queueLiveTemplates, queueSQLSchema } from './editor/monacoRegistry';
+import { BrandLogo } from './components/BrandLogo';
+import { MenuBar } from './components/MenuBar';
+import { ProjectTreePanel } from './components/panels/ProjectTreePanel';
+import { GitCommitPanel, GitLogPanel } from './components/panels/GitPanel';
+import { MavenPythonPanel } from './components/panels/MavenPythonPanel';
+import { AiAssistantPanel } from './components/panels/AiAssistantPanel';
+import { GlobalSearchPanel, SearchEverywhereModal, SearchEverywhereScope } from './components/modals/SearchModals';
+import { RecentFilesModal } from './components/modals/RecentFilesModal';
+import { RenameSymbolModal } from './components/modals/RenameSymbolModal';
+import { FileStructureModal, SymbolPickerModal, VcsPopupModal } from './components/modals/NavPopups';
+import { useDialog } from './components/modals/DialogContext';
+import { fmtShortcut } from './utils/platform';
+import {
+  ApplyPlanResult, BookmarkItem, DiagnosticItem, FileNode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
+  LiveTemplate, OpenTab, PortProcess, RenameReport, RollbackResult, RunConfig, ScratchFile, SymbolItem, TodoItem, UsageItem, VisualEditPlan
+} from './types';
+
+// Lazy-loaded heavy modules (keeps 4MB Monaco & XTerm completely out of cold-boot memory!)
+const CodeEditor = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.CodeEditor })));
+const MonacoDiffView = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.MonacoDiffView })));
+const BeyondComparePanel = lazy(() => import('./components/panels/BeyondComparePanel').then((m) => ({ default: m.BeyondComparePanel })));
+const DatabasePanel = lazy(() => import('./components/panels/DatabasePanel').then((m) => ({ default: m.DatabasePanel })));
+const TerminalPanel = lazy(() => import('./components/panels/TerminalPanel').then((m) => ({ default: m.TerminalPanel })));
+const PluginsHttpPanel = lazy(() => import('./components/panels/PluginsHttpPanel').then((m) => ({ default: m.PluginsHttpPanel })));
+const LocalHistoryModal = lazy(() => import('./components/modals/LocalHistoryModal').then((m) => ({ default: m.LocalHistoryModal })));
+const MigrateIDEModal = lazy(() => import('./components/modals/MigrateIDEModal').then((m) => ({ default: m.MigrateIDEModal })));
+const GitConflictModal = lazy(() => import('./components/modals/GitConflictModal').then((m) => ({ default: m.GitConflictModal })));
+const BranchCompareModal = lazy(() => import('./components/modals/BranchCompareModal').then((m) => ({ default: m.BranchCompareModal })));
+const VisualAiReviewModal = lazy(() => import('./components/modals/VisualAiReviewModal').then((m) => ({ default: m.VisualAiReviewModal })));
+const GitCloneModal = lazy(() => import('./components/modals/GitCloneModal').then((m) => ({ default: m.GitCloneModal })));
+const NewProjectModal = lazy(() => import('./components/modals/NewProjectModal').then((m) => ({ default: m.NewProjectModal })));
+const IntelliJSettingsModal = lazy(() => import('./components/modals/IntelliJSettingsModal').then((m) => ({ default: m.IntelliJSettingsModal })));
+const RunConfigModal = lazy(() => import('./components/modals/RunConfigModal').then((m) => ({ default: m.RunConfigModal })));
+
+type LeftTool = 'project' | 'git' | 'search' | 'structure' | 'bookmarks' | 'scratches' | 'plugins' | null;
+type RightTool = 'ai' | 'toolchain' | null;
+type BottomTool = 'terminal' | 'gitlog' | 'run' | 'problems' | 'todo' | 'usages' | 'sqlresult' | 'ports' | null;
+
+const TAB_FILE_BADGES: Record<string, { label: string; bg: string; fg: string }> = {
+  java: { label: 'J', bg: 'rgba(224, 145, 77, 0.2)', fg: '#eb9d56' },
+  kt: { label: 'K', bg: 'rgba(84, 138, 247, 0.2)', fg: '#78abff' },
+  py: { label: 'Py', bg: 'rgba(79, 192, 207, 0.2)', fg: '#5ec7d6' },
+  ts: { label: 'TS', bg: 'rgba(59, 124, 246, 0.22)', fg: '#78abff' },
+  tsx: { label: 'TX', bg: 'rgba(59, 124, 246, 0.22)', fg: '#78abff' },
+  js: { label: 'JS', bg: 'rgba(224, 176, 82, 0.2)', fg: '#e5ba5c' },
+  go: { label: 'Go', bg: 'rgba(79, 192, 207, 0.22)', fg: '#5dc6d6' },
+  rs: { label: 'Rs', bg: 'rgba(224, 145, 77, 0.2)', fg: '#e2a37a' },
+  sql: { label: 'DB', bg: 'rgba(94, 194, 110, 0.2)', fg: '#6cc472' },
+  xml: { label: '<>', bg: 'rgba(224, 176, 82, 0.16)', fg: '#e0b052' },
+  json: { label: '{}', bg: 'rgba(152, 160, 176, 0.16)', fg: '#b8c0ce' },
+  md: { label: 'MD', bg: 'rgba(152, 160, 176, 0.16)', fg: '#9ea6b5' },
+  sh: { label: '$_', bg: 'rgba(94, 194, 110, 0.2)', fg: '#6cc472' },
+  yml: { label: 'Y', bg: 'rgba(236, 91, 103, 0.18)', fg: '#ec737e' },
+  yaml: { label: 'Y', bg: 'rgba(236, 91, 103, 0.18)', fg: '#ec737e' },
+  http: { label: 'HT', bg: 'rgba(94, 194, 110, 0.2)', fg: '#6cc472' },
+  css: { label: '#', bg: 'rgba(59, 124, 246, 0.2)', fg: '#78abff' },
+  html: { label: '<>', bg: 'rgba(224, 145, 77, 0.2)', fg: '#eb9d56' },
+};
+
+function renderTabIcon(tab: OpenTab) {
+  if (tab.kind === 'compare') return <GitCompare size={12} color="var(--cyan)" />;
+  if (tab.kind === 'database') return <Database size={12} color="var(--orange)" />;
+  if (tab.kind === 'diff') return <GitCompare size={12} color="var(--accent-text)" />;
+  if (tab.title === 'pom.xml') {
+    return (
+      <span className="file-ext-badge" style={{ width: 15, height: 15, background: 'rgba(236, 91, 103, 0.2)', color: '#ee7580' }}>
+        M
+      </span>
+    );
+  }
+  const ext = tab.title.split('.').pop()?.toLowerCase() || '';
+  const badge = TAB_FILE_BADGES[ext];
+  if (badge) {
+    return (
+      <span className="file-ext-badge" style={{ width: 15, height: 15, background: badge.bg, color: badge.fg }}>
+        {badge.label}
+      </span>
+    );
+  }
+  return <FileCode size={12} color="var(--text-secondary)" />;
+}
+
+interface QuickRunTarget {
+  id: string;
+  label: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+}
+
+export const App: React.FC = () => {
+  const { showPrompt, showConfirm } = useDialog();
+
+  // Workspace & Preferences
+  const [workspaceRoot, setWorkspaceRoot] = useState('');
+  const [workspaceName, setWorkspaceName] = useState('MASTERBRAIN');
+  const [defaultProjectsDir, setDefaultProjectsDir] = useState('');
+  const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
+  const [ideaInfo, setIdeaInfo] = useState<any>(null);
+  const [ecosystem, setEcosystem] = useState<any>(null);
+  const [appState, setAppState] = useState<any>(null);
+  const [pluginsTab, setPluginsTab] = useState<'plugins' | 'doctor' | 'http' | 'devtools'>('plugins');
+  const [pluginRefreshKey, setPluginRefreshKey] = useState(0);
+  const [theme, setTheme] = useState('darcula');
+  const [fontSize, setFontSize] = useState(13);
+  const [tabSize, setTabSize] = useState(4);
+  const [keymap, setKeymap] = useState('intellij-mac');
+  const [importedThemes, setImportedThemes] = useState<ImportedTheme[]>([]);
+  const [liveTemplates, setLiveTemplates] = useState<LiveTemplate[]>([]);
+
+  // Islands Layout (bottomTool starts collapsed so PTY shell + XTerm only allocate when opened!)
+  const [leftTool, setLeftTool] = useState<LeftTool>('project');
+  const [rightTool, setRightTool] = useState<RightTool>('ai');
+  const [bottomTool, setBottomTool] = useState<BottomTool>(null);
+  const [terminalVisited, setTerminalVisited] = useState(false);
+  const [leftWidth, setLeftWidth] = useState(268);
+  const [rightWidth, setRightWidth] = useState(345);
+  const [bottomHeight, setBottomHeight] = useState(215);
+
+  useEffect(() => {
+    if (bottomTool === 'terminal') setTerminalVisited(true);
+  }, [bottomTool]);
+
+  // Editor Tabs, Navigation History & Recent Files (Cmd+E)
+  const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const [activeTabId, setActiveTabId] = useState<string>('');
+  const [splitTabId, setSplitTabId] = useState<string>('');
+  const [recentFiles, setRecentFiles] = useState<{ path: string; relPath: string; title: string }[]>([]);
+  const [navHistory, setNavHistory] = useState<{ path: string; line?: number }[]>([]);
+  const [navIdx, setNavIdx] = useState(-1);
+  const [cursor, setCursor] = useState({ line: 1, col: 1 });
+  const [selectedCode, setSelectedCode] = useState('');
+  const [symbols, setSymbols] = useState<SymbolItem[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [scratches, setScratches] = useState<ScratchFile[]>([]);
+  const [showBlame, setShowBlame] = useState(false);
+  const [blameLines, setBlameLines] = useState<GitBlameLine[]>([]);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticItem[]>([]);
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [todoTagFilter, setTodoTagFilter] = useState('ALL');
+  const [usages, setUsages] = useState<{ word: string; items: UsageItem[] }>({ word: '', items: [] });
+  const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [ports, setPorts] = useState<PortProcess[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+
+  // Deep DB Fusion State
+  const [activeDb, setActiveDb] = useState<{ id: string; name: string } | null>(null);
+  const [pendingDbSql, setPendingDbSql] = useState<{ id: number; sql: string } | null>(null);
+  const [inlineSqlResult, setInlineSqlResult] = useState<{ sql: string; dbName: string; result?: any; error?: string; busy?: boolean } | null>(null);
+
+  // Git + Top Toolbar Popovers + File History
+  const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
+  const [gitBranches, setGitBranches] = useState<any[]>([]);
+  const [gitHistoryFile, setGitHistoryFile] = useState('');
+  const [openPopover, setOpenPopover] = useState<'project' | 'git' | 'run' | 'leftMore' | 'bottomMore' | null>(null);
+  const [branchFilter, setBranchFilter] = useState('');
+  const [newBranchInput, setNewBranchInput] = useState('');
+
+  // Maven & Python & Top Run Widget
+  const [mavenProjects, setMavenProjects] = useState<any[]>([]);
+  const [pythonInfo, setPythonInfo] = useState<any>(null);
+  const [activePython, setActivePython] = useState('');
+  const [skipTests, setSkipTests] = useState(false);
+  const [runConfigs, setRunConfigs] = useState<RunConfig[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState('');
+
+  // Beyond Compare seed
+  const [compareSeed, setCompareSeed] = useState<{ path?: string; text?: string; isDir: boolean } | null>(null);
+
+  // AI & Terminal & Run Console
+  const [aiProviderId, setAiProviderId] = useState('claude');
+  const [pendingAI, setPendingAI] = useState<{ action: string; prompt: string; attachments?: any[] } | null>(null);
+  const [termLaunch, setTermLaunch] = useState<{ id: string; title: string; cmd: string } | null>(null);
+  const [runLog, setRunLog] = useState<{ title: string; taskId: string; running: boolean; text: string }>({
+    title: 'Run', taskId: '', running: false, text: '',
+  });
+  const runAbortRef = useRef<AbortController | null>(null);
+
+  // Modals, Git Workflows, Navigation Popups & Live Metrics
+  const [showEverywhere, setShowEverywhere] = useState(false);
+  const [searchScope, setSearchScope] = useState<SearchEverywhereScope>('all');
+  const [showRecentFiles, setShowRecentFiles] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<string | undefined>(undefined);
+  const [showNewProject, setShowNewProject] = useState(false);
+  const [runConfigModal, setRunConfigModal] = useState<{ open: boolean; createNew?: boolean }>({ open: false });
+  const [showMigrate, setShowMigrate] = useState(false);
+  const [migrateTab, setMigrateTab] = useState<'auto' | 'manual' | 'marketplace'>('auto');
+  const [showGitClone, setShowGitClone] = useState(false);
+  const [newItemSignal, setNewItemSignal] = useState<{ nonce: number; isDir: boolean } | null>(null);
+  const [conflictModal, setConflictModal] = useState<{ open: boolean; initialPath?: string }>({ open: false });
+  const [compareBranchTarget, setCompareBranchTarget] = useState<string>('');
+  const [gitLogSubTab, setGitLogSubTab] = useState<'log' | 'branches' | 'stash'>('log');
+  const [showFileStructure, setShowFileStructure] = useState(false);
+  const [symbolPicker, setSymbolPicker] = useState<{ open: boolean; title: string; items: SymbolItem[] }>({ open: false, title: '', items: [] });
+  const [showVcsPopup, setShowVcsPopup] = useState(false);
+  const [lastEditLoc, setLastEditLoc] = useState<{ path: string; line: number } | null>(null);
+  const [locateTreeSignal, setLocateTreeSignal] = useState(0);
+  const [inlineAiSignal, setInlineAiSignal] = useState(0);
+  const [visualAiReview, setVisualAiReview] = useState<{ open: boolean; plan: VisualEditPlan | null; initialPath?: string; summary?: string }>({ open: false, plan: null });
+  const [metrics, setMetrics] = useState<{ coreMB: number; electronMB: number }>({ coreMB: 0, electronMB: 0 });
+  const [toast, setToast] = useState('');
+
+  const openEverywhere = (scope: SearchEverywhereScope = 'all') => {
+    setSearchScope(scope);
+    setShowEverywhere(true);
+  };
+
+  const openMigrate = (tab: 'auto' | 'manual' | 'marketplace' = 'auto') => {
+    setMigrateTab(tab);
+    setShowMigrate(true);
+  };
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3400);
+  };
+
+  useEffect(() => {
+    const close = () => setOpenPopover(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, []);
+
+  const applyThemeToDOM = (themeId: string, customThemes: ImportedTheme[]) => {
+    const custom = customThemes.find((t) => t.id === themeId);
+    const root = document.documentElement;
+    ['--bg-editor', '--bg-panel', '--text-primary', '--accent'].forEach((v) => root.style.removeProperty(v));
+    let isDark = themeId !== 'intellij-light';
+    if (custom) {
+      isDark = !!custom.dark;
+      root.setAttribute('data-theme', custom.dark ? 'darcula' : 'intellij-light');
+      Object.entries(custom.uiColors || {}).forEach(([k, v]) => root.style.setProperty(k, v));
+    } else {
+      root.setAttribute('data-theme', themeId);
+    }
+    // Sync Electron native window frame & Windows 10/11 titleBarOverlay colors!
+    const bgColor = !isDark ? '#f4f6fb' : themeId === 'islands-dark' ? '#0e1117' : '#14171e';
+    const symbolColor = !isDark ? '#1e2533' : '#cfd6e6';
+    window.jetlite?.setNativeTheme?.({ dark: isDark, bgColor, symbolColor }).catch(() => {});
+  };
+
+  const cycleTheme = async () => {
+    const order = ['darcula', 'islands-dark', 'intellij-light'];
+    const labels: Record<string, string> = {
+      darcula: 'Islands Dark',
+      'islands-dark': 'Midnight Obsidian',
+      'intellij-light': 'Daylight Light',
+    };
+    const next = order[(order.indexOf(theme) + 1) % order.length];
+    setTheme(next);
+    applyThemeToDOM(next, importedThemes);
+    try {
+      await api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ activeTheme: next }) });
+    } catch {}
+    showToast(`Theme: ${labels[next] || next}`);
+  };
+
+  const refreshToolchains = async () => {
+    try {
+      const [mvn, py, rcs] = await Promise.all([
+        api<any[]>('/api/maven/inspect'),
+        api<any>(`/api/python/inspect?python=${encodeURIComponent(activePython)}`),
+        api<RunConfig[]>('/api/run/configs'),
+      ]);
+      setMavenProjects(mvn || []);
+      setPythonInfo(py || null);
+      if (!activePython && py?.activePython) setActivePython(py.activePython);
+      setRunConfigs(rcs || []);
+    } catch {}
+  };
+
+  const refreshGit = async () => {
+    try {
+      const st = await api<GitStatusReport>('/api/git/status');
+      setGitStatus(st);
+      if (st?.isRepo) {
+        const br = await api<any[]>('/api/git/branches');
+        setGitBranches(br || []);
+      } else {
+        setGitBranches([]);
+      }
+    } catch {
+      setGitStatus(null);
+      setGitBranches([]);
+    }
+  };
+
+  const refreshWorkspace = async () => {
+    try {
+      const info = await api<any>('/api/workspace/info');
+      setWorkspaceRoot(info.root || '');
+      setWorkspaceName(info.root ? info.name : 'MASTERBRAIN');
+      if (info.defaultProjectsDir) setDefaultProjectsDir(info.defaultProjectsDir);
+      setIdeaInfo(info.idea || null);
+      setEcosystem(info.ecosystem || null);
+      if (info.state) {
+        setAppState(info.state);
+        setRecentWorkspaces(info.state.recentWorkspaces || []);
+        setBookmarks(info.state.bookmarks || []);
+        setTheme(info.state.activeTheme || 'darcula');
+        setFontSize(info.state.fontSize || 13);
+        setTabSize(info.ecosystem?.recommendedTabSize || info.state.tabSize || 4);
+        setKeymap(info.state.keymap || 'intellij-mac');
+        if (info.state.fontFamily) {
+          document.documentElement.style.setProperty('--font-mono', `${info.state.fontFamily}, "JetBrains Mono", Menlo, Consolas, monospace`);
+        }
+        if (!activePython && info.state.pythonInterpreter) {
+          setActivePython(info.state.pythonInterpreter);
+        }
+      } else if (info.ecosystem?.recommendedTabSize) {
+        setTabSize(info.ecosystem.recommendedTabSize);
+      }
+      if (!activePython && info.ecosystem?.vscode?.pythonInterpreter) {
+        setActivePython(info.ecosystem.vscode.pythonInterpreter);
+      }
+      const [themes, tpls] = await Promise.all([
+        api<ImportedTheme[]>('/api/jetbrains/themes'),
+        api<LiveTemplate[]>('/api/jetbrains/live-templates'),
+      ]);
+      const tList = themes || [];
+      setImportedThemes(tList);
+      tList.forEach(queueImportedTheme);
+      applyThemeToDOM(info.state?.activeTheme || 'darcula', tList);
+      setLiveTemplates(tpls || []);
+      queueLiveTemplates(tpls || []);
+    } catch (e) {
+      console.error('Bootstrap failed:', e);
+    }
+  };
+
+  const handleMigrated = async (res: { report: any; state: any }) => {
+    await refreshWorkspace();
+    await refreshDefaultDB();
+    setPluginRefreshKey((k) => k + 1);
+    const rep = res.report;
+    if (rep) {
+      const pCnt = rep.importedPlugins?.length || 0;
+      const tCnt = rep.importedThemes?.length || 0;
+      const sCnt = rep.templatesAdded || 0;
+      showToast(`已从 ${rep.sourceProduct || rep.sourceFamily} 一键导入（插件 ${pCnt} · 主题 ${tCnt} · 模板 ${sCnt}）`);
+    }
+  };
+
+  const refreshDefaultDB = async () => {
+    try {
+      const conns = await api<any[]>('/api/db/connections');
+      if (conns?.length) {
+        const first = conns[0];
+        setActiveDb({ id: first.id, name: first.name });
+        const tree = await api<any>(`/api/db/schema?id=${encodeURIComponent(first.id)}`);
+        if (tree) queueSQLSchema(tree);
+      }
+    } catch {}
+  };
+
+  const loadScratches = async () => {
+    try {
+      const list = await api<ScratchFile[]>('/api/scratches');
+      setScratches(list || []);
+    } catch {}
+  };
+
+  const loadPorts = async () => {
+    try {
+      const list = await api<PortProcess[]>('/api/system/ports');
+      setPorts(list || []);
+    } catch {}
+  };
+
+  useEffect(() => {
+    refreshWorkspace().then(() => {
+      refreshGit();
+      refreshToolchains();
+      refreshDefaultDB();
+      loadScratches();
+    });
+  }, []);
+
+  const pollMetrics = async () => {
+    try {
+      const m = await api<any>('/api/metrics');
+      const el = window.jetlite?.getMemoryInfo ? await window.jetlite.getMemoryInfo() : { electronMB: 0 };
+      const coreVal = m.activeMB ?? m.heapAllocMB ?? m.sysMB ?? 0;
+      const uiVal = el.privateMB ?? el.electronMB ?? 0;
+      setMetrics({ coreMB: Math.round(coreVal * 10) / 10, electronMB: Math.round(uiVal) });
+      return { coreMB: Math.round(coreVal * 10) / 10, electronMB: Math.round(uiVal) };
+    } catch {
+      return null;
+    }
+  };
+
+  const trimAllMemory = async () => {
+    try {
+      await api('/api/system/gc', { method: 'POST' });
+      if (window.jetlite?.trimMemory) {
+        await window.jetlite.trimMemory();
+      }
+      const latest = await pollMetrics();
+      if (latest) {
+        const total = Math.round((latest.coreMB + latest.electronMB) * 10) / 10;
+        showToast(`⚡ 已释放空闲内存（总占用 ${total}MB · Core ${latest.coreMB}M${latest.electronMB > 0 ? ` · UI ${latest.electronMB}M` : ''}）`);
+      } else {
+        showToast('⚡ 已执行内存与缓存回收');
+      }
+    } catch {
+      showToast('⚡ 已执行内存回收');
+    }
+  };
+
+  useEffect(() => {
+    pollMetrics();
+    const id = setInterval(pollMetrics, 5000);
+    return () => clearInterval(id);
+  }, []);
+
+  const activeTab = tabs.find((t) => t.id === activeTabId);
+  const splitTab = tabs.find((t) => t.id === splitTabId);
+
+  // Auto-synthesized IntelliJ/PyCharm Run Widget targets!
+  const quickRunTargets = useMemo<QuickRunTarget[]>(() => {
+    const list: QuickRunTarget[] = [];
+    if (activeTab?.kind === 'file' && activeTab.path?.endsWith('.py') && activePython) {
+      list.push({
+        id: `py:active`,
+        label: `Python · ${activeTab.title}`,
+        command: activePython,
+        args: [activeTab.path],
+      });
+    }
+    if (mavenProjects.length > 0) {
+      const m = mavenProjects[0];
+      const bin = m.mavenBin || 'mvn';
+      const extra = skipTests ? ['-DskipTests'] : [];
+      list.push({ id: 'mvn:compile', label: `Maven · ${m.artifactId} [compile]`, command: bin, args: ['-f', m.pomPath, 'compile', ...extra] });
+      list.push({ id: 'mvn:test', label: `Maven · ${m.artifactId} [test]`, command: bin, args: ['-f', m.pomPath, 'test'] });
+      list.push({ id: 'mvn:package', label: `Maven · ${m.artifactId} [package]`, command: bin, args: ['-f', m.pomPath, 'package', ...extra] });
+    }
+    if (activePython && (pythonInfo?.hasPyproject || pythonInfo?.hasRequirements || pythonInfo?.hasPytest)) {
+      list.push({ id: 'py:pytest', label: 'Pytest · All Tests', command: activePython, args: ['-m', 'pytest', '-v'] });
+    }
+    for (const rc of runConfigs) {
+      list.push({ id: rc.id, label: rc.name, command: rc.command, args: rc.args || [], cwd: rc.cwd });
+    }
+    return list;
+  }, [activeTab?.path, activeTab?.title, activePython, mavenProjects, skipTests, pythonInfo, runConfigs]);
+
+  useEffect(() => {
+    if (quickRunTargets.length > 0 && !quickRunTargets.some((t) => t.id === selectedRunId)) {
+      setSelectedRunId(quickRunTargets[0].id);
+    }
+  }, [quickRunTargets, selectedRunId]);
+
+  const openWorkspaceFolder = async (folderPath?: string) => {
+    let target = folderPath;
+    if (!target) {
+      if (window.jetlite?.openFolderDialog) {
+        target = (await window.jetlite.openFolderDialog()) || '';
+      } else {
+        target =
+          (await showPrompt({
+            title: '打开本地工程目录 · Open Project Folder',
+            message: '请输入要打开的本地工程目录绝对路径：',
+            defaultValue: workspaceRoot || defaultProjectsDir || '',
+            placeholder: '/path/to/project 或 C:\\Users\\...\\project',
+            confirmText: '打开工程',
+          })) || '';
+      }
+    }
+    if (!target.trim()) return;
+    target = target.trim();
+    try {
+      await api('/api/workspace/open', { method: 'POST', body: JSON.stringify({ path: target }) });
+      setTabs([]);
+      setActiveTabId('');
+      setSplitTabId('');
+      setRecentFiles([]);
+      setOpenPopover(null);
+      await refreshWorkspace();
+      await Promise.all([refreshGit(), refreshToolchains()]);
+      showToast(`Opened ${target.split(/[\\/]/).pop()}`);
+    } catch (e: any) {
+      showToast(`Open failed: ${e.message}`);
+    }
+  };
+
+  const runDiagnostics = async (filePath: string, content?: string) => {
+    try {
+      const list = await api<DiagnosticItem[]>('/api/diagnostics/check', {
+        method: 'POST',
+        body: JSON.stringify(content !== undefined ? { path: filePath, content } : { path: filePath }),
+      });
+      setDiagnostics(list || []);
+    } catch {
+      setDiagnostics([]);
+    }
+  };
+
+  const scanTodos = async () => {
+    try {
+      const list = await api<TodoItem[]>('/api/workspace/todos');
+      setTodos(list || []);
+    } catch {
+      setTodos([]);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeTab || activeTab.kind !== 'file' || !activeTab.path) {
+      setSymbols([]);
+      setBlameLines([]);
+      setDiagnostics([]);
+      return;
+    }
+    api<SymbolItem[]>(`/api/symbols/outline?path=${encodeURIComponent(activeTab.path)}`)
+      .then((s) => setSymbols(s || []))
+      .catch(() => setSymbols([]));
+    runDiagnostics(activeTab.path, activeTab.content);
+    if (showBlame && activeTab.relPath) {
+      api<GitBlameLine[]>(`/api/git/blame?path=${encodeURIComponent(activeTab.relPath)}`)
+        .then((b) => setBlameLines(b || []))
+        .catch(() => setBlameLines([]));
+    } else {
+      setBlameLines([]);
+    }
+  }, [activeTabId, activeTab?.path, showBlame]);
+
+  const pushNavEntry = (path: string, line?: number) => {
+    setNavHistory((prev) => {
+      const trimmed = navIdx >= 0 && navIdx < prev.length - 1 ? prev.slice(0, navIdx + 1) : prev;
+      const last = trimmed[trimmed.length - 1];
+      if (last && last.path === path && last.line === line) return trimmed;
+      const next = [...trimmed, { path, line }].slice(-60);
+      setNavIdx(next.length - 1);
+      return next;
+    });
+  };
+
+  const openFile = async (filePath: string, jumpLine?: number, inSplit = false, skipNav = false) => {
+    const existing = tabs.find((t) => t.kind === 'file' && t.path === filePath);
+    if (existing) {
+      if (inSplit) setSplitTabId(existing.id);
+      else setActiveTabId(existing.id);
+      if (jumpLine) {
+        const nonce = Date.now();
+        setTabs((prev) => prev.map((t) => (t.id === existing.id ? { ...t, jumpLine, jumpNonce: nonce } : t)));
+      }
+      if (!skipNav && existing.path) pushNavEntry(existing.path, jumpLine);
+      setRecentFiles((prev) => [{ path: existing.path!, relPath: existing.relPath || existing.title, title: existing.title }, ...prev.filter((x) => x.path !== existing.path)].slice(0, 25));
+      return;
+    }
+    try {
+      const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(filePath)}`);
+      const tab: OpenTab = {
+        id: `file:${fc.path}`,
+        kind: 'file',
+        title: fc.name,
+        path: fc.path,
+        relPath: fc.relPath,
+        content: fc.content || '',
+        savedContent: fc.content || '',
+        language: fc.language || 'plaintext',
+        dirty: false,
+        isBinary: fc.isBinary,
+        eol: fc.eol || 'LF',
+        lineCount: fc.lineCount || 1,
+        jumpLine,
+        jumpNonce: jumpLine ? Date.now() : undefined,
+      };
+      setTabs((prev) => [...prev, tab]);
+      if (inSplit) setSplitTabId(tab.id);
+      else setActiveTabId(tab.id);
+      if (!skipNav) pushNavEntry(fc.path, jumpLine);
+      setRecentFiles((prev) => [{ path: fc.path, relPath: fc.relPath || fc.name, title: fc.name }, ...prev.filter((x) => x.path !== fc.path)].slice(0, 25));
+    } catch (e: any) {
+      showToast(`Cannot open file: ${e.message}`);
+    }
+  };
+
+  const navigateBack = () => {
+    if (navIdx <= 0) return;
+    const nextIdx = navIdx - 1;
+    const target = navHistory[nextIdx];
+    if (target) {
+      setNavIdx(nextIdx);
+      openFile(target.path, target.line, false, true);
+    }
+  };
+
+  const navigateForward = () => {
+    if (navIdx < 0 || navIdx >= navHistory.length - 1) return;
+    const nextIdx = navIdx + 1;
+    const target = navHistory[nextIdx];
+    if (target) {
+      setNavIdx(nextIdx);
+      openFile(target.path, target.line, false, true);
+    }
+  };
+
+  const jumpToLastEdit = () => {
+    if (!lastEditLoc) {
+      showToast('暂无最近编辑位置');
+      return;
+    }
+    openFile(lastEditLoc.path, lastEditLoc.line);
+  };
+
+  const createScratch = async (ext: string, content = '', name = '') => {
+    try {
+      const sf = await api<ScratchFile>('/api/scratches', {
+        method: 'POST',
+        body: JSON.stringify({ ext, content, name }),
+      });
+      await loadScratches();
+      await openFile(sf.path);
+      showToast(`Created scratch: ${sf.name}`);
+    } catch (e: any) {
+      showToast(`Scratch error: ${e.message}`);
+    }
+  };
+
+  const findUsagesForWord = async (word: string) => {
+    if (!word.trim()) return;
+    try {
+      const items = await api<UsageItem[]>(`/api/symbols/usages?word=${encodeURIComponent(word)}`);
+      setUsages({ word, items: items || [] });
+      setBottomTool('usages');
+      showToast(`Found ${items?.length || 0} usage(s) of "${word}"`);
+    } catch (e: any) {
+      showToast(`Find Usages error: ${e.message}`);
+    }
+  };
+
+  // Authentic IntelliJ Cmd+B / Cmd+Click:
+  // - If cursor is already ON the sole definition -> auto-opens Find Usages!
+  // - If 1 definition -> jumps directly
+  // - If multiple definitions -> opens floating Symbol Picker!
+  const handleGoToDefinition = async (word: string, currentLine?: number) => {
+    if (!word.trim()) return;
+    try {
+      const from = activeTab?.kind === 'file' && activeTab.path ? activeTab.path : '';
+      const defs = await api<SymbolItem[]>(
+        `/api/symbols/definition?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}`,
+      );
+      if (defs && defs.length === 1) {
+        const d = defs[0];
+        if (from && d.path === from && currentLine && d.line === currentLine) {
+          await findUsagesForWord(word);
+          return;
+        }
+        openFile(d.path, d.line);
+        return;
+      }
+      if (defs && defs.length > 1) {
+        setSymbolPicker({
+          open: true,
+          title: `Choose Declaration of "${word}" (${defs.length})`,
+          items: defs,
+        });
+        return;
+      }
+      // Fallback: check usages so Cmd+B on variables/properties is still useful!
+      const usageHits = await api<UsageItem[]>(`/api/symbols/usages?word=${encodeURIComponent(word)}`);
+      if (usageHits && usageHits.length > 0) {
+        setUsages({ word, items: usageHits });
+        setBottomTool('usages');
+        showToast(`No declaration found for "${word}" — showing ${usageHits.length} usage(s)`);
+      } else {
+        showToast(`No declaration or usages found for "${word}"`);
+      }
+    } catch (e: any) {
+      showToast(`Navigate error: ${e.message}`);
+    }
+  };
+
+  const handleGoToImplementation = async (word: string) => {
+    if (!word.trim()) return;
+    try {
+      const impls = await api<SymbolItem[]>(`/api/symbols/implementations?word=${encodeURIComponent(word)}`);
+      if (impls && impls.length === 1) {
+        openFile(impls[0].path, impls[0].line);
+      } else if (impls && impls.length > 1) {
+        setSymbolPicker({
+          open: true,
+          title: `Choose Implementation of "${word}" (${impls.length})`,
+          items: impls,
+        });
+      } else {
+        showToast(`No implementations found for "${word}"`);
+      }
+    } catch (e: any) {
+      showToast(`Implementation lookup error: ${e.message}`);
+    }
+  };
+
+  const handleNextDiagnostic = (reverse = false) => {
+    if (!activeTab || activeTab.kind !== 'file' || diagnostics.length === 0) {
+      showToast('当前文件无语法/诊断问题');
+      return;
+    }
+    const sorted = [...diagnostics].sort((a, b) => a.line - b.line);
+    let target: DiagnosticItem | undefined;
+    if (reverse) {
+      target = [...sorted].reverse().find((d) => d.line < cursor.line) || sorted[sorted.length - 1];
+    } else {
+      target = sorted.find((d) => d.line > cursor.line) || sorted[0];
+    }
+    if (target) {
+      const nonce = Date.now();
+      setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, jumpLine: target!.line, jumpNonce: nonce } : t)));
+      showToast(`${target.severity.toUpperCase()} L${target.line}: ${target.message}`);
+    }
+  };
+
+  const executeSQLFromEditor = async (rawSql: string) => {
+    const query = rawSql.trim();
+    if (!query) return;
+    let dbTarget = activeDb;
+    if (!dbTarget) {
+      try {
+        const conns = await api<any[]>('/api/db/connections');
+        if (conns?.length) {
+          dbTarget = { id: conns[0].id, name: conns[0].name };
+          setActiveDb(dbTarget);
+        }
+      } catch {}
+    }
+    if (!dbTarget) {
+      showToast('No DB connection yet — opening Database Explorer to auto-discover or connect');
+      setPendingDbSql({ id: Date.now(), sql: query });
+      openSingletonTab('database', 'Database');
+      return;
+    }
+    try {
+      const safety = await api<{ dangerous: boolean; reason?: string }>('/api/db/check-safety', {
+        method: 'POST',
+        body: JSON.stringify({ query }),
+      });
+      if (safety?.dangerous) {
+        const ok = await showConfirm({
+          title: '⚠️ SQL Safety Guard',
+          message: `${safety.reason}\n\n${query.slice(0, 260)}\n\n确定继续执行该 SQL 语句吗？`,
+          confirmText: '确认执行',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+    } catch {}
+
+    setBottomTool('sqlresult');
+    setInlineSqlResult({ sql: query, dbName: dbTarget.name, busy: true });
+    try {
+      const res = await api<any>('/api/db/query', {
+        method: 'POST',
+        body: JSON.stringify({ connectionId: dbTarget.id, query, maxRows: 500 }),
+      });
+      setInlineSqlResult({ sql: query, dbName: dbTarget.name, result: res, busy: false });
+      showToast(res.isSelect ? `SQL: ${res.rowCount} row(s) (${res.durationMs}ms)` : `${res.message} (${res.durationMs}ms)`);
+    } catch (e: any) {
+      setInlineSqlResult({ sql: query, dbName: dbTarget.name, error: e.message, busy: false });
+    }
+  };
+
+  const sendActiveHttpFile = async () => {
+    if (!activeTab || activeTab.kind !== 'file') return;
+    setBottomTool('run');
+    setRunLog({ title: `HTTP · ${activeTab.title}`, taskId: '', running: true, text: 'Sending HTTP request...\n' });
+    try {
+      const r = await api<any>('/api/jetbrains/http-exec', {
+        method: 'POST',
+        body: JSON.stringify({ raw: activeTab.content || '' }),
+      });
+      let body = r.body || '';
+      try { body = JSON.stringify(JSON.parse(body), null, 2); } catch {}
+      const hdrs = Object.entries(r.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n');
+      setRunLog({
+        title: `HTTP · ${activeTab.title}`,
+        taskId: '',
+        running: false,
+        text: `HTTP ${r.statusCode} ${r.status}  (${r.durationMs}ms)\n${hdrs}\n\n${body}\n`,
+      });
+      showToast(`HTTP ${r.statusCode} (${r.durationMs}ms)`);
+    } catch (e: any) {
+      setRunLog({ title: `HTTP · ${activeTab.title}`, taskId: '', running: false, text: `HTTP Request Error: ${e.message}\n` });
+    }
+  };
+
+  const reloadModifiedTabs = async (paths: string[]) => {
+    const pathSet = new Set(paths);
+    const toReload = tabs.filter((t) => t.kind === 'file' && t.path && pathSet.has(t.path));
+    for (const t of toReload) {
+      try {
+        const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(t.path!)}`);
+        setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, content: fc.content || '', savedContent: fc.content || '', dirty: false } : x)));
+      } catch {}
+    }
+  };
+
+  const saveTab = async (tabId = activeTabId) => {
+    const t = tabs.find((x) => x.id === tabId);
+    if (!t || t.kind !== 'file' || !t.path) return;
+    let finalContent = t.content || '';
+    if (appState?.trimTrailingWhitespace) {
+      finalContent = finalContent.replace(/[ \t]+(\r?\n)/g, '$1');
+    }
+    if (appState?.formatOnSave) {
+      try {
+        const r = await api<{ content: string }>('/api/fs/format', {
+          method: 'POST',
+          body: JSON.stringify({ path: t.path, language: t.language, content: finalContent }),
+        });
+        if (r?.content) finalContent = r.content;
+      } catch {}
+    }
+    try {
+      await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: t.path, content: finalContent }) });
+      setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, content: finalContent, savedContent: finalContent, dirty: false } : x)));
+      showToast(`Saved ${t.title} (Local History updated)`);
+      runDiagnostics(t.path, finalContent);
+      refreshGit();
+    } catch (e: any) {
+      showToast(`Save failed: ${e.message}`);
+    }
+  };
+
+  const formatActiveFile = async () => {
+    if (!activeTab || activeTab.kind !== 'file' || !activeTab.path) return;
+    try {
+      const r = await api<{ content: string; formatter: string }>('/api/fs/format', {
+        method: 'POST',
+        body: JSON.stringify({ path: activeTab.path, language: activeTab.language, content: activeTab.content || '' }),
+      });
+      setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content: r.content, dirty: r.content !== t.savedContent } : t)));
+      showToast(`Formatted via ${r.formatter}`);
+    } catch (e: any) {
+      showToast(`Format error: ${e.message}`);
+    }
+  };
+
+  const compareActiveWithClipboard = async () => {
+    if (!activeTab || activeTab.kind !== 'file') return;
+    try {
+      const clip = await navigator.clipboard.readText();
+      openDiffTab({
+        id: `diff:clip:${Date.now()}`,
+        title: `Clipboard ↔ ${activeTab.title}`,
+        original: clip,
+        modified: activeTab.content || '',
+        language: activeTab.language,
+        readOnly: true,
+      });
+    } catch {
+      showToast('Clipboard permission unavailable — paste directly in Beyond Compare');
+      openSingletonTab('compare', 'Beyond Compare');
+    }
+  };
+
+  const goToLinePrompt = async () => {
+    if (!activeTab || activeTab.kind !== 'file') return;
+    const val = await showPrompt({
+      title: `跳转到行 · Go to Line (${activeTab.title})`,
+      message: `请输入目标行号 (1–${activeTab.lineCount || 9999})，支持 line:column 格式：`,
+      defaultValue: String(cursor.line),
+      confirmText: '跳转',
+    });
+    const ln = Number(val?.split(':')[0]);
+    if (ln > 0) {
+      setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, jumpLine: ln, jumpNonce: Date.now() } : t)));
+    }
+  };
+
+  const closeTab = (id: string) => {
+    setTabs((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      if (activeTabId === id) setActiveTabId(next.length ? next[next.length - 1].id : '');
+      if (splitTabId === id) setSplitTabId('');
+      return next;
+    });
+  };
+
+  const openSingletonTab = (kind: 'compare' | 'database', title: string) => {
+    const id = `tool:${kind}`;
+    if (!tabs.find((t) => t.id === id)) {
+      setTabs((prev) => [...prev, { id, kind, title }]);
+    }
+    setActiveTabId(id);
+  };
+
+  const openDiffTab = (cfg: {
+    id: string; title: string; original: string; modified: string;
+    language?: string; readOnly?: boolean; onApplyModified?: (val: string) => void;
+  }) => {
+    setTabs((prev) => {
+      const filtered = prev.filter((t) => t.id !== cfg.id);
+      return [...filtered, {
+        id: cfg.id, kind: 'diff', title: cfg.title,
+        language: cfg.language || 'plaintext',
+        diffOriginal: cfg.original, diffModified: cfg.modified,
+        diffReadOnly: cfg.readOnly ?? true, onApplyModified: cfg.onApplyModified,
+      }];
+    });
+    setActiveTabId(cfg.id);
+  };
+
+  const handleOpenGitDiff = async (relPath: string, staged: boolean) => {
+    try {
+      const fd = await api<any>(`/api/git/diff?path=${encodeURIComponent(relPath)}&staged=${staged}`);
+      const ext = relPath.split('.').pop() || '';
+      const langMap: Record<string, string> = { java: 'java', py: 'python', ts: 'typescript', tsx: 'typescript', js: 'javascript', go: 'go', sql: 'sql', xml: 'xml', json: 'json', md: 'markdown' };
+      openDiffTab({
+        id: `diff:git:${relPath}:${staged}`,
+        title: `${relPath.split('/').pop()} (${staged ? 'Staged' : 'Diff'})`,
+        original: fd.original || '',
+        modified: fd.modified || '',
+        language: langMap[ext] || 'plaintext',
+        readOnly: staged,
+        onApplyModified: staged ? undefined : async (newText) => {
+          await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: relPath, content: newText }) });
+          showToast(`Saved ${relPath}`);
+          refreshGit();
+        },
+      });
+    } catch (e: any) {
+      showToast(`Diff error: ${e.message}`);
+    }
+  };
+
+  const handleOpenCommitDiff = async (hash: string, relPath: string) => {
+    try {
+      const fd = await api<any>(`/api/git/commit-diff?hash=${hash}&path=${encodeURIComponent(relPath)}`);
+      openDiffTab({
+        id: `diff:commit:${hash}:${relPath}`,
+        title: `${hash.slice(0, 7)} · ${relPath.split('/').pop()}`,
+        original: fd.original || '',
+        modified: fd.modified || '',
+        readOnly: true,
+      });
+    } catch (e: any) {
+      showToast(`Commit diff error: ${e.message}`);
+    }
+  };
+
+  const handleOpenStashFileDiff = async (ref: string, relPath: string) => {
+    try {
+      const fd = await api<any>(`/api/git/stash-diff?ref=${encodeURIComponent(ref)}&path=${encodeURIComponent(relPath)}`);
+      const ext = relPath.split('.').pop() || '';
+      const langMap: Record<string, string> = { java: 'java', py: 'python', ts: 'typescript', tsx: 'typescript', js: 'javascript', go: 'go', sql: 'sql', xml: 'xml', json: 'json', md: 'markdown' };
+      openDiffTab({
+        id: `diff:stash:${ref}:${relPath}`,
+        title: `${ref} · ${relPath.split('/').pop()}`,
+        original: fd.original || '',
+        modified: fd.modified || '',
+        language: langMap[ext] || 'plaintext',
+        readOnly: true,
+      });
+    } catch (e: any) {
+      showToast(`Stash diff error: ${e.message}`);
+    }
+  };
+
+  const handleOpenConflictResolver = async (initialPath?: string) => {
+    await refreshGit();
+    setConflictModal({ open: true, initialPath });
+  };
+
+  const handleAISmartMerge = async (
+    relPath: string,
+    ours: string,
+    theirs: string,
+    base: string,
+    merged: string,
+  ): Promise<string> => {
+    return runOneShotAI(
+      'refactor',
+      `Resolve the Git merge conflict in "${relPath}" by intelligently preserving the intended logic from both OURS and THEIRS without losing features or leaving any <<<<<<< / ======= / >>>>>>> markers. Return ONLY the complete final resolved file content with no markdown explanation.`,
+      [
+        { kind: 'file', title: `OURS (Local) - ${relPath}`, content: ours.slice(0, 14000) },
+        { kind: 'file', title: `THEIRS (Incoming) - ${relPath}`, content: theirs.slice(0, 14000) },
+        ...(base ? [{ kind: 'file', title: `BASE (Common Ancestor) - ${relPath}`, content: base.slice(0, 10000) }] : []),
+        { kind: 'file', title: `CONFLICTED FILE - ${relPath}`, content: merged.slice(0, 14000) },
+      ],
+    );
+  };
+
+  const runCommand = async (title: string, command: string, args: string[], cwd?: string) => {
+    runAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    runAbortRef.current = ctrl;
+    const taskId = `run-${Date.now()}`;
+    setBottomTool('run');
+    setRunLog({ title, taskId, running: true, text: '' });
+
+    try {
+      await streamSSE(
+        '/api/run/stream',
+        { taskId, command, args, cwd: cwd || workspaceRoot },
+        (evt) => {
+          if (evt.type === 'stdout' || evt.type === 'stderr' || evt.type === 'info' || evt.type === 'error') {
+            setRunLog((prev) => ({ ...prev, text: prev.text + evt.data }));
+          } else if (evt.type === 'exit') {
+            setRunLog((prev) => ({ ...prev, running: false }));
+          }
+        },
+        ctrl.signal
+      );
+    } catch (e: any) {
+      if (e.name !== 'AbortError') {
+        setRunLog((prev) => ({ ...prev, running: false, text: prev.text + `\n[Error] ${e.message}\n` }));
+      }
+    } finally {
+      setRunLog((prev) => ({ ...prev, running: false }));
+    }
+  };
+
+  const runSelectedTarget = () => {
+    const tgt = quickRunTargets.find((t) => t.id === selectedRunId) || quickRunTargets[0];
+    if (!tgt) {
+      setRightTool('toolchain');
+      showToast('Add a Run Configuration or open a Maven/Python project.');
+      return;
+    }
+    runCommand(tgt.label, tgt.command, tgt.args, tgt.cwd);
+  };
+
+  const runQuickGitOp = async (op: 'pull' | 'push' | 'fetch') => {
+    showToast(`Git ${op}...`);
+    try {
+      const r = await api<GitOpResult>('/api/git/smart-op', { method: 'POST', body: JSON.stringify({ op }) });
+      await refreshGit();
+      if (r.ok) {
+        showToast(r.output || `Git ${op} completed`);
+      } else if (r.hasConflicts) {
+        showToast(`Git ${op} 产生冲突，已自动打开三路冲突解决器`);
+        setConflictModal({ open: true, initialPath: r.conflictList?.[0] });
+      } else if (r.pushRejected || r.noUpstream) {
+        setLeftTool('git');
+        showToast(r.noUpstream ? '当前分支尚未绑定远程上游，请在左侧 Commit 面板一键推送' : 'Push 被远端拒绝，请在左侧 Commit 面板选择 Pull & Push');
+      } else {
+        showToast(`Git ${op} failed: ${r.errorMessage || r.output}`);
+      }
+    } catch (e: any) {
+      showToast(`Git ${op} failed: ${e.message}`);
+    }
+  };
+
+  const runOneShotAI = async (action: string, prompt: string, attachments: any[]): Promise<string> => {
+    let out = '';
+    await streamSSE(
+      '/api/ai/stream',
+      { providerId: aiProviderId, action, prompt, workspace: workspaceRoot, attachments },
+      (evt) => {
+        if (evt.type === 'chunk') out += evt.data;
+        if (evt.type === 'error') throw new Error(evt.data);
+      }
+    );
+    return out;
+  };
+
+  const handleVisualPlanApplied = async (res: ApplyPlanResult) => {
+    const sep = workspaceRoot.includes('\\') ? '\\' : '/';
+    const absPaths = (res.appliedPaths || []).map((rel) =>
+      `${workspaceRoot}${sep}${rel.replace(/\//g, sep)}`,
+    );
+    await reloadModifiedTabs(absPaths);
+    // Automatically open the first created/modified file so user immediately sees the code written by AI!
+    if (res.createdPaths?.length) {
+      await openFile(`${workspaceRoot}${sep}${res.createdPaths[0].replace(/\//g, sep)}`);
+    } else if (absPaths.length && (!activeTab || !absPaths.includes(activeTab.path || ''))) {
+      await openFile(absPaths[0]);
+    }
+    if (activeTab?.kind === 'file' && activeTab.path && absPaths.includes(activeTab.path)) {
+      runDiagnostics(activeTab.path);
+    }
+    refreshGit();
+    showToast(`✓ AI 已应用 ${res.appliedPaths.length} 个文件（新建 ${res.createdPaths.length} · 修改 ${res.modifiedPaths.length}）`);
+  };
+
+  const handleVisualRollback = async (res: RollbackResult) => {
+    const sep = workspaceRoot.includes('\\') ? '\\' : '/';
+    const restoredAbs = (res.restoredPaths || []).map((rel) => `${workspaceRoot}${sep}${rel.replace(/\//g, sep)}`);
+    const removedAbs = new Set((res.removedPaths || []).map((rel) => `${workspaceRoot}${sep}${rel.replace(/\//g, sep)}`));
+    await reloadModifiedTabs(restoredAbs);
+    if (removedAbs.size > 0) {
+      setTabs((prev) => prev.filter((t) => !(t.path && removedAbs.has(t.path))));
+    }
+    refreshGit();
+    showToast(`↩ 已撤销 AI 改动（恢复 ${res.restoredPaths.length} 文件，清理 ${res.removedPaths.length} 新建文件）`);
+  };
+
+  const handleAction = (id: string) => {
+    switch (id) {
+      case 'inline-ai-edit':
+        if (activeTab?.kind === 'file' && !activeTab.isBinary) {
+          setInlineAiSignal((n) => n + 1);
+        } else {
+          setRightTool('ai');
+          showToast(`请先打开一个代码文件，再按 ${fmtShortcut('⌘I')} 使用内联可视化改写`);
+        }
+        break;
+      case 'git-clone':
+        setShowGitClone(true);
+        break;
+      case 'git-pull':
+        if (gitStatus?.isRepo) runQuickGitOp('pull');
+        else setShowGitClone(true);
+        break;
+      case 'git-push':
+        if (gitStatus?.isRepo) runQuickGitOp('push');
+        else showToast('当前目录尚未初始化或打开 Git 仓库');
+        break;
+      case 'toggle-git-stash':
+        setGitLogSubTab('stash');
+        setBottomTool('gitlog');
+        break;
+      case 'new-file':
+        setLeftTool('project');
+        setNewItemSignal({ nonce: Date.now(), isDir: false });
+        break;
+      case 'new-folder':
+        setLeftTool('project');
+        setNewItemSignal({ nonce: Date.now(), isDir: true });
+        break;
+      case 'open-folder': openWorkspaceFolder(); break;
+      case 'new-scratch-sql': createScratch('sql'); break;
+      case 'new-scratch-http': createScratch('http'); break;
+      case 'new-scratch-py': createScratch('py'); break;
+      case 'format-file': formatActiveFile(); break;
+      case 'compare-clipboard': compareActiveWithClipboard(); break;
+      case 'goto-line': goToLinePrompt(); break;
+      case 'local-history':
+        if (activeTab?.kind === 'file' && activeTab.path) setShowHistory(true);
+        else showToast('请先打开一个文件以查看本地修改历史');
+        break;
+      case 'trim-memory':
+        trimAllMemory();
+        break;
+      case 'cycle-theme':
+        cycleTheme();
+        break;
+      case 'font-increase':
+        setFontSize((f) => Math.min(28, f + 1));
+        break;
+      case 'font-decrease':
+        setFontSize((f) => Math.max(10, f - 1));
+        break;
+      case 'font-reset':
+        setFontSize(13);
+        break;
+      case 'db-autodiscover':
+        openSingletonTab('database', 'Database');
+        api<any[]>('/api/db/autodiscover?save=true', { method: 'POST' })
+          .then((list) => {
+            refreshDefaultDB();
+            showToast(list?.length ? `Discovered ${list.length} project datasource(s)` : 'No project datasources found');
+          })
+          .catch(() => {});
+        break;
+      case 'show-ports':
+        setBottomTool('ports');
+        loadPorts();
+        break;
+      case 'toggle-project': setLeftTool((c) => (c === 'project' ? null : 'project')); break;
+      case 'toggle-compare': openSingletonTab('compare', 'Beyond Compare'); break;
+      case 'toggle-db': openSingletonTab('database', 'Database'); break;
+      case 'toggle-git': setLeftTool('git'); break;
+      case 'toggle-git-log': setGitLogSubTab('log'); setBottomTool('gitlog'); break;
+      case 'vcs-popup': setShowVcsPopup(true); break;
+      case 'resolve-conflicts': handleOpenConflictResolver(); break;
+      case 'file-structure': setShowFileStructure(true); break;
+      case 'goto-class': openEverywhere('classes'); break;
+      case 'goto-symbol': openEverywhere('symbols'); break;
+      case 'last-edit-location': jumpToLastEdit(); break;
+      case 'locate-in-tree':
+        setLeftTool('project');
+        setLocateTreeSignal((n) => n + 1);
+        break;
+      case 'toggle-structure': setLeftTool('structure'); break;
+      case 'toggle-bookmarks': setLeftTool('bookmarks'); break;
+      case 'toggle-scratches': setLeftTool('scratches'); loadScratches(); break;
+      case 'toggle-ai': setRightTool((c) => (c === 'ai' ? null : 'ai')); break;
+      case 'toggle-maven': setRightTool('toolchain'); break;
+      case 'toggle-terminal': setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); break;
+      case 'global-search': setLeftTool('search'); break;
+      case 'toggle-split':
+        if (splitTabId) setSplitTabId('');
+        else if (activeTab?.kind === 'file') setSplitTabId(activeTab.id);
+        break;
+      case 'toggle-blame': setShowBlame((v) => !v); break;
+      case 'new-project': setShowNewProject(true); break;
+      case 'open-settings': setSettingsSection(undefined); setShowSettings(true); break;
+      case 'open-maven-settings': setSettingsSection('maven'); setShowSettings(true); break;
+      case 'edit-run-configs': setRunConfigModal({ open: true, createNew: false }); break;
+      case 'add-run-config': setRunConfigModal({ open: true, createNew: true }); break;
+      case 'open-migrate': openMigrate('auto'); break;
+      case 'open-marketplace': openMigrate('marketplace'); break;
+      case 'open-doctor':
+        setPluginsTab('doctor');
+        setLeftTool('plugins');
+        break;
+      case 'command-palette': openEverywhere('actions'); break;
+      case 'quick-open-file': openEverywhere('files'); break;
+      case 'search-everywhere': openEverywhere('all'); break;
+      case 'recent-files': setShowRecentFiles(true); break;
+      case 'save-file': saveTab(); break;
+      case 'close-tab': if (activeTabId) closeTab(activeTabId); break;
+    }
+  };
+
+  // Authentic Multi-IDE Global Keyboard Shortcuts (IntelliJ + PyCharm + VS Code + Eclipse)
+  const lastShiftRef = useRef(0);
+  useEffect(() => {
+    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) {
+        const now = Date.now();
+        if (now - lastShiftRef.current < 360) {
+          e.preventDefault();
+          openEverywhere('all');
+          lastShiftRef.current = 0;
+        } else {
+          lastShiftRef.current = now;
+        }
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      const k = e.key.toLowerCase();
+
+      // IntelliJ Settings: Ctrl+Alt+S (Windows/Linux/Mac)
+      if (e.ctrlKey && e.altKey && !e.shiftKey && k === 's') {
+        e.preventDefault();
+        setSettingsSection(undefined);
+        setShowSettings(true);
+        return;
+      }
+
+      // Quick New File: Cmd+Alt+N / Ctrl+Alt+N
+      if (mod && e.altKey && !e.shiftKey && k === 'n') {
+        e.preventDefault();
+        setLeftTool('project');
+        setNewItemSignal({ nonce: Date.now(), isDir: false });
+        return;
+      }
+
+      // IntelliJ VCS Operations Quick Popup: Ctrl+V (on macOS, where Cmd+V is paste) or Alt+` (all OS)
+      if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'v') || (!mod && e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote'))) {
+        e.preventDefault();
+        setShowVcsPopup(true);
+        return;
+      }
+
+      // IntelliJ File Structure Popup: Cmd+F12 / Ctrl+F12
+      if (mod && !e.shiftKey && !e.altKey && e.key === 'F12') {
+        e.preventDefault();
+        setShowFileStructure(true);
+        return;
+      }
+
+      // IntelliJ Last Edit Location: Cmd+Shift+Backspace / Ctrl+Shift+Backspace
+      if (mod && e.shiftKey && !e.altKey && e.key === 'Backspace') {
+        e.preventDefault();
+        jumpToLastEdit();
+        return;
+      }
+
+      // IntelliJ Select Opened File in Project Tree: Alt+F1
+      if (!mod && e.altKey && !e.shiftKey && e.key === 'F1') {
+        e.preventDefault();
+        setLeftTool('project');
+        setLocateTreeSignal((n) => n + 1);
+        return;
+      }
+
+      // IntelliJ Navigation Shortcuts:
+      // - Cmd+Shift+A: Find Action (all keymaps!)
+      // - Cmd+O (IntelliJ Mac) / Ctrl+N (IntelliJ Win): Go to Class
+      // - Cmd+Shift+O (IntelliJ Mac) / Ctrl+Shift+N (IntelliJ Win): Go to File
+      // - Cmd+Alt+O (IntelliJ Mac) / Ctrl+Alt+Shift+N (IntelliJ Win): Go to Symbol
+      if (mod && e.shiftKey && !e.altKey && k === 'a') { e.preventDefault(); openEverywhere('actions'); }
+      else if (mod && e.altKey && !e.shiftKey && k === 'o') { e.preventDefault(); openEverywhere('symbols'); }
+      else if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); openEverywhere('files'); }
+      else if (mod && !e.shiftKey && !e.altKey && k === 'o' && (keymap === 'intellij-mac' || keymap === 'intellij-win')) {
+        e.preventDefault(); openEverywhere('classes');
+      }
+      else if (mod && e.altKey && e.shiftKey && k === 'n') { e.preventDefault(); openEverywhere('symbols'); }
+      else if (mod && !e.shiftKey && !e.altKey && k === 'n' && keymap === 'intellij-win') {
+        e.preventDefault(); openEverywhere('classes');
+      }
+      else if (mod && e.shiftKey && !e.altKey && k === 'n') {
+        e.preventDefault();
+        if (keymap === 'intellij-win') openEverywhere('files');
+        else createScratch('sql');
+      }
+      else if (mod && e.shiftKey && k === 'p') { e.preventDefault(); openEverywhere('actions'); } // VS Code Command Palette
+      else if (mod && !e.shiftKey && !e.altKey && k === 'p') { e.preventDefault(); openEverywhere('files'); } // VS Code Quick Open
+      else if (mod && e.shiftKey && k === 'r') { e.preventDefault(); openEverywhere('files'); } // Eclipse Open Resource
+      else if (mod && e.shiftKey && k === 't') { e.preventDefault(); openEverywhere('symbols'); } // Eclipse Open Type
+      else if (mod && e.shiftKey && k === 'f') {
+        e.preventDefault();
+        if (keymap === 'eclipse') formatActiveFile();
+        else setLeftTool('search');
+      }
+      else if (mod && e.shiftKey && k === 'k') { e.preventDefault(); runQuickGitOp('push'); }
+      else if (mod && !e.shiftKey && k === 'e') { e.preventDefault(); setShowRecentFiles(true); }
+      else if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); setLeftTool('git'); }
+      else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); runQuickGitOp('pull'); }
+      else if (mod && !e.shiftKey && k === 'w') { e.preventDefault(); if (activeTabId) closeTab(activeTabId); }
+      else if (mod && e.key === ',') { e.preventDefault(); setSettingsSection(undefined); setShowSettings(true); }
+      else if (mod && !e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); goToLinePrompt(); }
+      else if (mod && !e.shiftKey && !e.altKey && k === 'g' && keymap === 'intellij-win') { e.preventDefault(); goToLinePrompt(); }
+      else if (mod && e.key === '[') { e.preventDefault(); navigateBack(); }
+      else if (mod && e.key === ']') { e.preventDefault(); navigateForward(); }
+      else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
+      else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
+      else if (mod && e.key === '`') { e.preventDefault(); setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); }
+      else if (mod && e.key === '\\') { e.preventDefault(); handleAction('toggle-split'); }
+      else if (e.altKey && e.key === '1') { e.preventDefault(); setLeftTool((c) => (c === 'project' ? null : 'project')); }
+      else if (e.altKey && e.key === '6') { e.preventDefault(); setBottomTool((c) => (c === 'problems' ? null : 'problems')); }
+      else if (e.altKey && e.key === '9') { e.preventDefault(); setBottomTool((c) => (c === 'gitlog' ? null : 'gitlog')); }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTabId, splitTabId, navIdx, navHistory, keymap, activeTab?.content, lastEditLoc]);
+
+  useEffect(() => {
+    if (!window.jetlite?.onMenuAction) return;
+    return window.jetlite.onMenuAction((act) => handleAction(act));
+  }, [activeTabId, splitTabId, workspaceRoot, lastEditLoc]);
+
+  const startResize = (dir: 'left' | 'right' | 'bottom', e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initL = leftWidth, initR = rightWidth, initB = bottomHeight;
+    const onMove = (ev: MouseEvent) => {
+      if (dir === 'left') setLeftWidth(Math.max(200, Math.min(540, initL + (ev.clientX - startX))));
+      if (dir === 'right') setRightWidth(Math.max(260, Math.min(640, initR - (ev.clientX - startX))));
+      if (dir === 'bottom') setBottomHeight(Math.max(130, Math.min(540, initB - (ev.clientY - startY))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  // Clickable stack-trace lines in Run Output (e.g. src/app.py:42 or Main.java:18)
+  const renderRunOutputLine = (line: string, idx: number) => {
+    const match = line.match(/([A-Za-z0-9_./\\-]+\.(?:java|kt|py|go|ts|tsx|js|rs|sql)):(\d+)/);
+    if (!match) return <div key={idx}>{line || ' '}</div>;
+    const [full, relFile, lineStr] = match;
+    const pos = line.indexOf(full);
+    return (
+      <div key={idx}>
+        {line.slice(0, pos)}
+        <span
+          style={{ color: 'var(--accent-text)', textDecoration: 'underline', cursor: 'pointer' }}
+          onClick={() => openFile(relFile, Number(lineStr))}
+        >
+          {full}
+        </span>
+        {line.slice(pos + full.length)}
+      </div>
+    );
+  };
+
+  const gitChangedCount = gitStatus?.files?.length || 0;
+  const projectInitials = workspaceName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'JL';
+  const activePyEnv = pythonInfo?.environments?.find((e: any) => e.path === activePython);
+  const memPct = Math.min(100, Math.max(5, Math.round(((metrics.coreMB + metrics.electronMB) / 160) * 100)));
+
+  return (
+    <div className="ide-shell">
+      {/* ==================== THEME-AWARE DARK / LIGHT TOP IDE MENU BAR ==================== */}
+      <MenuBar
+        workspaceName={workspaceName}
+        workspaceRoot={workspaceRoot}
+        recentWorkspaces={recentWorkspaces}
+        theme={theme}
+        onAction={handleAction}
+        onOpenRecent={(folder) => openWorkspaceFolder(folder)}
+      />
+
+      {/* ==================== AUTHENTIC JETBRAINS NEW UI MAIN TOOLBAR ==================== */}
+      <div className="ide-topbar">
+        {/* Left: Project Widget + Interactive Git Branch Widget + Quick VCS Icons */}
+        <div className="topbar-group">
+          <button
+            className={`jb-widget ${openPopover === 'project' ? 'open' : ''}`}
+            onClick={(e) => { e.stopPropagation(); setOpenPopover(openPopover === 'project' ? null : 'project'); }}
+            title="Switch Project, Open Folder, or Clone from Git"
+          >
+            <span className="project-monogram">{projectInitials}</span>
+            <span style={{ maxWidth: 150, overflow: 'hidden', textOverflow: 'ellipsis', fontWeight: 600 }}>{workspaceName}</span>
+            <ChevronDown size={13} color="var(--text-secondary)" />
+          </button>
+
+          <div className="toolbar-capsule">
+            <button
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '3px 4px' }}
+              disabled={navIdx <= 0}
+              onClick={navigateBack}
+              title={`Navigate Back (${fmtShortcut('⌘[')} / Alt+←)`}
+            >
+              <ArrowLeft size={13} />
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '3px 4px' }}
+              disabled={navIdx < 0 || navIdx >= navHistory.length - 1}
+              onClick={navigateForward}
+              title={`Navigate Forward (${fmtShortcut('⌘]')} / Alt+→)`}
+            >
+              <ArrowRight size={13} />
+            </button>
+          </div>
+
+          {gitStatus?.isRepo && (
+            <div className="toolbar-capsule">
+              <button
+                className={`jb-widget ${openPopover === 'git' ? 'open' : ''}`}
+                onClick={(e) => { e.stopPropagation(); setBranchFilter(''); setOpenPopover(openPopover === 'git' ? null : 'git'); }}
+                title="Git Branches, Smart Checkout, Compare, Merge, Pull & Push"
+              >
+                <GitBranch size={13.5} color={gitStatus.inProgressState ? 'var(--red)' : 'var(--accent-text)'} />
+                <span style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{gitStatus.branch}</span>
+                {gitStatus.inProgressState && (
+                  <span className="pill pill-red" style={{ padding: '0 5px' }}>
+                    {gitStatus.inProgressState}{(gitStatus.conflictCount || 0) > 0 ? ` (${gitStatus.conflictCount})` : ''}
+                  </span>
+                )}
+                {!gitStatus.inProgressState && (gitStatus.ahead > 0 || gitStatus.behind > 0) && (
+                  <span className="pill pill-blue" style={{ padding: '0 5px' }}>
+                    {gitStatus.ahead > 0 ? `↑${gitStatus.ahead}` : ''}{gitStatus.behind > 0 ? ` ↓${gitStatus.behind}` : ''}
+                  </span>
+                )}
+                <ChevronDown size={11.5} color="var(--text-secondary)" />
+              </button>
+              <div className="topbar-divider" style={{ height: 14, margin: '0 2px' }} />
+              {/* Classic IntelliJ Quick VCS Action Icons right beside Branch Widget */}
+              {((gitStatus.conflictCount || 0) > 0 || gitStatus.inProgressState) && (
+                <button className="btn btn-danger btn-sm" style={{ padding: '2px 6px', fontSize: 11 }} title="Open 3-Way Merge Conflict Resolver" onClick={() => handleOpenConflictResolver()}>
+                  <GitMerge size={12} /> Resolve
+                </button>
+              )}
+              <button className="btn btn-ghost btn-sm" style={{ padding: '3px 5px' }} title={`Update Project / Pull (${fmtShortcut('⌘T')})`} onClick={() => runQuickGitOp('pull')}>
+                <Download size={13.5} color="var(--accent-text)" />
+              </button>
+              <button className="btn btn-ghost btn-sm" style={{ padding: '3px 5px' }} title={`Commit (${fmtShortcut('⌘K')})`} onClick={() => setLeftTool('git')}>
+                <Check size={13.5} color="var(--green-bright)" />
+              </button>
+              <button className="btn btn-ghost btn-sm" style={{ padding: '3px 5px' }} title={`Push (${fmtShortcut('⌘⇧K')})`} onClick={() => runQuickGitOp('push')}>
+                <Upload size={13.5} color="var(--green-bright)" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Center-Right: Search Everywhere + Authentic IntelliJ Run/Debug Configuration Widget */}
+        <div className="topbar-group" style={{ gap: 8 }}>
+          <button
+            className="search-trigger"
+            onClick={() => openEverywhere('all')}
+            title={`Search Everywhere (${fmtShortcut('⇧⇧')}) · Command Palette (${fmtShortcut('⌘⇧P')})`}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Search size={13} /> Search Everywhere
+            </span>
+            <span className="kbd">{fmtShortcut('⇧⇧')}</span>
+          </button>
+
+          {/* IntelliJ-Style Top-Right Run Configuration Widget */}
+          <div className="run-widget" style={{ position: 'relative' }} title="Run / Debug Configurations">
+            {quickRunTargets.length === 0 ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                data-testid="topbar-add-run-config-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setRunConfigModal({ open: true, createNew: true });
+                }}
+                style={{
+                  height: 25,
+                  padding: '0 8px',
+                  fontSize: 11.5,
+                  color: 'var(--accent-text)',
+                  fontWeight: 600,
+                  gap: 4,
+                }}
+              >
+                <Plus size={12} /> Add Configuration...
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                data-testid="topbar-run-config-dropdown"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenPopover(openPopover === 'run' ? null : 'run');
+                }}
+                style={{
+                  height: 25,
+                  padding: '0 8px',
+                  fontSize: 11.5,
+                  fontWeight: 500,
+                  maxWidth: 190,
+                  gap: 5,
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {(quickRunTargets.find((t) => t.id === selectedRunId) || quickRunTargets[0])?.label}
+                </span>
+                <ChevronDown size={11.5} color="var(--text-muted)" />
+              </button>
+            )}
+
+            {runLog.running ? (
+              <button
+                className="run-action-btn stop"
+                title="停止当前运行进程 (Stop)"
+                onClick={() => {
+                  runAbortRef.current?.abort();
+                  api(`/api/run/stop?taskId=${runLog.taskId}`, { method: 'POST' });
+                }}
+              >
+                <Square size={12} fill="var(--red)" color="var(--red)" />
+              </button>
+            ) : (
+              <button
+                className="run-action-btn"
+                title={quickRunTargets.length === 0 ? '点击新建运行配置' : '运行当前配置 (Run)'}
+                onClick={() => {
+                  if (quickRunTargets.length === 0) {
+                    setRunConfigModal({ open: true, createNew: true });
+                  } else {
+                    runSelectedTarget();
+                  }
+                }}
+              >
+                <Play size={13} fill="var(--green-bright)" color="var(--green-bright)" />
+              </button>
+            )}
+          </div>
+
+          <div className="toolbar-capsule">
+            <button className={`jb-widget ${activeTab?.kind === 'database' ? 'active' : ''}`} onClick={() => openSingletonTab('database', 'Database')} title="Database Client (MySQL / PostgreSQL / SQLite)">
+              <Database size={13.5} color="var(--orange)" />
+            </button>
+            <button className={`jb-widget ${activeTab?.kind === 'compare' ? 'active' : ''}`} onClick={() => openSingletonTab('compare', 'Beyond Compare')} title="Beyond Compare Suite">
+              <GitCompare size={13.5} color="var(--cyan)" />
+            </button>
+            <button className={`jb-widget ${rightTool === 'ai' ? 'active' : ''}`} onClick={() => setRightTool(rightTool === 'ai' ? null : 'ai')} title="AI Hub (DeepSeek / 豆包 / MiniMax / 千问 / Kimi / Claude / Codex / Antigravity)">
+              <Sparkles size={13.5} color="var(--accent-text)" />
+            </button>
+            <div className="topbar-divider" style={{ height: 14, margin: '0 2px' }} />
+            <button
+              className="jb-widget"
+              onClick={cycleTheme}
+              title={`切换主题 (当前: ${theme === 'intellij-light' ? 'Daylight Light' : theme === 'islands-dark' ? 'Midnight Obsidian' : 'Darcula Dark'})`}
+            >
+              {theme === 'intellij-light' ? <Sun size={13.5} color="var(--orange)" /> : <Moon size={13.5} color="var(--text-secondary)" />}
+            </button>
+            <button
+              className="jb-widget"
+              data-testid="topbar-settings-btn"
+              onClick={() => { setSettingsSection(undefined); setShowSettings(true); }}
+              title={`Settings 设置 (${fmtShortcut('Ctrl+Alt+S')})`}
+            >
+              <Settings size={13.5} color="var(--text-secondary)" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== TOPBAR FLOATING POPOVERS (PROJECT, RUN CONFIGS & GIT BRANCHES) ==================== */}
+      {openPopover === 'run' && (
+        <div
+          className="popover"
+          data-testid="run-config-popover"
+          style={{ top: 73, right: 135, width: 290 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ padding: '7px 10px', borderBottom: '1px solid var(--border)', fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+            Run / Debug Configurations
+          </div>
+          <div style={{ maxHeight: 240, overflowY: 'auto', padding: 4 }}>
+            {quickRunTargets.map((t) => {
+              const sel = t.id === selectedRunId;
+              return (
+                <div
+                  key={t.id}
+                  className={`tree-row ${sel ? 'selected' : ''}`}
+                  style={{ height: 29, padding: '0 8px', justifyContent: 'space-between' }}
+                  onClick={() => {
+                    setSelectedRunId(t.id);
+                    setOpenPopover(null);
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    <Play size={11} color="var(--green-bright)" />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 12 }}>{t.label}</span>
+                  </span>
+                  {sel && <Check size={12} />}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ padding: 5, borderTop: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ justifyContent: 'flex-start', padding: '5px 8px' }}
+              onClick={() => {
+                setOpenPopover(null);
+                setRunConfigModal({ open: true, createNew: true });
+              }}
+            >
+              <Plus size={12} color="var(--accent-text)" /> 新建运行配置 (+ Add Configuration...)
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ justifyContent: 'flex-start', padding: '5px 8px' }}
+              onClick={() => {
+                setOpenPopover(null);
+                setRunConfigModal({ open: true, createNew: false });
+              }}
+            >
+              <Settings size={12} color="var(--text-secondary)" /> 编辑全部配置 (Edit Configurations...)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {openPopover === 'project' && (
+        <div className="popover" style={{ top: 73, left: 10, width: 390 }} onClick={(e) => e.stopPropagation()}>
+          <div style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span style={{ fontWeight: 600, fontSize: 12 }}>Projects</span>
+            <div style={{ display: 'flex', gap: 5 }}>
+              <button className="btn btn-sm" onClick={() => { setOpenPopover(null); setShowNewProject(true); }}>
+                <Rocket size={11.5} color="var(--green-bright)" /> New Project
+              </button>
+              <button className="btn btn-sm" onClick={() => { setOpenPopover(null); setShowGitClone(true); }}>
+                <DownloadCloud size={11.5} color="var(--accent-text)" /> Git Clone
+              </button>
+              <button className="btn btn-primary btn-sm" onClick={() => openWorkspaceFolder()}>
+                <FolderOpen size={11.5} /> Open...
+              </button>
+            </div>
+          </div>
+          {ecosystem?.vscode?.workspaceFolders?.length > 0 && (
+            <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)', background: 'var(--bg-panel-alt)' }}>
+              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 4, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                VS Code Workspace ({ecosystem.vscode.workspaceFiles?.[0] || '.code-workspace'})
+              </div>
+              {ecosystem.vscode.workspaceFolders.map((wf: string) => {
+                const wfName = wf.split(/[\\/]/).pop() || wf;
+                return (
+                  <div
+                    key={wf}
+                    className={`tree-row ${wf === workspaceRoot ? 'selected' : ''}`}
+                    style={{ height: 28, padding: '0 6px' }}
+                    onClick={() => openWorkspaceFolder(wf)}
+                  >
+                    <FolderOpen size={12} color="var(--accent-text)" />
+                    <span style={{ fontWeight: 500, fontSize: 11.5 }}>{wfName}</span>
+                    <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 130 }}>{wf}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div style={{ padding: '5px 2px', maxHeight: 280, overflow: 'auto' }}>
+            {recentWorkspaces.map((w) => {
+              const name = w.split(/[\\/]/).pop() || w;
+              return (
+                <div
+                  key={w}
+                  className={`tree-row ${w === workspaceRoot ? 'selected' : ''}`}
+                  style={{ height: 34, padding: '0 8px' }}
+                  onClick={() => openWorkspaceFolder(w)}
+                >
+                  <span className="project-monogram" style={{ width: 20, height: 20 }}>{name.slice(0, 2).toUpperCase()}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 500, fontSize: 12, lineHeight: 1.2 }}>{name}</div>
+                    <div className="mono" style={{ fontSize: 10, opacity: 0.7, overflow: 'hidden', textOverflow: 'ellipsis' }}>{w}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {openPopover === 'git' && gitStatus?.isRepo && (
+        <div className="popover" style={{ top: 73, left: 170, width: 390 }} onClick={(e) => e.stopPropagation()}>
+          <div style={{ padding: 8, borderBottom: '1px solid var(--border)', display: 'flex', gap: 5 }}>
+            <input
+              autoFocus
+              className="input"
+              style={{ flex: 1, padding: '4px 8px' }}
+              placeholder="Filter branches..."
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+            />
+            <button className="btn btn-sm" title="Fetch All" onClick={() => { setOpenPopover(null); runQuickGitOp('fetch'); }}><RefreshCw size={12} /></button>
+          </div>
+          {/* Quick Create Branch */}
+          <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)', display: 'flex', gap: 5, background: 'var(--bg-panel-alt)' }}>
+            <input
+              className="input"
+              style={{ flex: 1, padding: '3px 7px', fontSize: 11.5 }}
+              placeholder="+ New branch name..."
+              value={newBranchInput}
+              onChange={(e) => setNewBranchInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && newBranchInput.trim()) {
+                  const n = newBranchInput.trim();
+                  api<GitCheckoutResult>('/api/git/smart-checkout', { method: 'POST', body: JSON.stringify({ branch: n, create: true }) })
+                    .then((r) => {
+                      setNewBranchInput('');
+                      setOpenPopover(null);
+                      refreshGit();
+                      showToast(r.ok ? `Created & checked out ${n}` : `Create branch failed: ${r.errorMessage}`);
+                    });
+                }
+              }}
+            />
+            <button
+              className="btn btn-primary btn-sm"
+              disabled={!newBranchInput.trim()}
+              onClick={async () => {
+                const n = newBranchInput.trim();
+                const r = await api<GitCheckoutResult>('/api/git/smart-checkout', { method: 'POST', body: JSON.stringify({ branch: n, create: true }) });
+                setNewBranchInput('');
+                setOpenPopover(null);
+                refreshGit();
+                showToast(r.ok ? `Created & checked out ${n}` : `Create branch failed: ${r.errorMessage}`);
+              }}
+            ><Plus size={12} /></button>
+          </div>
+          <div style={{ maxHeight: 300, overflow: 'auto', padding: '4px 2px' }}>
+            {gitBranches
+              .filter((b) => !branchFilter || b.name.toLowerCase().includes(branchFilter.toLowerCase()))
+              .map((b) => (
+                <div key={b.fullName} className="tree-row" style={{ height: 30, paddingLeft: 8, gap: 4 }}>
+                  <GitBranch size={12} color={b.current ? 'var(--green-bright)' : b.remote ? 'var(--cyan)' : 'var(--text-secondary)'} />
+                  <span style={{ flex: 1, fontWeight: b.current ? 700 : 400, overflow: 'hidden', textOverflow: 'ellipsis' }}>{b.name}</span>
+                  {b.current ? (
+                    <span className="pill pill-green">HEAD</span>
+                  ) : (
+                    <>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '2px 5px' }}
+                        title={`Compare ${b.name} with ${gitStatus.branch}`}
+                        onClick={() => {
+                          setOpenPopover(null);
+                          setCompareBranchTarget(b.name);
+                        }}
+                      >
+                        <ArrowLeftRight size={12} />
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '2px 6px' }}
+                        onClick={async () => {
+                          const r = await api<GitCheckoutResult>('/api/git/smart-checkout', {
+                            method: 'POST',
+                            body: JSON.stringify({ branch: b.name, create: false }),
+                          });
+                          if (r.ok) {
+                            setOpenPopover(null);
+                            refreshGit();
+                            showToast(`Checked out ${b.name}`);
+                          } else if (r.dirtyTree) {
+                            const ok = await showConfirm({
+                              title: 'Smart Checkout 分支切换',
+                              message: `本地未提交改动与目标分支 ${b.name} 冲突。\n\n是否执行 Smart Checkout（自动 Stash → 切换分支 → 自动 Pop 恢复改动）？`,
+                              confirmText: 'Smart Checkout',
+                            });
+                            if (ok) {
+                              const r2 = await api<GitCheckoutResult>('/api/git/smart-checkout', {
+                                method: 'POST',
+                                body: JSON.stringify({ branch: b.name, create: false, smartStash: true }),
+                              });
+                              setOpenPopover(null);
+                              refreshGit();
+                              showToast(r2.output || (r2.ok ? `Smart Checkout -> ${b.name}` : r2.errorMessage || 'Checkout failed'));
+                              if (r2.popConflict) handleOpenConflictResolver();
+                            }
+                          } else {
+                            showToast(`Checkout failed: ${r.errorMessage}`);
+                          }
+                        }}
+                      >
+                        Checkout
+                      </button>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ padding: '2px 5px' }}
+                        title={`Merge ${b.name} into ${gitStatus.branch}`}
+                        onClick={async () => {
+                          const r = await api<GitOpResult>('/api/git/smart-op', {
+                            method: 'POST',
+                            body: JSON.stringify({ op: 'merge', target: b.name }),
+                          });
+                          setOpenPopover(null);
+                          await refreshGit();
+                          if (r.ok) {
+                            showToast(`Merged ${b.name} into ${gitStatus.branch}`);
+                          } else if (r.hasConflicts) {
+                            showToast(`Merge ${b.name} 产生冲突，已自动打开三路冲突解决器`);
+                            setConflictModal({ open: true, initialPath: r.conflictList?.[0] });
+                          } else {
+                            showToast(`Merge failed: ${r.errorMessage || r.output}`);
+                          }
+                        }}
+                      >
+                        <GitMerge size={12} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              ))}
+          </div>
+          <div style={{ padding: '6px 8px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', gap: 4, background: 'var(--bg-panel-alt)' }}>
+            <button className="btn btn-ghost btn-sm" onClick={() => { setOpenPopover(null); setGitLogSubTab('branches'); setBottomTool('gitlog'); }}>Branches</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => { setOpenPopover(null); setGitLogSubTab('stash'); setBottomTool('gitlog'); }}>Stashes</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => { setOpenPopover(null); setShowVcsPopup(true); }}>VCS Popup</button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MAIN FLOATING ISLANDS CANVAS ==================== */}
+      <div className="ide-main">
+        {/* Clean, Categorized JetBrains New UI Left Tool Window Rail */}
+        <div className="ide-rail ide-rail-left" style={{ position: 'relative' }}>
+          <button className={`rail-btn ${leftTool === 'project' ? 'active' : ''}`} title="项目目录 (Project · Alt+1)" onClick={() => setLeftTool(leftTool === 'project' ? null : 'project')}>
+            <FolderOpen size={17} />
+          </button>
+          <button className={`rail-btn ${leftTool === 'git' ? 'active' : ''}`} title={`Git 提交与变更 (Commit · ${fmtShortcut('⌘K')})`} onClick={() => setLeftTool(leftTool === 'git' ? null : 'git')}>
+            <GitCommit size={17} />
+            {gitChangedCount > 0 && <span className="rail-badge">{gitChangedCount > 99 ? '99' : gitChangedCount}</span>}
+          </button>
+          <button className={`rail-btn ${leftTool === 'search' ? 'active' : ''}`} title={`全局搜索与替换 (${fmtShortcut('⌘⇧F')})`} onClick={() => setLeftTool(leftTool === 'search' ? null : 'search')}>
+            <Search size={17} />
+          </button>
+          <button className={`rail-btn ${leftTool === 'plugins' ? 'active' : ''}`} title="插件生态、环境体检与 .http 客户端" onClick={() => setLeftTool(leftTool === 'plugins' ? null : 'plugins')}>
+            <Puzzle size={17} />
+          </button>
+          <button
+            className={`rail-btn ${leftTool === 'structure' || leftTool === 'bookmarks' || leftTool === 'scratches' ? 'active' : ''}`}
+            title="更多视图 (大纲 / 书签 / 临时草稿)"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpenPopover(openPopover === 'leftMore' ? null : 'leftMore');
+            }}
+          >
+            <MoreHorizontal size={16} />
+          </button>
+
+          {openPopover === 'leftMore' && (
+            <div
+              className="popover"
+              style={{ top: 156, left: 42, width: 205 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ padding: '6px 9px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                代码辅助视图
+              </div>
+              <div style={{ padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('structure'); }}>
+                  <ListTree size={13} color="var(--accent-text)" /> 文件大纲 (Structure)
+                </button>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('bookmarks'); }}>
+                  <Bookmark size={13} color="var(--yellow)" /> 代码书签 (Bookmarks · F11)
+                </button>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('scratches'); loadScratches(); }}>
+                  <StickyNote size={13} color="var(--orange)" /> 临时草稿 (Scratches)
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div style={{ flex: 1 }} />
+          <button className={`rail-btn ${bottomTool === 'terminal' ? 'active' : ''}`} title={`内置终端 (Terminal · ${fmtShortcut('⌘`')})`} onClick={() => setBottomTool(bottomTool === 'terminal' ? null : 'terminal')}>
+            <TermIcon size={16} />
+          </button>
+          <button className={`rail-btn ${bottomTool === 'problems' ? 'active' : ''}`} title="代码问题诊断 (Problems · Alt+6)" onClick={() => setBottomTool(bottomTool === 'problems' ? null : 'problems')}>
+            <AlertCircle size={16} />
+            {diagnostics.length > 0 && <span className="rail-badge" style={{ background: diagnostics.some((d) => d.severity === 'error') ? 'var(--red)' : 'var(--orange)' }}>{diagnostics.length}</span>}
+          </button>
+          <button className={`rail-btn ${bottomTool === 'gitlog' ? 'active' : ''}`} title="Git 提交图谱与分支 (Alt+9)" onClick={() => setBottomTool(bottomTool === 'gitlog' ? null : 'gitlog')}>
+            <GitBranch size={16} />
+          </button>
+          <button
+            className={`rail-btn ${bottomTool === 'run' || bottomTool === 'ports' || bottomTool === 'todo' || bottomTool === 'usages' ? 'active' : ''}`}
+            title="更多底部工具 (运行输出 / 端口管理 / TODO / 引用查找)"
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpenPopover(openPopover === 'bottomMore' ? null : 'bottomMore');
+            }}
+          >
+            <MoreHorizontal size={16} />
+          </button>
+
+          {openPopover === 'bottomMore' && (
+            <div
+              className="popover"
+              style={{ bottom: 10, left: 42, width: 220 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ padding: '6px 9px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+                运行与诊断工具
+              </div>
+              <div style={{ padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('run'); }}>
+                  <Play size={13} color="var(--green-bright)" /> 运行控制台 (Run Output)
+                </button>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('ports'); loadPorts(); }}>
+                  <Radio size={13} color="var(--cyan)" /> 本机端口管理 (Local Ports)
+                </button>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('todo'); scanTodos(); }}>
+                  <ListChecks size={13} color="var(--orange)" /> TODO / FIXME 列表
+                </button>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('usages'); }}>
+                  <Crosshair size={13} color="var(--accent-text)" /> 全局引用结果 (Find Usages)
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Left Island */}
+        {leftTool && (
+          <>
+            <div className="side-panel" style={{ width: leftWidth }}>
+              {leftTool === 'project' && (
+                <ProjectTreePanel
+                  workspaceRoot={workspaceRoot}
+                  defaultProjectsDir={defaultProjectsDir}
+                  activePath={activeTab?.path}
+                  locateSignal={locateTreeSignal}
+                  newItemSignal={newItemSignal}
+                  gitFiles={gitStatus?.files || []}
+                  onOpenFile={(p) => openFile(p)}
+                  onOpenSplitFile={(p) => openFile(p, undefined, true)}
+                  onComparePath={(p, isDir) => {
+                    setCompareSeed({ path: p, isDir });
+                    openSingletonTab('compare', 'Beyond Compare');
+                  }}
+                  onGitDiffFile={(rel) => handleOpenGitDiff(rel, false)}
+                  onGitHistoryFile={(rel) => {
+                    setGitHistoryFile(rel);
+                    setBottomTool('gitlog');
+                  }}
+                  onRunFile={(node: FileNode) => {
+                    if (node.extension === 'py' && activePython) {
+                      runCommand(`Python · ${node.name}`, activePython, [node.path]);
+                    } else if (node.name === 'pom.xml') {
+                      runCommand(`Maven · package`, 'mvn', ['-f', node.path, 'package', ...(skipTests ? ['-DskipTests'] : [])]);
+                    } else if (node.extension === 'sh') {
+                      runCommand(`Shell · ${node.name}`, 'bash', [node.path]);
+                    }
+                  }}
+                  onRefreshGit={refreshGit}
+                  onOpenFolder={() => openWorkspaceFolder()}
+                  onOpenGitClone={() => setShowGitClone(true)}
+                  onWorkspaceOpened={async () => {
+                    await refreshWorkspace();
+                    await Promise.all([refreshGit(), refreshToolchains()]);
+                  }}
+                  onCreateScratch={() => createScratch('sql')}
+                />
+              )}
+              {leftTool === 'git' && (
+                <GitCommitPanel
+                  workspaceRoot={workspaceRoot}
+                  status={gitStatus}
+                  onRefresh={refreshGit}
+                  onOpenDiff={handleOpenGitDiff}
+                  onOpenConflictResolver={handleOpenConflictResolver}
+                  onCompareBranch={(target) => setCompareBranchTarget(target)}
+                  onAIGenerateCommit={(diff) => runOneShotAI('commit-msg', 'Generate a clean commit message for this diff.', [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }])}
+                  onAICodeReview={(diff, title) => {
+                    setRightTool('ai');
+                    setPendingAI({
+                      action: 'code-review',
+                      prompt: `Review ${title} carefully for bugs, edge cases, and improvements.`,
+                      attachments: [{ kind: 'git-diff', title, content: diff }],
+                    });
+                  }}
+                  theme={theme}
+                  fontSize={fontSize}
+                />
+              )}
+              {leftTool === 'search' && <GlobalSearchPanel onOpenFile={(p, l) => openFile(p, l)} />}
+              {leftTool === 'structure' && (
+                <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                  <div className="panel-header"><span>Structure ({symbols.length})</span></div>
+                  <div className="panel-body" style={{ padding: '6px 2px' }}>
+                    {symbols.map((s, i) => (
+                      <div key={i} className="tree-row" style={{ paddingLeft: s.container ? 20 : 8 }} onClick={() => openFile(s.path, s.line)}>
+                        <span className="pill pill-blue" style={{ fontSize: 9.5 }}>{s.kind.slice(0, 3).toUpperCase()}</span>
+                        <span style={{ fontWeight: 500 }}>{s.name}</span>
+                        <span style={{ color: 'var(--text-muted)', fontSize: 11, marginLeft: 'auto' }}>:{s.line}</span>
+                      </div>
+                    ))}
+                    {symbols.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>Open a source file to browse its classes and methods.</div>}
+                  </div>
+                </div>
+              )}
+              {leftTool === 'bookmarks' && (
+                <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                  <div className="panel-header"><span>Bookmarks ({bookmarks.length})</span></div>
+                  <div className="panel-body" style={{ padding: '6px 2px' }}>
+                    {bookmarks.map((b) => (
+                      <div key={b.id} className="tree-row" style={{ paddingLeft: 8 }} onClick={() => openFile(b.path, b.line)}>
+                        <Bookmark size={12} color="var(--yellow)" />
+                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{b.label}</span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>:{b.line}</span>
+                        <button className="btn btn-ghost btn-sm" onClick={async (e) => {
+                          e.stopPropagation();
+                          const next = await api<BookmarkItem[]>(`/api/bookmarks?id=${b.id}`, { method: 'DELETE' });
+                          setBookmarks(next || []);
+                        }}><X size={11} /></button>
+                      </div>
+                    ))}
+                    {bookmarks.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>Press F11 on any code line to add a bookmark.</div>}
+                  </div>
+                </div>
+              )}
+              {leftTool === 'scratches' && (
+                <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                  <div className="panel-header">
+                    <span>Scratch Files ({scratches.length})</span>
+                    <button className="btn btn-ghost btn-sm" onClick={loadScratches} title="Refresh Scratches"><RefreshCw size={12} /></button>
+                  </div>
+                  <div style={{ padding: '7px 8px', borderBottom: '1px solid var(--border)', display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {[
+                      { ext: 'sql', label: '+ SQL' },
+                      { ext: 'http', label: '+ HTTP' },
+                      { ext: 'json', label: '+ JSON' },
+                      { ext: 'py', label: '+ Py' },
+                      { ext: 'java', label: '+ Java' },
+                      { ext: 'md', label: '+ MD' },
+                    ].map((s) => (
+                      <button key={s.ext} className="btn btn-sm" onClick={() => createScratch(s.ext)}>{s.label}</button>
+                    ))}
+                  </div>
+                  <div className="panel-body" style={{ padding: '6px 2px' }}>
+                    {scratches.map((sf) => (
+                      <div key={sf.path} className={`tree-row ${activeTab?.path === sf.path ? 'selected' : ''}`} style={{ paddingLeft: 8 }} onClick={() => openFile(sf.path)}>
+                        <StickyNote size={12} color="var(--orange)" />
+                        <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{sf.name}</span>
+                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{sf.size}B</span>
+                        <button className="btn btn-ghost btn-sm" style={{ padding: 2 }} onClick={async (e) => {
+                          e.stopPropagation();
+                          await api(`/api/scratches?path=${encodeURIComponent(sf.path)}`, { method: 'DELETE' });
+                          loadScratches();
+                        }}><Trash2 size={11} color="var(--text-muted)" /></button>
+                      </div>
+                    ))}
+                    {scratches.length === 0 && (
+                      <div style={{ padding: 14, color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.55 }}>
+                        Scratch files live outside Git (<code className="mono">~/.jetlite/scratches</code>) — great for SQL queries, API requests, JSON payloads &amp; quick prototypes.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+              {leftTool === 'plugins' && (
+                <Suspense fallback={<div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>Loading Ecosystem…</div>}>
+                  <PluginsHttpPanel
+                    ideaInfo={ideaInfo}
+                    ecosystem={ecosystem}
+                    initialTab={pluginsTab}
+                    importedThemes={importedThemes}
+                    liveTemplates={liveTemplates}
+                    pluginRefreshKey={pluginRefreshKey}
+                    onOpenFolder={(dir) => openWorkspaceFolder(dir)}
+                    onOpenMigrate={(t) => openMigrate(t || 'auto')}
+                    onMigrated={handleMigrated}
+                    onThemeImported={(t) => {
+                      queueImportedTheme(t);
+                      setImportedThemes((prev) => [...prev.filter((x) => x.id !== t.id), t]);
+                    }}
+                    onSelectTheme={async (tid) => {
+                      setTheme(tid);
+                      applyThemeToDOM(tid, importedThemes);
+                      await api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ activeTheme: tid }) });
+                    }}
+                  />
+                </Suspense>
+              )}
+            </div>
+            <div className="resizer-v" onMouseDown={(e) => startResize('left', e)} />
+          </>
+        )}
+
+        {/* ==================== CENTER EDITOR ISLAND + BOTTOM TOOL ISLAND ==================== */}
+        <div className="ide-center">
+          <div className="editor-area">
+            {tabs.length > 0 && (
+              <div className="tabbar">
+                {tabs.map((t) => (
+                  <div
+                    key={t.id}
+                    className={`tab-item ${t.id === activeTabId ? 'active' : ''}`}
+                    onClick={() => setActiveTabId(t.id)}
+                  >
+                    {renderTabIcon(t)}
+                    <span>{t.title}</span>
+                    {t.dirty && <span className="dirty-dot" />}
+                    <span className="tab-close" onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}>
+                      <X size={12} />
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* IntelliJ Breadcrumbs + Inline Contextual File Actions */}
+            {activeTab?.kind === 'file' && (
+              <div className="breadcrumbs">
+                <div className="breadcrumb-trail">
+                  {(activeTab.relPath || activeTab.title).replace(/\\/g, '/').split('/').map((seg, idx, arr) => (
+                    <React.Fragment key={idx}>
+                      <span className="breadcrumb-seg">{seg}</span>
+                      {idx < arr.length - 1 && <ChevronRight size={11} color="var(--text-muted)" />}
+                    </React.Fragment>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div className="editor-action-strip">
+                    {activeTab.path?.endsWith('.py') && activePython && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--green-bright)', padding: '2px 6px' }}
+                        onClick={() => runCommand(`Python · ${activeTab.title}`, activePython, [activeTab.path!])}
+                      >
+                        <Play size={11} fill="var(--green-bright)" /> Run
+                      </button>
+                    )}
+                    {activeTab.path?.endsWith('.sql') && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--green-bright)', padding: '2px 6px' }}
+                        title={`Execute SQL against active Database (${fmtShortcut('⌘⇧↵')})`}
+                        onClick={() => executeSQLFromEditor(selectedCode.trim() || activeTab.content || '')}
+                      >
+                        <Play size={11} fill="var(--green-bright)" /> Run SQL
+                      </button>
+                    )}
+                    {(activeTab.path?.endsWith('.http') || activeTab.path?.endsWith('.rest')) && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--green-bright)', padding: '2px 6px' }}
+                        title="Execute IntelliJ .http Request"
+                        onClick={sendActiveHttpFile}
+                      >
+                        <Send size={11} /> Send HTTP
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-sm"
+                      style={{ padding: '2px 7px', height: 22, fontSize: 11, borderColor: 'rgba(59,124,246,0.45)', background: 'rgba(59,124,246,0.12)', color: 'var(--accent-text)' }}
+                      onClick={() => setInlineAiSignal((n) => n + 1)}
+                      title={`AI 可视化内联改写 / 生成代码 (${fmtShortcut('⌘I')})`}
+                    >
+                      <Sparkles size={11} /> AI Edit ({fmtShortcut('⌘I')})
+                    </button>
+                    <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px' }} onClick={formatActiveFile} title={`Reformat Code (${fmtShortcut('⌘⌥L')})`}>
+                      <Wand2 size={11.5} /> Format
+                    </button>
+                    <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px' }} onClick={() => setShowHistory(true)} title="IntelliJ Local History (Revisions & Revert)">
+                      <History size={11.5} /> History
+                    </button>
+                    <button className={`btn btn-ghost btn-sm ${showBlame ? 'active' : ''}`} style={{ padding: '2px 6px', ...(showBlame ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }} onClick={() => setShowBlame(!showBlame)} title="切换全文件逐行 Git Blame（或直接点击左侧任意行号查看单行 Blame）">
+                      <Eye size={11.5} /> Blame
+                    </button>
+                    <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px', ...(splitTabId ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }} onClick={() => handleAction('toggle-split')} title={`Split Right (${fmtShortcut('⌘\\')})`}>
+                      <Columns2 size={11.5} /> Split
+                    </button>
+                  </div>
+                  {activeTab.dirty && (
+                    <button className="btn btn-primary btn-sm" onClick={() => saveTab(activeTab.id)}>
+                      Save
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+              {!activeTab && (
+                <div className="welcome-canvas">
+                  {/* Ultra-HD MASTERBRAIN Brand Lockup */}
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, textAlign: 'center' }}>
+                    <BrandLogo size={58} />
+                    <div>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                        <span
+                          style={{
+                            fontSize: 23,
+                            fontWeight: 800,
+                            letterSpacing: '0.07em',
+                            background: 'linear-gradient(92deg, #F8FAFC 0%, #93C5FD 55%, #C4B5FD 100%)',
+                            WebkitBackgroundClip: 'text',
+                            WebkitTextFillColor: 'transparent',
+                          }}
+                        >
+                          MASTERBRAIN
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            fontFamily: 'var(--font-mono)',
+                            padding: '1px 7px',
+                            borderRadius: 99,
+                            border: '1px solid var(--border-strong)',
+                            background: 'var(--bg-badge)',
+                            color: 'var(--accent-text)',
+                          }}
+                        >
+                          v2.0 · MIT · &lt;100MB
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
+                        下一代超轻量免费开源 AI 原生全栈 IDE · 完整兼容 IntelliJ · PyCharm · VS Code · Eclipse 生态
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Clean 2x2 Primary Workflow Cards */}
+                  <div className="welcome-grid">
+                    <button className="welcome-tile" data-testid="welcome-new-project-btn" onClick={() => setShowNewProject(true)}>
+                      <div className="welcome-icon-well" style={{ background: 'rgba(56, 189, 248, 0.12)', borderColor: 'rgba(56, 189, 248, 0.28)' }}>
+                        <Rocket size={16} color="var(--cyan)" />
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>新建项目 (New Project)</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Java · Spring Boot · Python · Go · Web</div>
+                      </div>
+                    </button>
+
+                    <button className="welcome-tile" onClick={() => openWorkspaceFolder()}>
+                      <div className="welcome-icon-well" style={{ background: 'rgba(224, 176, 82, 0.1)', borderColor: 'rgba(224, 176, 82, 0.22)' }}>
+                        <FolderOpen size={16} color="var(--yellow)" />
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>打开工程 (Open Folder)</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>.idea · .vscode · pom.xml · pyproject</div>
+                      </div>
+                    </button>
+
+                    <button className="welcome-tile" data-testid="welcome-git-clone-btn" onClick={() => setShowGitClone(true)}>
+                      <div className="welcome-icon-well" style={{ background: 'var(--accent-soft)', borderColor: 'rgba(59, 124, 246, 0.28)' }}>
+                        <DownloadCloud size={16} color="var(--accent-text)" />
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>从 Git 克隆 (Clone / Pull)</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>HTTPS / SSH / Token 一键拉取</div>
+                      </div>
+                    </button>
+
+                    <button className="welcome-tile" onClick={() => openMigrate('auto')}>
+                      <div className="welcome-icon-well" style={{ background: 'rgba(167, 139, 250, 0.12)', borderColor: 'rgba(167, 139, 250, 0.28)' }}>
+                        <Layers size={16} color="#a78bfa" />
+                      </div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>一键导入现有 IDE 生态</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>IntelliJ / VS Code / Eclipse 配置与插件</div>
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Compact Categorized Quick Tools Strip */}
+                  <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', justifyContent: 'center' }}>
+                    <button className="btn btn-sm" onClick={() => openSingletonTab('database', 'Database')}>
+                      <Database size={12} color="var(--orange)" /> Database (MySQL / PG / SQLite)
+                    </button>
+                    <button className="btn btn-sm" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
+                      <GitCompare size={12} color="var(--cyan)" /> Beyond Compare 对比
+                    </button>
+                    <button className="btn btn-sm" onClick={() => { setSettingsSection('maven'); setShowSettings(true); }}>
+                      <Settings size={12} color="var(--accent-text)" /> Settings &amp; Maven 配置
+                    </button>
+                    <button className="btn btn-sm" onClick={() => openEverywhere('all')}>
+                      <Search size={12} color="var(--text-secondary)" /> Search Everywhere ({fmtShortcut('⇧⇧')})
+                    </button>
+                  </div>
+
+                  {recentWorkspaces.length > 0 && (
+                    <div style={{
+                      width: '100%', maxWidth: 520,
+                      border: '1px solid var(--border)', borderRadius: 11, padding: '8px 8px',
+                      background: 'var(--bg-panel)',
+                    }}>
+                      <div style={{
+                        fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)',
+                        marginBottom: 4, paddingLeft: 8, textTransform: 'uppercase', letterSpacing: '0.06em',
+                      }}>
+                        Recent Projects
+                      </div>
+                      {recentWorkspaces.slice(0, 4).map((w) => {
+                        const rName = w.split(/[\\/]/).pop() || w;
+                        return (
+                          <div key={w} className="tree-row" style={{ height: 30, paddingLeft: 8 }} onClick={() => openWorkspaceFolder(w)}>
+                            <span className="project-monogram" style={{ width: 18, height: 18, fontSize: 9, borderRadius: 5 }}>
+                              {rName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'PR'}
+                            </span>
+                            <span style={{ fontWeight: 500, fontSize: 12 }}>{rName}</span>
+                            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '58%' }}>{w}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab?.kind === 'file' && (
+                <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading Editor…</div>}>
+                  <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      {activeTab.isBinary ? (
+                        <div style={{ padding: 24, color: 'var(--text-secondary)' }}>
+                          Binary file ({activeTab.title}). Use <b>Beyond Compare → Binary / Hex Compare</b> to inspect bytes.
+                        </div>
+                      ) : (
+                        <CodeEditor
+                          path={activeTab.path!}
+                          fileRelPath={activeTab.relPath || activeTab.title}
+                          value={activeTab.content || ''}
+                          language={activeTab.language || 'plaintext'}
+                          theme={theme}
+                          keymap={keymap}
+                          aiProviderId={aiProviderId}
+                          workspaceRoot={workspaceRoot}
+                          inlineAiSignal={inlineAiSignal}
+                          fontSize={fontSize}
+                          fontFamily={appState?.fontFamily}
+                          lineHeight={appState?.lineHeight}
+                          tabSize={tabSize}
+                          insertSpaces={appState?.insertSpaces !== false}
+                          wordWrap={appState?.wordWrap || 'off'}
+                          minimap={!!appState?.minimap}
+                          jumpLine={activeTab.jumpLine}
+                          jumpNonce={activeTab.jumpNonce}
+                          blameLines={blameLines}
+                          showBlame={showBlame}
+                          diagnostics={diagnostics}
+                          onFormat={formatActiveFile}
+                          onCompareClipboard={compareActiveWithClipboard}
+                          onToggleBlame={() => setShowBlame((v) => !v)}
+                          onOpenCommitDiff={handleOpenCommitDiff}
+                          onGoToDefinition={handleGoToDefinition}
+                          onGoToImplementation={handleGoToImplementation}
+                          onFileStructure={() => setShowFileStructure(true)}
+                          onNextDiagnostic={handleNextDiagnostic}
+                          onFindUsages={findUsagesForWord}
+                          onRenameSymbol={(w) => setRenameTarget(w)}
+                          onExecuteSQL={executeSQLFromEditor}
+                          onChange={(val) => {
+                            if (activeTab.path) setLastEditLoc({ path: activeTab.path, line: cursor.line || 1 });
+                            setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content: val, dirty: val !== t.savedContent } : t)));
+                          }}
+                          onSave={() => saveTab(activeTab.id)}
+                          onCursorChange={(line, col, sel) => { setCursor({ line, col }); setSelectedCode(sel); }}
+                          onAIAction={(action, code) => {
+                            setRightTool('ai');
+                            setPendingAI({
+                              action,
+                              prompt: `Perform "${action}" on the selected code from ${activeTab.relPath}.`,
+                              attachments: [{ kind: 'selection', title: activeTab.relPath || activeTab.title, path: activeTab.path, content: code }],
+                            });
+                          }}
+                          onToggleBookmark={async (line) => {
+                            const list = await api<BookmarkItem[]>('/api/bookmarks', {
+                              method: 'POST',
+                              body: JSON.stringify({ path: activeTab.path, line, label: `${activeTab.title} (L${line})` }),
+                            });
+                            setBookmarks(list || []);
+                            showToast(`Bookmarked ${activeTab.title}:${line}`);
+                          }}
+                        />
+                      )}
+                    </div>
+                    {splitTab && splitTab.kind === 'file' && (
+                      <div style={{ flex: 1, minWidth: 0, borderLeft: '1px solid var(--border-strong)' }}>
+                        <CodeEditor
+                          path={`${splitTab.path}#split`}
+                          fileRelPath={splitTab.relPath || splitTab.title}
+                          value={splitTab.content || ''}
+                          language={splitTab.language || 'plaintext'}
+                          theme={theme}
+                          keymap={keymap}
+                          fontSize={fontSize}
+                          fontFamily={appState?.fontFamily}
+                          lineHeight={appState?.lineHeight}
+                          tabSize={tabSize}
+                          insertSpaces={appState?.insertSpaces !== false}
+                          wordWrap={appState?.wordWrap || 'off'}
+                          minimap={!!appState?.minimap}
+                          onToggleBlame={() => setShowBlame((v) => !v)}
+                          onOpenCommitDiff={handleOpenCommitDiff}
+                          onGoToDefinition={handleGoToDefinition}
+                          onGoToImplementation={handleGoToImplementation}
+                          onFileStructure={() => setShowFileStructure(true)}
+                          onFindUsages={findUsagesForWord}
+                          onRenameSymbol={(w) => setRenameTarget(w)}
+                          onExecuteSQL={executeSQLFromEditor}
+                          onChange={(val) => {
+                            if (splitTab.path) setLastEditLoc({ path: splitTab.path, line: 1 });
+                            setTabs((prev) => prev.map((t) => (t.id === splitTab.id ? { ...t, content: val, dirty: val !== t.savedContent } : t)));
+                          }}
+                          onSave={() => saveTab(splitTab.id)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </Suspense>
+              )}
+
+              {activeTab?.kind === 'diff' && (
+                <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading Diff Viewer…</div>}>
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                    {activeTab.onApplyModified && (
+                      <div style={{ padding: '6px 12px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <span style={{ fontSize: 12, fontWeight: 500 }}>{activeTab.title}</span>
+                        <button className="btn btn-primary btn-sm" onClick={() => activeTab.onApplyModified?.(activeTab.diffModified || '')}>
+                          <Check size={12} /> Apply Changes
+                        </button>
+                      </div>
+                    )}
+                    <div style={{ flex: 1, minHeight: 0 }}>
+                      <MonacoDiffView
+                        original={activeTab.diffOriginal || ''}
+                        modified={activeTab.diffModified || ''}
+                        language={activeTab.language}
+                        theme={theme}
+                        fontSize={fontSize}
+                        readOnly={!!activeTab.diffReadOnly}
+                        onModifiedChange={(v) => setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, diffModified: v } : t)))}
+                      />
+                    </div>
+                  </div>
+                </Suspense>
+              )}
+
+              {activeTab?.kind === 'compare' && (
+                <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading Beyond Compare…</div>}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <BeyondComparePanel
+                      workspaceRoot={workspaceRoot}
+                      initialLeftPath={compareSeed?.path}
+                      initialLeftText={compareSeed?.text}
+                      initialIsDir={compareSeed?.isDir}
+                      theme={theme}
+                      fontSize={fontSize}
+                    />
+                  </div>
+                </Suspense>
+              )}
+
+              {activeTab?.kind === 'database' && (
+                <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading Database Client…</div>}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <DatabasePanel
+                      workspaceRoot={workspaceRoot}
+                      theme={theme}
+                      fontSize={fontSize}
+                      pendingSql={pendingDbSql}
+                      onPendingSqlHandled={() => setPendingDbSql(null)}
+                      onActiveConnectionChange={(id, name) => setActiveDb({ id, name })}
+                      onOpenGeneratedCode={(filename, code) => {
+                        const ext = filename.split('.').pop() || 'txt';
+                        createScratch(ext, code, filename);
+                      }}
+                      onSendToCompare={(ddlText) => {
+                        setCompareSeed({ text: ddlText, isDir: false });
+                        openSingletonTab('compare', 'Beyond Compare');
+                      }}
+                      onAISqlRequest={(schema, naturalPrompt) =>
+                        runOneShotAI('sql', naturalPrompt, [{ kind: 'db-schema', title: 'Database Schema', content: schema }])
+                      }
+                    />
+                  </div>
+                </Suspense>
+              )}
+            </div>
+          </div>
+
+          {/* Bottom Tool Window Island */}
+          {bottomTool && (
+            <>
+              <div className="resizer-h" onMouseDown={(e) => startResize('bottom', e)} />
+              <div className="bottom-panel" style={{ height: bottomHeight }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 8px', height: 32, borderBottom: '1px solid var(--border)' }}>
+                  <div className="segmented">
+                    <button className={`seg-btn ${bottomTool === 'terminal' ? 'active' : ''}`} onClick={() => setBottomTool('terminal')}>Terminal</button>
+                    <button className={`seg-btn ${bottomTool === 'problems' ? 'active' : ''}`} onClick={() => setBottomTool('problems')}>
+                      Problems {diagnostics.length > 0 && <span className={`pill ${diagnostics.some((d) => d.severity === 'error') ? 'pill-red' : 'pill-orange'}`}>{diagnostics.length}</span>}
+                    </button>
+                    <button className={`seg-btn ${bottomTool === 'usages' ? 'active' : ''}`} onClick={() => setBottomTool('usages')}>
+                      Usages {usages.items.length > 0 && <span className="pill pill-blue">{usages.items.length}</span>}
+                    </button>
+                    {inlineSqlResult && (
+                      <button className={`seg-btn ${bottomTool === 'sqlresult' ? 'active' : ''}`} onClick={() => setBottomTool('sqlresult')}>
+                        SQL Result {inlineSqlResult.result?.isSelect && <span className="pill pill-green">{inlineSqlResult.result.rowCount}</span>}
+                      </button>
+                    )}
+                    <button className={`seg-btn ${bottomTool === 'todo' ? 'active' : ''}`} onClick={() => { setBottomTool('todo'); scanTodos(); }}>
+                      TODO {todos.length > 0 && <span className="pill">{todos.length}</span>}
+                    </button>
+                    <button className={`seg-btn ${bottomTool === 'gitlog' ? 'active' : ''}`} onClick={() => setBottomTool('gitlog')}>Git</button>
+                    <button className={`seg-btn ${bottomTool === 'ports' ? 'active' : ''}`} onClick={() => { setBottomTool('ports'); loadPorts(); }}>
+                      Ports {ports.length > 0 && <span className="pill">{ports.length}</span>}
+                    </button>
+                    <button className={`seg-btn ${bottomTool === 'run' ? 'active' : ''}`} onClick={() => setBottomTool('run')}>
+                      Run {runLog.running && <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--green-bright)' }} />}
+                    </button>
+                  </div>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setBottomTool(null)}><X size={13} /></button>
+                </div>
+                <div style={{ flex: 1, minHeight: 0 }}>
+                  {(terminalVisited || bottomTool === 'terminal') && (
+                    <div style={{ display: bottomTool === 'terminal' ? 'block' : 'none', height: '100%' }}>
+                      <Suspense fallback={<div style={{ padding: 12, color: 'var(--text-muted)', fontSize: 12 }}>Starting Terminal…</div>}>
+                        <TerminalPanel
+                          workspaceRoot={workspaceRoot}
+                          externalLaunch={termLaunch}
+                          onExternalHandled={() => setTermLaunch(null)}
+                          onClosePanel={() => setBottomTool(null)}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                  {bottomTool === 'problems' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                      <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                        <span>File Diagnostics — {activeTab?.kind === 'file' ? activeTab.relPath : 'No file open'}</span>
+                        <button className="btn btn-ghost btn-sm" disabled={!activeTab?.path} onClick={() => activeTab?.path && runDiagnostics(activeTab.path, activeTab.content)}>
+                          <RefreshCw size={11} /> Re-Check
+                        </button>
+                      </div>
+                      <div style={{ flex: 1, overflow: 'auto', padding: '4px 2px' }}>
+                        {diagnostics.map((d, i) => (
+                          <div key={i} className="tree-row" style={{ height: 28, paddingLeft: 8 }} onClick={() => openFile(d.path, d.line)}>
+                            {d.severity === 'error' ? <AlertCircle size={13} color="var(--red)" /> : <AlertTriangle size={13} color="var(--orange)" />}
+                            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.message}</span>
+                            <span className="pill">{d.source}</span>
+                            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>:{d.line}:{d.column}</span>
+                            <button
+                              className="btn btn-sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRightTool('ai');
+                                setPendingAI({
+                                  action: 'refactor',
+                                  prompt: `Fix this ${d.severity} at line ${d.line} of ${d.relPath}: "${d.message}" (${d.source}). Return the fixed code.`,
+                                  attachments: activeTab?.kind === 'file' ? [{ kind: 'file', title: activeTab.relPath || activeTab.title, path: activeTab.path, content: activeTab.content || '' }] : [],
+                                });
+                              }}
+                            >
+                              <Sparkles size={11} color="var(--accent-text)" /> AI Fix
+                            </button>
+                          </div>
+                        ))}
+                        {diagnostics.length === 0 && (
+                          <div style={{ padding: 14, color: 'var(--green-bright)', fontSize: 12 }}>
+                            ✓ No problems detected in active file.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {bottomTool === 'usages' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                      <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                        <span>
+                          Usages of <code className="mono" style={{ color: 'var(--accent-text)', fontWeight: 600 }}>{usages.word || '(place cursor on symbol & press Alt+F7)'}</code>
+                          {usages.items.length > 0 ? ` — ${usages.items.length} hit(s)` : ''}
+                        </span>
+                        {usages.word && (
+                          <button className="btn btn-sm" onClick={() => setRenameTarget(usages.word)}>
+                            Rename "{usages.word}" (⇧F6)
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ flex: 1, overflow: 'auto', padding: '4px 2px' }}>
+                        {usages.items.map((u, i) => (
+                          <div key={`${u.path}-${u.line}-${i}`} className="tree-row" style={{ height: 27, paddingLeft: 8 }} onClick={() => openFile(u.path, u.line)}>
+                            <span className={`pill ${u.kind === 'definition' ? 'pill-green' : 'pill-blue'}`} style={{ width: 34, justifyContent: 'center' }}>
+                              {u.kind === 'definition' ? 'DEF' : 'USE'}
+                            </span>
+                            <span className="mono" style={{ fontSize: 11, color: 'var(--cyan)', flexShrink: 0 }}>{u.relPath}:{u.line}</span>
+                            <span className="mono" style={{ flex: 1, fontSize: 11.5, color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{u.preview}</span>
+                          </div>
+                        ))}
+                        {usages.items.length === 0 && (
+                          <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>
+                            Place your cursor on any class, method, variable, or table name and press <b>Alt+F7</b> (or right-click → Find Usages).
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {bottomTool === 'sqlresult' && inlineSqlResult && (
+                    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                      <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 11.5 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
+                          <span className="pill pill-orange">{inlineSqlResult.dbName}</span>
+                          {inlineSqlResult.result && (
+                            <>
+                              <span className="pill pill-green">
+                                {inlineSqlResult.result.isSelect ? `${inlineSqlResult.result.rowCount} row(s)` : inlineSqlResult.result.message}
+                              </span>
+                              <span className="pill mono">{inlineSqlResult.result.durationMs}ms</span>
+                            </>
+                          )}
+                          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {inlineSqlResult.sql}
+                          </span>
+                        </div>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setPendingDbSql({ id: Date.now(), sql: inlineSqlResult.sql });
+                            openSingletonTab('database', 'Database');
+                          }}
+                        >
+                          <Database size={11} color="var(--orange)" /> Open in Database
+                        </button>
+                      </div>
+                      {inlineSqlResult.error && (
+                        <div style={{ padding: 10, color: 'var(--red)', fontSize: 12 }}>{inlineSqlResult.error}</div>
+                      )}
+                      {inlineSqlResult.busy && (
+                        <div style={{ padding: 12, color: 'var(--text-secondary)', fontSize: 12 }}>Executing SQL...</div>
+                      )}
+                      {inlineSqlResult.result?.isSelect && (
+                        <div style={{ flex: 1, overflow: 'auto' }}>
+                          <table className="data-table">
+                            <thead>
+                              <tr>
+                                <th style={{ width: 34 }}>#</th>
+                                {inlineSqlResult.result.columns.map((c: string) => <th key={c}>{c}</th>)}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {inlineSqlResult.result.rows.map((row: any[], ri: number) => (
+                                <tr key={ri}>
+                                  <td style={{ color: 'var(--text-muted)' }}>{ri + 1}</td>
+                                  {row.map((v: any, ci: number) => (
+                                    <td key={ci}>{v === null ? <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>NULL</span> : String(v)}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {bottomTool === 'todo' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                      <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div className="segmented">
+                          {['ALL', 'TODO', 'FIXME', 'BUG', 'HACK'].map((tag) => (
+                            <button key={tag} className={`seg-btn ${todoTagFilter === tag ? 'active' : ''}`} onClick={() => setTodoTagFilter(tag)}>{tag}</button>
+                          ))}
+                        </div>
+                        <button className="btn btn-ghost btn-sm" onClick={scanTodos}><RefreshCw size={12} /> Rescan Workspace</button>
+                      </div>
+                      <div style={{ flex: 1, overflow: 'auto', padding: '4px 2px' }}>
+                        {todos
+                          .filter((t) => todoTagFilter === 'ALL' || t.tag === todoTagFilter)
+                          .map((t, i) => (
+                            <div key={i} className="tree-row" style={{ height: 27, paddingLeft: 8 }} onClick={() => openFile(t.path, t.line)}>
+                              <span className={`pill ${t.tag === 'FIXME' || t.tag === 'BUG' ? 'pill-red' : t.tag === 'HACK' ? 'pill-orange' : 'pill-blue'}`}>{t.tag}</span>
+                              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.text || '(no comment text)'}</span>
+                              <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{t.relPath}:{t.line}</span>
+                            </div>
+                          ))}
+                        {todos.length === 0 && (
+                          <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>
+                            No TODO / FIXME / BUG / HACK comments found in workspace.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {bottomTool === 'gitlog' && (
+                    <GitLogPanel
+                      workspaceRoot={workspaceRoot}
+                      fileFilter={gitHistoryFile}
+                      initialSubTab={gitLogSubTab}
+                      onClearFileFilter={() => setGitHistoryFile('')}
+                      onRefreshGit={refreshGit}
+                      onOpenCommitFileDiff={handleOpenCommitDiff}
+                      onOpenStashFileDiff={handleOpenStashFileDiff}
+                      onOpenConflictResolver={handleOpenConflictResolver}
+                      onCompareBranch={(target) => setCompareBranchTarget(target)}
+                      onAICodeReview={(diff, title) => {
+                        setRightTool('ai');
+                        setPendingAI({ action: 'code-review', prompt: `Code review for ${title}`, attachments: [{ kind: 'git-diff', title, content: diff }] });
+                      }}
+                    />
+                  )}
+                  {bottomTool === 'ports' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                      <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                        <span>Local Listening TCP Ports ({ports.length}) — diagnose &amp; free busy dev ports (:8080, :3000, :5432)</span>
+                        <button className="btn btn-ghost btn-sm" onClick={loadPorts}><RefreshCw size={11.5} /> Refresh</button>
+                      </div>
+                      <div style={{ flex: 1, overflow: 'auto' }}>
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th style={{ width: 90 }}>Port</th>
+                              <th style={{ width: 70 }}>Proto</th>
+                              <th>Bind Address</th>
+                              <th style={{ width: 90 }}>PID</th>
+                              <th>Process</th>
+                              <th style={{ width: 90, textAlign: 'right' }}>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {ports.map((p) => (
+                              <tr key={`${p.port}-${p.pid}`}>
+                                <td style={{ color: 'var(--cyan)', fontWeight: 700 }}>:{p.port}</td>
+                                <td>{p.protocol}</td>
+                                <td style={{ color: 'var(--text-secondary)' }}>{p.address || '*'}</td>
+                                <td>{p.pid || '—'}</td>
+                                <td>{p.process || '—'}</td>
+                                <td style={{ textAlign: 'right' }}>
+                                  {p.pid > 1 && (
+                                    <button
+                                      className="btn btn-danger btn-sm"
+                                      style={{ padding: '1px 7px' }}
+                                      onClick={async () => {
+                                        const ok = await showConfirm({
+                                          title: '释放端口并终止进程',
+                                          message: `确定要终止监听端口 :${p.port} 的进程 ${p.process || p.pid} (PID: ${p.pid}) 吗？`,
+                                          confirmText: '终止进程',
+                                          danger: true,
+                                        });
+                                        if (!ok) return;
+                                        try {
+                                          await api('/api/system/kill-port', { method: 'POST', body: JSON.stringify({ pid: p.pid }) });
+                                          showToast(`Stopped PID ${p.pid} (:${p.port})`);
+                                          setTimeout(loadPorts, 400);
+                                        } catch (e: any) {
+                                          showToast(`Kill failed: ${e.message}`);
+                                        }
+                                      }}
+                                    >
+                                      Kill
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {ports.length === 0 && (
+                          <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>
+                            No listening TCP ports reported. Click Refresh to rescan.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  {bottomTool === 'run' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+                      <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                        <span style={{ fontWeight: 500 }}>{runLog.title} {runLog.running ? '· Running...' : ''}</span>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          {runLog.running && (
+                            <button className="btn btn-danger btn-sm" onClick={() => {
+                              runAbortRef.current?.abort();
+                              api(`/api/run/stop?taskId=${runLog.taskId}`, { method: 'POST' });
+                            }}><Square size={11} /> Stop</button>
+                          )}
+                          <button className="btn btn-ghost btn-sm" onClick={() => setRunLog((p) => ({ ...p, text: '' }))}>Clear</button>
+                        </div>
+                      </div>
+                      <div className="mono selectable" style={{ flex: 1, overflow: 'auto', padding: 10, fontSize: 12, lineHeight: 1.5, background: 'var(--bg-editor)' }}>
+                        {runLog.text
+                          ? runLog.text.split('\n').map(renderRunOutputLine)
+                          : <span style={{ color: 'var(--text-muted)' }}>Run Maven/Gradle goals, Python scripts, Pytest, HTTP requests, or Run Configurations to stream output here. Stack-trace file:line links are clickable.</span>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Right Island */}
+        {rightTool && (
+          <>
+            <div className="resizer-v" onMouseDown={(e) => startResize('right', e)} />
+            <div className="side-panel" style={{ width: rightWidth }}>
+              {rightTool === 'ai' && (
+                <AiAssistantPanel
+                  workspaceRoot={workspaceRoot}
+                  activeFile={activeTab?.kind === 'file' ? {
+                    path: activeTab.path!,
+                    relPath: activeTab.relPath || activeTab.title,
+                    content: activeTab.content || '',
+                    language: activeTab.language || 'plaintext',
+                  } : undefined}
+                  selectedCode={selectedCode}
+                  activeDbConnectionId={activeDb?.id}
+                  activeDbName={activeDb?.name}
+                  pendingRequest={pendingAI}
+                  onClearPending={() => setPendingAI(null)}
+                  onProviderSelected={setAiProviderId}
+                  onOpenVisualReview={(plan, initialPath, summary) => {
+                    setVisualAiReview({ open: true, plan, initialPath, summary });
+                  }}
+                  onVisualPlanApplied={handleVisualPlanApplied}
+                  onVisualRollback={handleVisualRollback}
+                  onTriggerInlineEdit={() => setInlineAiSignal((n) => n + 1)}
+                  onPreviewDiffApply={(newCode, title) => {
+                    if (!activeTab || activeTab.kind !== 'file') return;
+                    const targetTabId = activeTab.id;
+                    const targetPath = activeTab.path!;
+                    openDiffTab({
+                      id: `diff:ai:${Date.now()}`,
+                      title,
+                      original: activeTab.content || '',
+                      modified: newCode,
+                      language: activeTab.language,
+                      readOnly: false,
+                      onApplyModified: async (applied) => {
+                        setTabs((prev) => prev.map((t) => (t.id === targetTabId ? { ...t, content: applied, dirty: true } : t)));
+                        await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: targetPath, content: applied }) });
+                        setTabs((prev) => prev.map((t) => (t.id === targetTabId ? { ...t, savedContent: applied, dirty: false } : t)));
+                        setActiveTabId(targetTabId);
+                        runDiagnostics(targetPath, applied);
+                        showToast('Applied AI diff and saved!');
+                        refreshGit();
+                      },
+                    });
+                  }}
+                  onOpenInteractiveCLI={(cmd, title) => {
+                    setBottomTool('terminal');
+                    setTermLaunch({ id: `cli-${Date.now()}`, title, cmd });
+                  }}
+                />
+              )}
+              {rightTool === 'toolchain' && (
+                <MavenPythonPanel
+                  workspaceRoot={workspaceRoot}
+                  activeFilePath={activeTab?.kind === 'file' ? activeTab.path : undefined}
+                  skipTests={skipTests}
+                  onToggleSkipTests={() => setSkipTests((v) => !v)}
+                  activePython={activePython}
+                  onActivePythonChange={setActivePython}
+                  onRunCommand={runCommand}
+                  onMavenLoaded={setMavenProjects}
+                  onPythonLoaded={setPythonInfo}
+                />
+              )}
+            </div>
+          </>
+        )}
+
+        {/* Right Tool Window Rail */}
+        <div className="ide-rail ide-rail-right">
+          <button className={`rail-btn ${rightTool === 'ai' ? 'active' : ''}`} title="AI Assistant (Claude / Codex / Antigravity)" onClick={() => setRightTool(rightTool === 'ai' ? null : 'ai')}>
+            <Sparkles size={17} />
+          </button>
+          <button className={`rail-btn ${rightTool === 'toolchain' ? 'active' : ''}`} title="Maven / Gradle / Python / Run / LSP" onClick={() => setRightTool(rightTool === 'toolchain' ? null : 'toolchain')}>
+            <Hammer size={17} />
+          </button>
+          <button className={`rail-btn ${activeTab?.kind === 'database' ? 'active' : ''}`} title="Database Explorer" onClick={() => openSingletonTab('database', 'Database')}>
+            <Database size={17} />
+          </button>
+          <button className={`rail-btn ${activeTab?.kind === 'compare' ? 'active' : ''}`} title="Beyond Compare" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
+            <GitCompare size={17} />
+          </button>
+        </div>
+      </div>
+
+      {/* ==================== AUTHENTIC INTELLIJ / PYCHARM STATUS BAR ==================== */}
+      <div className="ide-statusbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className="status-pill" onClick={() => setShowRecentFiles(true)} title="Recent Files & Tool Windows (⌘E)">
+            <Clock size={11} /> Recent (⌘E)
+          </span>
+          <span className="status-pill" onClick={() => setBottomTool('problems')} title="Active File Diagnostics (Alt+6)">
+            <AlertCircle size={11} color={diagnostics.some((d) => d.severity === 'error') ? 'var(--red)' : 'var(--text-muted)'} />
+            {diagnostics.filter((d) => d.severity === 'error').length}
+            <AlertTriangle size={11} color={diagnostics.some((d) => d.severity === 'warning') ? 'var(--orange)' : 'var(--text-muted)'} />
+            {diagnostics.filter((d) => d.severity === 'warning').length}
+          </span>
+          <span className="status-pill" onClick={() => handleAction('open-doctor')} title="Environment Doctor & Multi-IDE Compatibility (.idea / .vscode / Eclipse)">
+            <ShieldCheck size={11} color="var(--green-bright)" /> Doctor
+          </span>
+          <span className="status-pill" onClick={() => openMigrate('auto')} title="一键导入 IntelliJ / VS Code / Eclipse 配置与插件">
+            <Layers size={11} color="var(--accent-text)" /> Migrate
+          </span>
+          {(() => {
+            const formats: string[] = [];
+            if (ideaInfo?.hasIdeaDir) formats.push('.idea');
+            if (ecosystem?.vscode?.hasVSCodeDir || ecosystem?.vscode?.workspaceFiles?.length) formats.push('VS Code');
+            if (ecosystem?.eclipse?.hasEclipseProject || ecosystem?.eclipse?.hasClasspath) formats.push('Eclipse');
+            if (!formats.length) return null;
+            return (
+              <span
+                className="status-pill"
+                onClick={() => { setPluginsTab('plugins'); setLeftTool('plugins'); }}
+                title={`Detected IDE formats: ${formats.join(', ')}`}
+              >
+                {formats.join(' · ')}
+              </span>
+            );
+          })()}
+          {runLog.running && (
+            <span className="status-pill" style={{ color: 'var(--green-bright)' }} onClick={() => setBottomTool('run')}>
+              ● Running: {runLog.title}
+            </span>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {activeTab?.kind === 'file' && (
+            <>
+              <span className="status-pill mono" onClick={goToLinePrompt} title="Go to Line (⌘L)">{cursor.line}:{cursor.col}</span>
+              <span>{activeTab.eol || 'LF'}</span>
+              <span>UTF-8</span>
+              <span>Spaces: {tabSize}</span>
+              <span style={{ textTransform: 'uppercase', fontWeight: 500 }}>{activeTab.language}</span>
+            </>
+          )}
+          {activeDb && (
+            <span className="status-pill" onClick={() => openSingletonTab('database', 'Database')} title={`Active Database: ${activeDb.name} (live SQL autocomplete & AI DB Schema enabled)`}>
+              <Database size={11} color="var(--orange)" /> {activeDb.name}
+            </span>
+          )}
+          {mavenProjects.length > 0 && (
+            <span className="status-pill" onClick={() => { setRightTool('toolchain'); setSkipTests((v) => !v); }} title="Click to toggle Maven -DskipTests">
+              <Zap size={11} color={skipTests ? 'var(--orange)' : 'var(--text-muted)'} />
+              Maven{skipTests ? ' (-DskipTests)' : ''}
+            </span>
+          )}
+          {activePyEnv && (
+            <span className="status-pill" onClick={() => setRightTool('toolchain')} title={`Active Python Interpreter: ${activePyEnv.path}`}>
+              {activePyEnv.version} ({activePyEnv.kind})
+            </span>
+          )}
+            <span
+              className="mem-indicator"
+              data-testid="status-mem-indicator"
+              style={{ cursor: 'pointer' }}
+              onClick={trimAllMemory}
+              title="MASTERBRAIN 超轻量内存占用（点击立即释放空闲内存与 GC）"
+            >
+              <span>⚡ Core {metrics.coreMB}M{metrics.electronMB > 0 ? ` · UI ${metrics.electronMB}M` : ''}</span>
+              <span className="mem-bar-track">
+                <span className="mem-bar-fill" style={{ width: `${memPct}%` }} />
+              </span>
+            </span>
+        </div>
+      </div>
+
+      {toast && (
+        <div className="toast-balloon" role="status" aria-live="polite">
+          <span style={{
+            width: 7, height: 7, borderRadius: '50%',
+            background: 'var(--green-bright)',
+            boxShadow: '0 0 8px rgba(94, 194, 110, 0.7)',
+            flexShrink: 0,
+          }} />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* ==================== MODALS ==================== */}
+      <SearchEverywhereModal
+        open={showEverywhere}
+        initialScope={searchScope}
+        onClose={() => setShowEverywhere(false)}
+        onOpenFile={(p, l) => openFile(p, l)}
+        onRunAction={handleAction}
+      />
+      <RecentFilesModal
+        open={showRecentFiles}
+        recentFiles={recentFiles}
+        onClose={() => setShowRecentFiles(false)}
+        onOpenFile={(p) => openFile(p)}
+        onSelectTool={handleAction}
+      />
+      <RenameSymbolModal
+        open={renameTarget !== null}
+        initialWord={renameTarget || ''}
+        onClose={() => setRenameTarget(null)}
+        onApplied={async (rep: RenameReport) => {
+          await reloadModifiedTabs(rep.changes.map((c) => c.path));
+          refreshGit();
+          showToast(`Renamed "${rep.oldName}" → "${rep.newName}" (${rep.totalOccurrences} hits in ${rep.filesAffected} files)`);
+        }}
+      />
+      <FileStructureModal
+        open={showFileStructure}
+        fileName={activeTab?.kind === 'file' ? activeTab.title : ''}
+        symbols={symbols}
+        onClose={() => setShowFileStructure(false)}
+        onJump={(line) => {
+          if (activeTab?.kind === 'file' && activeTab.path) {
+            openFile(activeTab.path, line);
+          }
+        }}
+      />
+      <SymbolPickerModal
+        open={symbolPicker.open}
+        title={symbolPicker.title}
+        items={symbolPicker.items}
+        onClose={() => setSymbolPicker((p) => ({ ...p, open: false }))}
+        onSelect={(sym) => openFile(sym.path, sym.line)}
+      />
+      <VcsPopupModal
+        open={showVcsPopup}
+        branchName={gitStatus?.branch || 'HEAD'}
+        conflictCount={gitStatus?.conflictCount || 0}
+        inProgressState={gitStatus?.inProgressState}
+        branches={gitBranches}
+        onClose={() => setShowVcsPopup(false)}
+        onAction={(act, arg) => {
+          switch (act) {
+            case 'commit': setLeftTool('git'); break;
+            case 'pull': runQuickGitOp('pull'); break;
+            case 'push': runQuickGitOp('push'); break;
+            case 'branches': setGitLogSubTab('branches'); setBottomTool('gitlog'); break;
+            case 'compare-branch': if (arg) setCompareBranchTarget(arg); break;
+            case 'stash': setGitLogSubTab('stash'); setBottomTool('gitlog'); break;
+            case 'conflicts': handleOpenConflictResolver(); break;
+            case 'log': setGitLogSubTab('log'); setBottomTool('gitlog'); break;
+            case 'blame': setShowBlame((v) => !v); break;
+            case 'history': setShowHistory(true); break;
+          }
+        }}
+      />
+
+      <Suspense fallback={null}>
+        {showNewProject && (
+          <NewProjectModal
+            open={showNewProject}
+            defaultLocation={appState?.defaultCloneDir || defaultProjectsDir}
+            onClose={() => setShowNewProject(false)}
+            onCreated={async (res) => {
+              setTabs([]);
+              setActiveTabId('');
+              setSplitTabId('');
+              await refreshWorkspace();
+              await Promise.all([refreshGit(), refreshToolchains()]);
+              setLeftTool('project');
+              if (res.entryFile) {
+                await openFile(res.entryFile);
+              }
+              showToast(res.message || `✓ 已创建项目 ${res.projectDir}`);
+            }}
+          />
+        )}
+
+        {showGitClone && (
+          <GitCloneModal
+            open={showGitClone}
+            defaultProjectsDir={appState?.defaultCloneDir || defaultProjectsDir}
+            onClose={() => setShowGitClone(false)}
+            onClonedOrPulled={async (targetDir, action) => {
+              setTabs([]);
+              setActiveTabId('');
+              setSplitTabId('');
+              await api('/api/workspace/open', { method: 'POST', body: JSON.stringify({ path: targetDir }) });
+              await refreshWorkspace();
+              await Promise.all([refreshGit(), refreshToolchains()]);
+              setLeftTool('project');
+              const repoName = targetDir.split(/[\\/]/).pop() || targetDir;
+              showToast(`✓ 已打开 Git 工程 ${repoName} (${action})`);
+            }}
+          />
+        )}
+
+        {showSettings && (
+          <IntelliJSettingsModal
+            open={showSettings}
+            initialSection={settingsSection}
+            appState={appState}
+            importedThemes={importedThemes}
+            onClose={() => setShowSettings(false)}
+            onStateSaved={async (st) => {
+              setAppState(st);
+              setTheme(st.activeTheme || theme);
+              setFontSize(st.fontSize || fontSize);
+              setTabSize(st.tabSize || tabSize);
+              setKeymap(st.keymap || keymap);
+              if (st.pythonInterpreter) setActivePython(st.pythonInterpreter);
+              if (st.fontFamily) {
+                document.documentElement.style.setProperty('--font-mono', `${st.fontFamily}, "JetBrains Mono", Menlo, Consolas, monospace`);
+              }
+              applyThemeToDOM(st.activeTheme || theme, importedThemes);
+              refreshToolchains();
+            }}
+            onThemeChange={(tid) => {
+              setTheme(tid);
+              applyThemeToDOM(tid, importedThemes);
+            }}
+            onImportThemeFile={async (file) => {
+              try {
+                const fd = new FormData();
+                fd.append('file', file);
+                const imported = await api<ImportedTheme>('/api/jetbrains/import-theme', {
+                  method: 'POST',
+                  body: fd,
+                });
+                if (imported) {
+                  queueImportedTheme(imported);
+                  const nextThemes = [...importedThemes.filter((x) => x.id !== imported.id), imported];
+                  setImportedThemes(nextThemes);
+                  setTheme(imported.id);
+                  applyThemeToDOM(imported.id, nextThemes);
+                  showToast(`✓ 已导入主题 ${imported.name}`);
+                }
+              } catch (e: any) {
+                showToast(`导入主题失败: ${e.message}`);
+              }
+            }}
+            onOpenFileInEditor={(p) => openFile(p)}
+            onTrimMemory={trimAllMemory}
+          />
+        )}
+
+        {runConfigModal.open && (
+          <RunConfigModal
+            open={runConfigModal.open}
+            workspaceRoot={workspaceRoot}
+            configs={runConfigs}
+            selectedId={selectedRunId}
+            createNewOnOpen={Boolean(runConfigModal.createNew)}
+            onClose={() => setRunConfigModal({ open: false })}
+            onSaved={(nextConfigs, activeCfgId, runNow) => {
+              setRunConfigs(nextConfigs);
+              if (activeCfgId) setSelectedRunId(activeCfgId);
+              if (runNow) {
+                runCommand(runNow.name, runNow.command, runNow.args || [], runNow.cwd || workspaceRoot);
+              } else {
+                showToast('✓ 运行配置已保存');
+              }
+            }}
+          />
+        )}
+
+        {showHistory && activeTab?.kind === 'file' && !!activeTab.path && (
+          <LocalHistoryModal
+            open={true}
+            filePath={activeTab.path}
+            currentContent={activeTab.content || ''}
+            language={activeTab.language || 'plaintext'}
+            theme={theme}
+            fontSize={fontSize}
+            onClose={() => setShowHistory(false)}
+            onRestored={(restored) => {
+              setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content: restored, savedContent: restored, dirty: false } : t)));
+              showToast('Restored from Local History!');
+              refreshGit();
+            }}
+          />
+        )}
+
+        {showMigrate && (
+          <MigrateIDEModal
+            open={showMigrate}
+            initialTab={migrateTab}
+            onClose={() => setShowMigrate(false)}
+            onMigrated={handleMigrated}
+          />
+        )}
+
+        {conflictModal.open && (
+          <GitConflictModal
+            open={conflictModal.open}
+            initialPath={conflictModal.initialPath}
+            conflictedFiles={(gitStatus?.files || []).filter((f) => f.conflicted).map((f) => f.path)}
+            inProgressState={gitStatus?.inProgressState}
+            onClose={() => setConflictModal({ open: false })}
+            onRefreshGit={refreshGit}
+            onAISmartMerge={handleAISmartMerge}
+          />
+        )}
+
+        {!!compareBranchTarget && (
+          <BranchCompareModal
+            open={!!compareBranchTarget}
+            targetBranch={compareBranchTarget}
+            theme={theme}
+            fontSize={fontSize}
+            onClose={() => setCompareBranchTarget('')}
+            onRefreshGit={refreshGit}
+            onOpenConflictResolver={handleOpenConflictResolver}
+            onOpenFileDiffTab={(title, original, modified, _origTitle, _modTitle, language) => {
+              openDiffTab({
+                id: `diff:branch:${compareBranchTarget}:${title}:${Date.now()}`,
+                title,
+                original,
+                modified,
+                language,
+                readOnly: true,
+              });
+            }}
+          />
+        )}
+
+        {visualAiReview.open && (
+          <VisualAiReviewModal
+            open={visualAiReview.open}
+            plan={visualAiReview.plan}
+            initialFilePath={visualAiReview.initialPath}
+            summaryTitle={visualAiReview.summary}
+            theme={theme}
+            fontSize={fontSize}
+            onClose={() => setVisualAiReview((p) => ({ ...p, open: false }))}
+            onApplied={handleVisualPlanApplied}
+          />
+        )}
+      </Suspense>
+    </div>
+  );
+};

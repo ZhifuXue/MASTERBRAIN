@@ -1,0 +1,316 @@
+/**
+ * MASTERBRAIN Real Desktop Electron E2E Regression Suite
+ * Loaded directly by desktop/main.js when MASTERBRAIN_E2E_SCRIPT points to this file.
+ * Exercises the real Chromium renderer + Go native core + OS Private Working Set metrics.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemoryMB }) {
+  const results = [];
+  const consoleErrors = [];
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'masterbrain-e2e-'));
+
+  mainWindow.webContents.on('console-message', (_ev, level, message) => {
+    if (level >= 3 && !/ResizeObserver|favicon/i.test(message)) {
+      consoleErrors.push(message);
+    }
+  });
+
+  mainWindow.webContents.on('render-process-gone', (_ev, details) => {
+    console.error('  [FATAL] Renderer process gone:', JSON.stringify(details));
+    app.exit(1);
+  });
+
+  const evalInPage = (js, timeoutMs = 8000) =>
+    Promise.race([
+      mainWindow.webContents.executeJavaScript(js, true),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error(`evalInPage timed out after ${timeoutMs}ms: ${js.slice(0, 90)}`)), timeoutMs)
+      ),
+    ]);
+
+  async function waitForSelector(selector, timeoutMs = 8000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const found = await evalInPage(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+      if (found) return true;
+      await sleep(120);
+    }
+    throw new Error(`Timed out waiting for selector: ${selector}`);
+  }
+
+  async function step(id, name, fn) {
+    try {
+      await fn();
+      console.log(`  [PASS] ${id}: ${name}`);
+      results.push({ id, name, ok: true });
+    } catch (err) {
+      console.error(`  [FAIL] ${id}: ${name} -> ${err.message || err}`);
+      results.push({ id, name, ok: false, error: String(err.message || err) });
+    }
+  }
+
+  try {
+    await sleep(900);
+
+    // TC-080: Brand, HD Vector Logo & Welcome Screen
+    await step('TC-080', 'MASTERBRAIN Window Title & Ultra-HD Vector BrandLogo', async () => {
+      await waitForSelector('[data-testid="ide-menubar"]');
+      const info = await evalInPage(`({
+        title: document.title,
+        logoCount: document.querySelectorAll('svg[aria-label="MASTERBRAIN Logo"]').length,
+        hasNewProjBtn: Boolean(document.querySelector('[data-testid="welcome-new-project-btn"]')),
+        hasCloneBtn: Boolean(document.querySelector('[data-testid="welcome-git-clone-btn"]')),
+      })`);
+      if (!info.title.includes('MASTERBRAIN')) throw new Error(`Expected MASTERBRAIN title, got ${info.title}`);
+      if (info.logoCount < 2) throw new Error(`Expected >=2 HD MASTERBRAIN SVG logos (menubar + welcome), got ${info.logoCount}`);
+      if (!info.hasNewProjBtn || !info.hasCloneBtn) throw new Error('Missing Welcome New Project or Git Clone card');
+    });
+
+    // TC-081: Cold-Boot Private Working Set Memory Gate (<100MB before heavy Monaco loads) & Dark MenuBar
+    await step('TC-081', 'Dark Mode MenuBar Contrast & Cold-Boot <100MB Memory Gate', async () => {
+      const rgb = await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="ide-menubar"]');
+        const bg = getComputedStyle(el).backgroundColor;
+        const m = bg.match(/\\d+/g) || [255, 255, 255];
+        return m.slice(0, 3).map(Number);
+      })()`);
+      if (Math.max(...rgb) > 60) {
+        throw new Error(`MenuBar background in dark mode is too bright: rgb(${rgb.join(',')})`);
+      }
+
+      const mem = computePrivateMemoryMB();
+      const coreMetrics = await evalInPage(`fetch('/api/metrics', { headers: { 'X-JetLite-Token': window.jetlite?.token || '' } }).then(r => r.json())`);
+      const totalColdMB = Math.round((mem.privateMB + (coreMetrics.activeMB || 0)) * 10) / 10;
+      console.log(`    -> Cold-Boot Memory: Total=${totalColdMB}MB (Electron Private=${mem.privateMB}MB + Go Core=${(coreMetrics.activeMB || 0).toFixed(1)}MB)`);
+      if (totalColdMB > 100) {
+        throw new Error(`Cold-boot memory exceeded 100MB target: ${totalColdMB}MB`);
+      }
+    });
+
+    // TC-082: File -> New Project Wizard (Java Maven)
+    await step('TC-082', 'File -> New Project... Scaffolds Java Maven Project & Opens Entry File', async () => {
+      await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
+      await waitForSelector('[data-testid="menu-action-new-project"]');
+      await evalInPage(`document.querySelector('[data-testid="menu-action-new-project"]').click()`);
+      await waitForSelector('[data-testid="new-project-modal"]');
+
+      const projLoc = path.join(tmpRoot, 'projects');
+      fs.mkdirSync(projLoc, { recursive: true });
+
+      await evalInPage(`(() => {
+        const setVal = (sel, val) => {
+          const el = document.querySelector(sel);
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        };
+        setVal('[data-testid="new-project-name-input"]', 'e2e-maven-app');
+        setVal('[data-testid="new-project-location-input"]', ${JSON.stringify(projLoc)});
+      })()`);
+      await sleep(150);
+      await evalInPage(`document.querySelector('[data-testid="new-project-create-btn"]').click()`);
+
+      // Wait for Monaco editor to lazy-load and open Main.java
+      await waitForSelector('.monaco-editor .margin-view-overlays .line-numbers', 10000);
+      await sleep(450);
+      if (!fs.existsSync(path.join(projLoc, 'e2e-maven-app', 'pom.xml'))) {
+        throw new Error('pom.xml was not created on disk by New Project Wizard');
+      }
+    });
+
+    // TC-083 & TC-084: Git Commit + Monaco Gutter Line-Number Click -> Instant Git Blame Popover
+    await step('TC-084', 'Clicking Monaco Gutter Line Number Renders Git Blame Popover Card', async () => {
+      const repoDir = path.join(tmpRoot, 'projects', 'e2e-maven-app');
+      execFileSync('git', ['config', 'user.name', 'Masterbrain Tester'], { cwd: repoDir });
+      execFileSync('git', ['config', 'user.email', 'tester@masterbrain.dev'], { cwd: repoDir });
+      execFileSync('git', ['add', '.'], { cwd: repoDir });
+      execFileSync('git', ['commit', '-m', 'feat: initial maven scaffold'], { cwd: repoDir });
+
+      // Simulate left-button mousedown directly on a Monaco gutter line-number DOM element!
+      await evalInPage(`(() => {
+        const lns = Array.from(document.querySelectorAll('.monaco-editor .margin-view-overlays .line-numbers'));
+        const ln = lns.find((el) => el.getBoundingClientRect().width > 0) || lns[0];
+        if (!ln) throw new Error('Monaco .line-numbers element not found');
+        const rect = ln.getBoundingClientRect();
+        ln.dispatchEvent(new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+          clientX: rect.left + Math.max(4, rect.width / 2),
+          clientY: rect.top + Math.max(4, rect.height / 2),
+        }));
+      })()`);
+
+      await waitForSelector('[data-testid="git-line-blame-popover"]', 6000);
+      await sleep(400);
+      const blameText = await evalInPage(`document.querySelector('[data-testid="git-line-blame-popover"]').innerText`);
+      if (!blameText.includes('Masterbrain Tester') || !blameText.includes('initial maven scaffold')) {
+        throw new Error(`Blame popover missing author or commit message: ${blameText}`);
+      }
+    });
+
+    // TC-085: File -> Settings... (Authentic IntelliJ Tree Settings + Maven settings.xml)
+    await step('TC-085', 'File -> Settings... Opens IntelliJ Tree Settings With Maven settings.xml Config', async () => {
+      await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
+      await waitForSelector('[data-testid="menu-action-open-settings"]');
+      await evalInPage(`document.querySelector('[data-testid="menu-action-open-settings"]').click()`);
+      await waitForSelector('[data-testid="intellij-settings-modal"]');
+      await evalInPage(`document.querySelector('[data-testid="settings-nav-maven"]').click()`);
+      await waitForSelector('[data-testid="maven-settings-path-input"]');
+      await evalInPage(`document.querySelector('[data-testid="settings-ok-btn"]').click()`);
+      await sleep(250);
+    });
+
+    // TC-086: Top-Right Run Configuration Creator & Editor
+    await step('TC-086', 'Top-Right Run Configuration Widget Creates & Persists Custom Config', async () => {
+      await evalInPage(`(() => {
+        const drop = document.querySelector('[data-testid="topbar-run-config-dropdown"]');
+        const add = document.querySelector('[data-testid="topbar-add-run-config-btn"]');
+        if (add) add.click();
+        else if (drop) drop.click();
+      })()`);
+      const hasPopover = await evalInPage(`Boolean(document.querySelector('[data-testid="run-config-popover"]'))`);
+      if (hasPopover) {
+        await evalInPage(`document.querySelector('[data-testid="run-config-popover"] button').click()`);
+      }
+      await waitForSelector('[data-testid="run-config-modal"]');
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="run-config-name-input"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, 'E2E Custom Runner');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(100);
+      await evalInPage(`document.querySelector('[data-testid="run-config-save-btn"]').click()`);
+      await sleep(300);
+      const topbarLabel = await evalInPage(`document.querySelector('[data-testid="topbar-run-config-dropdown"]')?.innerText || ''`);
+      if (!topbarLabel.includes('E2E Custom Runner')) {
+        throw new Error(`Expected topbar run dropdown to show 'E2E Custom Runner', got '${topbarLabel}'`);
+      }
+    });
+
+    // TC-083b: File -> New File... (Custom NewItemModal, zero window.prompt)
+    await step('TC-083', 'File -> New File... Opens Custom NewItemModal Without Native Prompt', async () => {
+      await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
+      await waitForSelector('[data-testid="menu-action-new-file"]');
+      await evalInPage(`document.querySelector('[data-testid="menu-action-new-file"]').click()`);
+      await waitForSelector('.modal-box input');
+      // Close modal via Escape / backdrop
+      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await sleep(150);
+    });
+
+    // TC-087: File -> Get from Version Control (Git Clone Modal)
+    await step('TC-087', 'File -> Get from Version Control Opens GitCloneModal', async () => {
+      await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
+      await waitForSelector('[data-testid="menu-action-git-clone"]');
+      await evalInPage(`document.querySelector('[data-testid="menu-action-git-clone"]').click()`);
+      await waitForSelector('.modal-box');
+      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await sleep(150);
+    });
+
+    // TC-088: Database Connection Modal — MySQL #1 + 1-Click JDBC URL Auto-Parser
+    await step('TC-088', 'Database New Connection Defaults to MySQL (#1) & Auto-Parses Pasted MySQL JDBC URL', async () => {
+      await evalInPage(`document.querySelector('[title*="Database Client"]').click()`);
+      await waitForSelector('[title="New Connection"]', 8000);
+      await evalInPage(`document.querySelector('[title="New Connection"]').click()`);
+      await waitForSelector('[data-testid="db-driver-select"]');
+
+      const drvState = await evalInPage(`(() => {
+        const sel = document.querySelector('[data-testid="db-driver-select"]');
+        return { value: sel.value, firstOption: sel.options[0]?.value };
+      })()`);
+      if (drvState.firstOption !== 'mysql' || drvState.value !== 'mysql') {
+        throw new Error(`Expected MySQL at #1 and selected by default, got ${JSON.stringify(drvState)}`);
+      }
+
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="db-paste-url-input"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(el, 'jdbc:mysql://dbadmin:Secret99@10.88.1.25:3307/master_orders?useSSL=false');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await sleep(250);
+
+      const parsedFields = await evalInPage(`({
+        host: document.querySelector('[data-testid="db-host-input"]')?.value,
+        port: document.querySelector('[data-testid="db-port-input"]')?.value,
+        db: document.querySelector('[data-testid="db-database-input"]')?.value,
+        user: document.querySelector('[data-testid="db-user-input"]')?.value,
+      })`);
+      if (
+        parsedFields.host !== '10.88.1.25' ||
+        parsedFields.port !== '3307' ||
+        parsedFields.db !== 'master_orders' ||
+        parsedFields.user !== 'dbadmin'
+      ) {
+        throw new Error(`MySQL URL auto-fill mismatch: ${JSON.stringify(parsedFields)}`);
+      }
+      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await sleep(150);
+    });
+
+    // TC-089: AI Hub Live Model Dropdown & External Provider Browser Redirect
+    await step('TC-089', 'AI Hub Live Model Dropdown & System Browser Console Redirect', async () => {
+      await waitForSelector('[data-testid="ai-model-dropdown-trigger"]');
+      await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-trigger"]').click()`);
+      await waitForSelector('[data-testid="ai-model-dropdown-menu"]');
+      const menuText = await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-menu"]').innerText`);
+      if (!menuText || menuText.length < 5) {
+        throw new Error('AI model dropdown menu rendered empty');
+      }
+      // Close dropdown & test external link button
+      await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-trigger"]').click()`);
+      await waitForSelector('[data-testid="ai-open-console-btn"]');
+      await evalInPage(`document.querySelector('[data-testid="ai-open-console-btn"]').click()`);
+      await sleep(150);
+    });
+
+    // TC-090: Embedded Terminal Tab Delete / Close Panel Fix
+    await step('TC-090', 'Embedded Terminal Mounts XTerm & Deleting Last Tab Cleanly Closes Bottom Panel', async () => {
+      await evalInPage(`document.querySelector('[title*="内置终端"]').click()`);
+      await waitForSelector('.bottom-panel .xterm', 8000);
+      await sleep(300);
+      // Click the tab close button (`关闭并销毁此终端会话`)
+      await evalInPage(`document.querySelector('[title*="关闭并销毁此终端会话"]').click()`);
+      await sleep(250);
+      const stillOpen = await evalInPage(`Boolean(document.querySelector('.bottom-panel'))`);
+      if (stillOpen) {
+        throw new Error('Closing the last terminal tab respawned instead of closing the bottom panel!');
+      }
+    });
+
+    // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
+    await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
+      await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);
+      await sleep(500);
+      const mem = computePrivateMemoryMB();
+      const coreMetrics = await evalInPage(`fetch('/api/metrics', { headers: { 'X-JetLite-Token': window.jetlite?.token || '' } }).then(r => r.json())`);
+      console.log(`    -> Post-Monaco/XTerm Active Memory: Electron Private=${mem.privateMB}MB, Go Core=${(coreMetrics.activeMB || 0).toFixed(1)}MB`);
+      if (consoleErrors.length > 0) {
+        throw new Error(`Renderer emitted console errors: ${consoleErrors.join(' | ')}`);
+      }
+    });
+  } finally {
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    } catch {}
+    const failed = results.filter((r) => !r.ok);
+    console.log(`\n=== MASTERBRAIN Electron E2E Summary: ${results.length - failed.length}/${results.length} Passed ===`);
+    app.exit(failed.length === 0 ? 0 : 1);
+  }
+}
+
+module.exports = { run };

@@ -1,0 +1,380 @@
+export interface FileNode {
+  name: string;
+  path: string;
+  relPath: string;
+  isDir: boolean;
+  size: number;
+  modTime: string;
+  extension?: string;
+  hasChildren?: boolean;
+  children?: FileNode[];
+}
+
+export interface OpenTab {
+  id: string;
+  kind: 'file' | 'diff' | 'compare' | 'database' | 'http';
+  title: string;
+  path?: string;
+  relPath?: string;
+  content?: string;
+  savedContent?: string;
+  language?: string;
+  dirty?: boolean;
+  isBinary?: boolean;
+  eol?: string;
+  lineCount?: number;
+  jumpLine?: number;
+  jumpNonce?: number;
+  // For diff tabs
+  diffOriginal?: string;
+  diffModified?: string;
+  diffOriginalTitle?: string;
+  diffModifiedTitle?: string;
+  diffReadOnly?: boolean;
+  onApplyModified?: (newContent: string) => void;
+}
+
+export interface SymbolItem {
+  name: string;
+  kind: string;
+  detail?: string;
+  preview?: string;
+  path: string;
+  relPath: string;
+  line: number;
+  column: number;
+  container?: string;
+}
+
+export interface GitFileStatus {
+  path: string;
+  origPath?: string;
+  indexCode: string;
+  workCode: string;
+  status: string;
+  staged: boolean;
+  unstaged: boolean;
+  conflicted: boolean;
+  changelist: string;
+}
+
+export interface GitStatusReport {
+  isRepo: boolean;
+  root: string;
+  branch: string;
+  upstream: string;
+  ahead: number;
+  behind: number;
+  inProgressState?: string;
+  mergeMessage?: string;
+  conflictCount?: number;
+  files: GitFileStatus[];
+  changelists: string[];
+}
+
+export interface GitCommitInfo {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: string;
+  email: string;
+  date: string;
+  relDate: string;
+  subject: string;
+  refs: string[];
+}
+
+export interface GitCommitFile {
+  status: string;
+  path: string;
+  oldPath?: string;
+  adds: number;
+  dels: number;
+}
+
+export interface ConflictHunk {
+  id: number;
+  startLine: number;
+  endLine: number;
+  oursLabel: string;
+  theirsLabel: string;
+  oursLines: string[];
+  baseLines?: string[];
+  theirsLines: string[];
+}
+
+export interface ConflictData {
+  path: string;
+  base: string;
+  ours: string;
+  theirs: string;
+  merged: string;
+  hunks: ConflictHunk[];
+}
+
+export interface GitCheckoutResult {
+  ok: boolean;
+  output: string;
+  dirtyTree?: boolean;
+  stashed?: boolean;
+  popConflict?: boolean;
+  errorMessage?: string;
+}
+
+export interface GitOpResult {
+  ok: boolean;
+  output: string;
+  hasConflicts?: boolean;
+  pushRejected?: boolean;
+  noUpstream?: boolean;
+  conflictList?: string[];
+  errorMessage?: string;
+}
+
+export interface BranchCompareReport {
+  currentBranch: string;
+  targetBranch: string;
+  commitsOnlyInTarget: GitCommitInfo[];
+  commitsOnlyInCurrent: GitCommitInfo[];
+  changedFiles: GitCommitFile[];
+}
+
+export interface GitBlameLine {
+  line: number;
+  hash: string;
+  fullHash?: string;
+  author: string;
+  email?: string;
+  time: number;
+  dateStr?: string;
+  summary: string;
+  uncommitted?: boolean;
+}
+
+export interface AIProvider {
+  id: string;
+  name: string;
+  shortName?: string;
+  category?: 'cli' | 'cloud' | 'local';
+  mode: 'cli' | 'http';
+  command?: string;
+  argsTemplate?: string[];
+  interactiveCmd?: string;
+  useStdin: boolean;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  presetModels?: string[];
+  envVars?: string[];
+  consoleUrl?: string;
+  webChatUrl?: string;
+  modelHint?: string;
+  requiresKey?: boolean;
+  authSource?: string;
+  detected: boolean;
+  detectedPath?: string;
+  detectedVersion?: string;
+}
+
+export interface VisualDiffHunk {
+  id: number;
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+  contextBefore: string[];
+  removedLines: string[];
+  addedLines: string[];
+  contextAfter: string[];
+}
+
+export interface PlannedFileChange {
+  id: string;
+  path: string;
+  absPath: string;
+  action: 'create' | 'modify';
+  language: string;
+  original: string;
+  proposed: string;
+  additions: number;
+  deletions: number;
+  hunks: VisualDiffHunk[];
+}
+
+export interface VisualEditPlan {
+  changes: PlannedFileChange[];
+  totalAdditions: number;
+  totalDeletions: number;
+  newFiles: number;
+  modifiedFiles: number;
+}
+
+export interface AICheckpoint {
+  id: string;
+  createdAt: string;
+  summary: string;
+  files: { path: string; absPath: string; existed: boolean }[];
+}
+
+export interface ApplyPlanResult {
+  ok: boolean;
+  checkpointId: string;
+  summary: string;
+  appliedPaths: string[];
+  createdPaths: string[];
+  modifiedPaths: string[];
+}
+
+export interface RollbackResult {
+  ok: boolean;
+  checkpointId: string;
+  restoredPaths: string[];
+  removedPaths: string[];
+}
+
+export interface ImportedTheme {
+  id: string;
+  name: string;
+  dark: boolean;
+  source: string;
+  uiColors: Record<string, string>;
+  editorColors: Record<string, string>;
+  tokenRules: { token: string; foreground?: string; background?: string; fontStyle?: string }[];
+}
+
+export interface LiveTemplate {
+  abbrev: string;
+  description: string;
+  language: string;
+  template: string;
+}
+
+export interface RunConfig {
+  id: string;
+  name: string;
+  type: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  source?: string;
+}
+
+export interface BookmarkItem {
+  id: string;
+  path: string;
+  line: number;
+  label: string;
+  created: number;
+}
+
+export interface DiagnosticItem {
+  path: string;
+  relPath: string;
+  line: number;
+  column: number;
+  severity: 'error' | 'warning' | 'info';
+  message: string;
+  source: string;
+  code?: string;
+}
+
+export interface HistoryEntry {
+  id: string;
+  path: string;
+  timestamp: string;
+  size: number;
+  hash: string;
+  label?: string;
+}
+
+export interface TodoItem {
+  tag: string;
+  text: string;
+  path: string;
+  relPath: string;
+  line: number;
+}
+
+export interface UsageItem {
+  path: string;
+  relPath: string;
+  line: number;
+  column: number;
+  preview: string;
+  kind: 'definition' | 'usage';
+}
+
+export interface RenameLinePreview {
+  line: number;
+  before: string;
+  after: string;
+}
+
+export interface RenameFilePreview {
+  path: string;
+  relPath: string;
+  count: number;
+  matches: RenameLinePreview[];
+}
+
+export interface RenameReport {
+  oldName: string;
+  newName: string;
+  dryRun: boolean;
+  totalOccurrences: number;
+  filesAffected: number;
+  changes: RenameFilePreview[];
+}
+
+export interface ScratchFile {
+  name: string;
+  path: string;
+  language: string;
+  size: number;
+  modTime: string;
+}
+
+export interface PortProcess {
+  port: number;
+  protocol: string;
+  address: string;
+  pid: number;
+  process: string;
+}
+
+export interface SavedQuery {
+  id: string;
+  name: string;
+  connectionId?: string;
+  sql: string;
+  updatedAt: number;
+}
+
+export interface DBColumnInfo {
+  name: string;
+  type: string;
+  nullable: boolean;
+  primaryKey: boolean;
+  defaultVal?: string;
+}
+
+export interface DBSchemaTree {
+  connectionId: string;
+  driver: string;
+  database: string;
+  tables: { schema: string; name: string; type: string }[];
+  columns?: Record<string, DBColumnInfo[]>;
+}
+
+export interface GitCloneResult {
+  ok: boolean;
+  action: 'cloned' | 'pulled' | 'opened';
+  targetDir: string;
+  repoName: string;
+  branch: string;
+  output: string;
+  alreadyExists?: boolean;
+  isGitRepo?: boolean;
+  errorMessage?: string;
+}

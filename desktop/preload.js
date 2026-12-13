@@ -1,0 +1,28 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+function getArg(prefix) {
+  const found = process.argv.find((a) => a.startsWith(prefix));
+  return found ? found.slice(prefix.length) : '';
+}
+
+const port = getArg('--jetlite-port=');
+const token = getArg('--jetlite-token=');
+
+contextBridge.exposeInMainWorld('jetlite', {
+  apiBase: port ? `http://127.0.0.1:${port}` : '',
+  token,
+  platform: process.platform,
+  openFolderDialog: () => ipcRenderer.invoke('dialog:openFolder'),
+  openFileDialog: (filters) => ipcRenderer.invoke('dialog:openFile', filters),
+  openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
+  openAuthWindow: (url, title) => ipcRenderer.invoke('ai:openAuthWindow', { url, title }),
+  getMemoryInfo: () => ipcRenderer.invoke('metrics:memory'),
+  trimMemory: () => ipcRenderer.invoke('metrics:trim'),
+  setNativeTheme: (opts) => ipcRenderer.invoke('theme:set', opts),
+  windowControl: (action) => ipcRenderer.invoke('window:control', action),
+  onMenuAction: (cb) => {
+    const handler = (_evt, action) => cb(action);
+    ipcRenderer.on('jetlite:menu-action', handler);
+    return () => ipcRenderer.removeListener('jetlite:menu-action', handler);
+  },
+});

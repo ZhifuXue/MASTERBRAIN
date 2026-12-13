@@ -1,0 +1,92 @@
+{
+  "name": "masterbrain-ide",
+  "productName": "MASTERBRAIN",
+  "version": "2.0.0",
+  "description": "MASTERBRAIN — Next-Gen Ultra-Lightweight (<100MB), 100% Free & Open-Source (MIT) AI-Native Polyglot IDE compatible with IntelliJ, PyCharm, DataGrip, Beyond Compare, VS Code & Eclipse",
+  "main": "main.js",
+  "author": "MASTERBRAIN Open Source Contributors",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac zip --arm64 --x64",
+    "dist:win": "electron-builder --win nsis zip --x64",
+    "dist:all": "electron-builder --mac zip --arm64 --x64 --win zip --x64"
+  },
+  "devDependencies": {
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "dev.masterbrain.ide",
+    "productName": "MASTERBRAIN",
+    "directories": {
+      "output": "../dist/installers"
+    },
+    "asar": true,
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "bin/${os}-${arch}",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "renderer",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "assets/icon.icns",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MASTERBRAIN-${version}-mac-${arch}.${ext}"
+    },
+    "win": {
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MASTERBRAIN-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MASTERBRAIN",
+      "artifactName": "MASTERBRAIN-Setup-${version}-win-${arch}.${ext}"
+    }
+  }
+}

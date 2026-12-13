@@ -1,0 +1,1279 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle, BookOpen, Brain, Bug, Check, CheckCircle2, ChevronDown,
+  Copy, ExternalLink, Eye, FileCode2, FileDiff, FilePlus2, Globe,
+  KeyRound, Layers, MessageSquare, Paperclip, RefreshCw, RotateCcw,
+  Search, Send, Settings, Sparkles, StopCircle, Terminal, TestTube2, Trash2, Wand2,
+} from 'lucide-react';
+import { api, streamSSE } from '../../api/client';
+import {
+  AICheckpoint, AIProvider, ApplyPlanResult, PlannedFileChange, RollbackResult, VisualEditPlan,
+} from '../../types';
+import { fmtShortcut } from '../../utils/platform';
+import { useDialog } from '../modals/DialogContext';
+
+interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  mode?: 'visual-edit' | 'chat';
+  provider?: string;
+  model?: string;
+  thinking?: string;
+  content: string;
+  plan?: VisualEditPlan | null;
+  appliedCheckpointId?: string;
+  error?: boolean;
+}
+
+interface ModelsPullResponse {
+  ok: boolean;
+  live: boolean;
+  source: string;
+  models: string[];
+  message: string;
+}
+
+interface AiAssistantPanelProps {
+  workspaceRoot: string;
+  activeFile?: { path: string; relPath: string; content: string; language: string };
+  selectedCode?: string;
+  activeDbConnectionId?: string;
+  activeDbName?: string;
+  pendingRequest?: { action: string; prompt: string; attachments?: any[] } | null;
+  onClearPending?: () => void;
+  onPreviewDiffApply: (newCode: string, title: string) => void;
+  onOpenVisualReview: (plan: VisualEditPlan, initialFilePath?: string, summary?: string) => void;
+  onVisualPlanApplied: (res: ApplyPlanResult) => void;
+  onVisualRollback: (res: RollbackResult) => void;
+  onTriggerInlineEdit?: () => void;
+  onOpenInteractiveCLI: (cmd: string, title: string) => void;
+  onProviderSelected?: (providerId: string) => void;
+}
+
+/** Lightweight live preview while streaming before backend LCS diff runs */
+function detectStreamingFileHeaders(text: string): string[] {
+  const out: string[] = [];
+  const re = /```(?:(?:file|path):|[A-Za-z0-9_+#.-]+:)([^\s`]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m[1] && !out.includes(m[1])) out.push(m[1]);
+  }
+  return out;
+}
+
+export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
+  workspaceRoot,
+  activeFile,
+  selectedCode,
+  activeDbConnectionId,
+  activeDbName,
+  pendingRequest,
+  onClearPending,
+  onPreviewDiffApply,
+  onOpenVisualReview,
+  onVisualPlanApplied,
+  onVisualRollback,
+  onTriggerInlineEdit,
+  onOpenInteractiveCLI,
+  onProviderSelected,
+}) => {
+  const { showAlert, showConfirm } = useDialog();
+  const [providers, setProviders] = useState<AIProvider[]>([]);
+  const [providerId, setProviderId] = useState('deepseek');
+  const [activeModel, setActiveModel] = useState('');
+  const [aiMode, setAiMode] = useState<'visual-edit' | 'chat'>('visual-edit');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [attachFile, setAttachFile] = useState(true);
+  const [attachSelection, setAttachSelection] = useState(true);
+  const [attachGitDiff, setAttachGitDiff] = useState(false);
+  const [attachDbSchema, setAttachDbSchema] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [checkpoints, setCheckpoints] = useState<AICheckpoint[]>([]);
+  const [applyingId, setApplyingId] = useState('');
+
+  // Live Remote Model Catalog state
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelsLive, setModelsLive] = useState(false);
+  const [modelsPulling, setModelsPulling] = useState(false);
+  const [modelsHint, setModelsHint] = useState('');
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelFilter, setModelFilter] = useState('');
+  const modelDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Quick Login & Configuration state
+  const [showSettings, setShowSettings] = useState(false);
+  const [editProv, setEditProv] = useState<AIProvider | null>(null);
+  const [quickKey, setQuickKey] = useState('');
+  const [quickModel, setQuickModel] = useState('');
+  const [testBusy, setTestBusy] = useState(false);
+  const [testFeedback, setTestFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  const loadCheckpoints = async () => {
+    try {
+      const cps = await api<AICheckpoint[]>('/api/ai/checkpoints');
+      setCheckpoints(cps || []);
+    } catch {}
+  };
+
+  const loadProviders = async (rescan = false) => {
+    try {
+      const list = await api<AIProvider[]>(`/api/ai/providers?rescan=${rescan}`);
+      const safeList = list || [];
+      setProviders(safeList);
+      const cur = safeList.find((p) => p.id === providerId);
+      const firstReady = safeList.find((p) => p.detected);
+      if (firstReady && (!cur || !cur.detected)) {
+        setProviderId(firstReady.id);
+        setActiveModel(firstReady.model || firstReady.presetModels?.[0] || '');
+        onProviderSelected?.(firstReady.id);
+      } else if (cur) {
+        setActiveModel((m) => m || cur.model || cur.presetModels?.[0] || '');
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadProviders(true);
+    loadCheckpoints();
+  }, []);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  useEffect(() => {
+    onProviderSelected?.(providerId);
+  }, [providerId]);
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [messages]);
+
+  const currentProvider = useMemo(
+    () => providers.find((p) => p.id === providerId),
+    [providers, providerId],
+  );
+
+  const pullModelsForProvider = async (prov?: AIProvider | null, overrideKey?: string) => {
+    const target = prov || currentProvider;
+    if (!target) return;
+    setModelsPulling(true);
+    try {
+      const payload = {
+        ...target,
+        apiKey: overrideKey !== undefined ? overrideKey : target.apiKey,
+      };
+      const res = await api<ModelsPullResponse>('/api/ai/models', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (res && Array.isArray(res.models) && res.models.length > 0) {
+        setAvailableModels(res.models);
+        setModelsLive(Boolean(res.live));
+        setModelsHint(res.message || '');
+        if (!activeModel && res.models[0]) {
+          setActiveModel(res.models[0]);
+        }
+      } else {
+        setAvailableModels(target.presetModels || []);
+        setModelsLive(false);
+        setModelsHint(res?.message || '');
+      }
+    } catch {
+      setAvailableModels(target.presetModels || []);
+      setModelsLive(false);
+    } finally {
+      setModelsPulling(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!currentProvider) return;
+    const defaultM = currentProvider.model || currentProvider.presetModels?.[0] || '';
+    setActiveModel(defaultM);
+    setAvailableModels(currentProvider.presetModels || []);
+    setModelsLive(false);
+    setQuickKey(currentProvider.apiKey || '');
+    setQuickModel(defaultM);
+    setTestFeedback(null);
+    if (showSettings) setEditProv({ ...currentProvider });
+    // Automatically pull live model catalog from upstream provider!
+    pullModelsForProvider(currentProvider);
+  }, [currentProvider?.id]);
+
+  useEffect(() => {
+    if (pendingRequest) {
+      sendPrompt(pendingRequest.prompt, pendingRequest.action, pendingRequest.attachments);
+      onClearPending?.();
+    }
+  }, [pendingRequest]);
+
+  // Always open provider official websites & API Key consoles in the user's OS default browser
+  // so Cloudflare, Aliyun, Volcengine, OAuth, and existing browser login sessions work 100% reliably!
+  const openExternalUrlReliable = async (url?: string) => {
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    try {
+      if (window.jetlite?.openExternal) {
+        await window.jetlite.openExternal(url);
+        return;
+      }
+    } catch {}
+    try {
+      await api('/api/system/open-url', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+      });
+      return;
+    } catch {}
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const persistSelectedModel = async (nextModel: string) => {
+    setActiveModel(nextModel);
+    setModelMenuOpen(false);
+    if (currentProvider && nextModel && nextModel !== currentProvider.model) {
+      try {
+        const updated = await api<AIProvider[]>('/api/ai/providers', {
+          method: 'POST',
+          body: JSON.stringify({ ...currentProvider, model: nextModel }),
+        });
+        setProviders(updated || []);
+      } catch {}
+    }
+  };
+
+  const saveAndTestProvider = async (draft: AIProvider, closeAfter = false) => {
+    setTestBusy(true);
+    setTestFeedback(null);
+    try {
+      const updated = await api<AIProvider[]>('/api/ai/providers', {
+        method: 'POST',
+        body: JSON.stringify(draft),
+      });
+      setProviders(updated || []);
+      // Pull live models right after saving API Key / Base URL
+      await pullModelsForProvider(draft, draft.apiKey);
+      const res = await api<{ ok: boolean; latencyMs: number; message: string; models?: string[] }>('/api/ai/test', {
+        method: 'POST',
+        body: JSON.stringify(draft),
+      });
+      setTestFeedback({ ok: res.ok, message: res.message });
+      if (res.ok && res.models?.length) {
+        const mergedModels = Array.from(new Set([...res.models, ...(draft.presetModels || [])]));
+        setAvailableModels(mergedModels);
+        setModelsLive(true);
+        const withModels = { ...draft, presetModels: mergedModels };
+        const refreshed = await api<AIProvider[]>('/api/ai/providers', {
+          method: 'POST',
+          body: JSON.stringify(withModels),
+        });
+        setProviders(refreshed || []);
+      }
+      if (res.ok && closeAfter) setTimeout(() => setShowSettings(false), 450);
+    } catch (err: any) {
+      setTestFeedback({ ok: false, message: err.message || '连接测试失败' });
+    } finally {
+      setTestBusy(false);
+    }
+  };
+
+  const resetOrDeleteProvider = async (prov: AIProvider) => {
+    const ok = await showConfirm({
+      title: '重置 / 删除服务商配置',
+      message: `确定要重置或删除「${prov.name}」的已保存密钥与自定义配置吗？`,
+      confirmText: '确认重置',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const list = await api<AIProvider[]>(`/api/ai/providers?id=${encodeURIComponent(prov.id)}`, {
+        method: 'DELETE',
+      });
+      setProviders(list || []);
+      setShowSettings(false);
+    } catch (e: any) {
+      await showAlert({ title: '操作失败', message: e.message || String(e) });
+    }
+  };
+
+  const parsePlanForOutput = async (outputText: string): Promise<VisualEditPlan | null> => {
+    if (!outputText.includes('```')) return null;
+    try {
+      const plan = await api<VisualEditPlan>('/api/ai/parse-plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          activeRelPath: activeFile?.relPath || '',
+          activeContent: activeFile?.content || '',
+          aiOutput: outputText,
+        }),
+      });
+      if (plan && plan.changes && plan.changes.length > 0) return plan;
+    } catch {}
+    return null;
+  };
+
+  const applyChangesDirectly = async (msgId: string, changes: PlannedFileChange[], summary: string) => {
+    setApplyingId(msgId);
+    try {
+      const res = await api<ApplyPlanResult>('/api/ai/apply-plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          summary,
+          changes: changes.map((c) => ({ path: c.path, content: c.proposed })),
+        }),
+      });
+      setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, appliedCheckpointId: res.checkpointId } : m)));
+      onVisualPlanApplied(res);
+      loadCheckpoints();
+    } catch (e: any) {
+      await showAlert({ title: '应用失败', message: e.message || String(e) });
+    } finally {
+      setApplyingId('');
+    }
+  };
+
+  const handleRollback = async (checkpointId?: string) => {
+    try {
+      const res = await api<RollbackResult>('/api/ai/rollback', {
+        method: 'POST',
+        body: JSON.stringify({ checkpointId: checkpointId || '' }),
+      });
+      onVisualRollback(res);
+      loadCheckpoints();
+    } catch (e: any) {
+      await showAlert({ title: '撤销失败', message: e.message || String(e) });
+    }
+  };
+
+  const sendPrompt = async (textOverride?: string, actionOverride?: string, extraAttachments?: any[]) => {
+    const promptText = (textOverride ?? input).trim();
+    if (!promptText || streaming) return;
+
+    const action = actionOverride || (aiMode === 'visual-edit' ? 'visual-edit' : 'chat');
+    const attachments: any[] = [...(extraAttachments || [])];
+    if (!extraAttachments) {
+      if (attachSelection && selectedCode?.trim()) {
+        attachments.push({ kind: 'selection', title: `Selection (${activeFile?.relPath || 'editor'})`, path: activeFile?.path, content: selectedCode });
+        if (attachFile && activeFile?.content) {
+          attachments.push({ kind: 'file', title: activeFile.relPath || activeFile.path, path: activeFile.path, content: activeFile.content });
+        }
+      } else if (attachFile && activeFile?.content) {
+        attachments.push({ kind: 'file', title: activeFile.relPath || activeFile.path, path: activeFile.path, content: activeFile.content });
+      }
+      if (attachGitDiff) {
+        try {
+          const d = await api<{ diff: string }>('/api/git/diff-all?staged=false');
+          if (d.diff) attachments.push({ kind: 'git-diff', title: 'Working Tree Git Diff', content: d.diff });
+        } catch {}
+      }
+      if (attachDbSchema) {
+        try {
+          const qs = activeDbConnectionId ? `?id=${encodeURIComponent(activeDbConnectionId)}` : '';
+          const s = await api<{ summary: string }>(`/api/db/schema-summary${qs}`);
+          if (s.summary) attachments.push({ kind: 'db-schema', title: `Live DB Schema${activeDbName ? ` (${activeDbName})` : ''}`, content: s.summary });
+        } catch {}
+      }
+    }
+
+    const history = messages
+      .filter((m) => !m.error && m.content.trim().length > 0)
+      .slice(-8)
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', mode: aiMode, content: promptText };
+    const asstId = `a-${Date.now() + 1}`;
+    const usedModel = currentProvider?.mode === 'http' ? (activeModel || currentProvider?.model) : undefined;
+    setMessages((prev) => [
+      ...prev,
+      userMsg,
+      { id: asstId, role: 'assistant', mode: action === 'visual-edit' ? 'visual-edit' : 'chat', provider: currentProvider?.shortName || currentProvider?.name || providerId, model: usedModel, thinking: '', content: '' },
+    ]);
+    if (!textOverride) setInput('');
+    setStreaming(true);
+
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    let accumulated = '';
+
+    try {
+      await streamSSE(
+        '/api/ai/stream',
+        { providerId, model: usedModel, action, prompt: promptText, workspace: workspaceRoot, attachments, history },
+        (evt) => {
+          if (evt.type === 'thinking') {
+            setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, thinking: (m.thinking || '') + evt.data } : m)));
+          } else if (evt.type === 'chunk') {
+            accumulated += evt.data;
+            setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: accumulated } : m)));
+          } else if (evt.type === 'error') {
+            setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: (m.content ? m.content + '\n\n' : '') + evt.data, error: true } : m)));
+          }
+        },
+        ctrl.signal,
+      );
+    } catch (e: any) {
+      if (e.name !== 'AbortError') {
+        setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, content: `Error: ${e.message}`, error: true } : m)));
+      }
+    } finally {
+      setStreaming(false);
+      abortRef.current = null;
+      if (accumulated.trim()) {
+        const parsedPlan = await parsePlanForOutput(accumulated);
+        if (parsedPlan) {
+          setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, plan: parsedPlan } : m)));
+        }
+      }
+    }
+  };
+
+  const renderVisualPlanCards = (m: ChatMessage) => {
+    const plan = m.plan;
+    if (!plan || plan.changes.length === 0) return null;
+    const isBusy = applyingId === m.id;
+    return (
+      <div style={{
+        marginTop: 8,
+        borderRadius: 9,
+        border: '1px solid rgba(59,124,246,0.42)',
+        background: 'linear-gradient(160deg, rgba(59,124,246,0.09) 0%, rgba(18,22,30,0.45) 100%)',
+        overflow: 'hidden',
+      }}>
+        <div style={{
+          padding: '7px 9px',
+          borderBottom: '1px solid var(--border)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 6,
+          flexWrap: 'wrap',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+            <Sparkles size={12} color="var(--accent-text)" />
+            <span style={{ fontSize: 11.5, fontWeight: 700 }}>可视化代码变更 ({plan.changes.length})</span>
+            {plan.newFiles > 0 && <span className="pill pill-green" style={{ fontSize: 9.5 }}>+{plan.newFiles} 新建</span>}
+            {plan.modifiedFiles > 0 && <span className="pill pill-blue" style={{ fontSize: 9.5 }}>~{plan.modifiedFiles} 修改</span>}
+            <span className="mono" style={{ fontSize: 10.5 }}>
+              <span style={{ color: 'var(--green-bright)' }}>+{plan.totalAdditions}</span>
+              {'/'}
+              <span style={{ color: 'var(--red)' }}>-{plan.totalDeletions}</span>
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <button
+              className="btn btn-sm"
+              style={{ height: 23, padding: '0 7px', fontSize: 11 }}
+              onClick={() => onOpenVisualReview(plan, plan.changes[0]?.path, `AI 变更 (${plan.changes.length} 文件)`)}
+            >
+              <Eye size={11} color="var(--accent-text)" /> 逐块审查
+            </button>
+            <button
+              className="btn btn-primary btn-sm"
+              style={{ height: 23, padding: '0 7px', fontSize: 11 }}
+              disabled={isBusy}
+              onClick={() => applyChangesDirectly(m.id, plan.changes, `AI 一键应用 ${plan.changes.length} 个文件`)}
+            >
+              <Check size={11} /> {isBusy ? '写入中...' : '一键应用'}
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 7 }}>
+          {plan.changes.map((c) => {
+            const firstHunk = c.hunks?.[0];
+            const total = Math.max(1, c.additions + c.deletions);
+            const addPct = Math.round((c.additions / total) * 100);
+            return (
+              <div key={c.path} style={{ border: '1px solid var(--border)', borderRadius: 7, overflow: 'hidden', background: 'var(--bg-panel)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 8px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)' }}>
+                  {c.action === 'create'
+                    ? <FilePlus2 size={12} color="var(--green-bright)" style={{ flexShrink: 0 }} />
+                    : <FileCode2 size={12} color="var(--accent-text)" style={{ flexShrink: 0 }} />}
+                  <span className="mono" style={{ fontSize: 11, fontWeight: 600, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }} title={c.path}>
+                    {c.path}
+                  </span>
+                  <span className="mono" style={{ fontSize: 10, color: 'var(--green-bright)' }}>+{c.additions}</span>
+                  <span className="mono" style={{ fontSize: 10, color: 'var(--red)' }}>-{c.deletions}</span>
+                  <div style={{ width: 28, height: 4, borderRadius: 99, background: 'rgba(229,83,96,0.45)', overflow: 'hidden', flexShrink: 0 }}>
+                    <div style={{ width: `${addPct}%`, height: '100%', background: 'var(--green-bright)' }} />
+                  </div>
+                </div>
+
+                {firstHunk && (
+                  <div className="mono" style={{ fontSize: 10.5, lineHeight: 1.45, background: 'var(--bg-editor)', padding: '4px 0', maxHeight: 115, overflow: 'hidden' }}>
+                    {(firstHunk.removedLines || []).slice(0, 3).map((l, i) => (
+                      <div key={`r-${i}`} style={{ padding: '0 8px', background: 'rgba(229,83,96,0.16)', color: '#f79da6', whiteSpace: 'pre', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        - {l}
+                      </div>
+                    ))}
+                    {(firstHunk.addedLines || []).slice(0, 4).map((l, i) => (
+                      <div key={`a-${i}`} style={{ padding: '0 8px', background: 'rgba(94,194,110,0.16)', color: '#9be8a8', whiteSpace: 'pre', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        + {l}
+                      </div>
+                    ))}
+                    {((c.hunks?.length || 0) > 1 || (firstHunk.addedLines?.length || 0) > 4) && (
+                      <div style={{ padding: '2px 8px', fontSize: 10, color: 'var(--text-muted)' }}>
+                        … 共 {c.hunks.length} 处变更块，点击下方「审查 Diff」逐块查看
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 4, padding: '4px 7px', borderTop: '1px solid var(--border)', background: 'var(--bg-panel-alt)', justifyContent: 'flex-end' }}>
+                  <button className="btn btn-ghost btn-sm" style={{ height: 21, fontSize: 10.5 }} onClick={() => navigator.clipboard.writeText(c.proposed)}>
+                    <Copy size={10} /> 复制
+                  </button>
+                  <button className="btn btn-sm" style={{ height: 21, fontSize: 10.5 }} onClick={() => onOpenVisualReview(plan, c.path, `审查 ${c.path}`)}>
+                    <FileDiff size={10} color="var(--accent-text)" /> 审查 Diff
+                  </button>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    style={{ height: 21, fontSize: 10.5 }}
+                    disabled={isBusy}
+                    onClick={() => applyChangesDirectly(m.id, [c], `AI 应用 ${c.path}`)}
+                  >
+                    <Check size={10} /> {c.action === 'create' ? '创建文件' : '应用'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {m.appliedCheckpointId && (
+          <div style={{ padding: '5px 9px', borderTop: '1px solid var(--border)', background: 'rgba(94,194,110,0.12)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11 }}>
+            <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>✓ 已应用并写入磁盘</span>
+            <button className="btn btn-ghost btn-sm" style={{ height: 21, fontSize: 10.5, color: 'var(--orange)' }} onClick={() => handleRollback(m.appliedCheckpointId)}>
+              <RotateCcw size={10} /> 撤销本次改动
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderMessageContent = (m: ChatMessage, isLastStreaming: boolean) => {
+    if (m.plan && m.plan.changes.length > 0) {
+      const proseOnly = m.content.replace(/```[\s\S]*?```/g, '').trim();
+      return (
+        <>
+          {proseOnly && <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, lineHeight: 1.55 }}>{proseOnly}</div>}
+          {renderVisualPlanCards(m)}
+        </>
+      );
+    }
+
+    const streamingFiles = isLastStreaming ? detectStreamingFileHeaders(m.content) : [];
+    const parts = m.content.split(/(```[\s\S]*?```)/g);
+    return (
+      <>
+        {isLastStreaming && (
+          <div style={{
+            marginBottom: 7, padding: '6px 9px', borderRadius: 8,
+            border: '1px solid rgba(59,124,246,0.35)', background: 'rgba(59,124,246,0.08)',
+            display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11,
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent-text)', fontWeight: 600 }}>
+              <Sparkles size={11.5} />
+              {m.content ? '✍️ 正在实时流式编写代码，完成后自动生成逐块红绿 Diff...' : (m.thinking ? '🧠 模型深度思考中...' : '📎 正在分析上下文...')}
+            </div>
+            {streamingFiles.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {streamingFiles.map((f) => (
+                  <span key={f} className="pill pill-green" style={{ fontSize: 10 }}>
+                    <FileCode2 size={10} /> {f}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {parts.map((part, idx) => {
+          if (part.startsWith('```') && part.endsWith('```')) {
+            const firstNL = part.indexOf('\n');
+            const lang = firstNL > 0 ? part.slice(3, firstNL).trim() : 'code';
+            const code = firstNL > 0 ? part.slice(firstNL + 1, -3) : part.slice(3, -3);
+            return (
+              <div key={idx} className="ai-code-block">
+                <div className="ai-code-header">
+                  <span className="mono">{lang || 'code'}</span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button className="btn btn-ghost btn-sm" onClick={() => navigator.clipboard.writeText(code)}>
+                      <Copy size={11} /> Copy
+                    </button>
+                    {activeFile && (
+                      <button className="btn btn-primary btn-sm" onClick={() => onPreviewDiffApply(code, `AI Proposal → ${activeFile.relPath}`)}>
+                        <FileDiff size={11} /> Diff &amp; Apply
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <pre>{code}</pre>
+              </div>
+            );
+          }
+          return <div key={idx} style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{part}</div>;
+        })}
+      </>
+    );
+  };
+
+  const cloudProviders = providers.filter((p) => p.category === 'cloud' || (p.mode === 'http' && p.id !== 'ollama'));
+  const cliProviders = providers.filter((p) => p.mode === 'cli');
+  const localProviders = providers.filter((p) => p.category === 'local' || p.id === 'ollama');
+
+  const authBadgeLabel = (p: AIProvider) => {
+    if (p.detected) {
+      if (p.authSource?.startsWith('env:')) return `环境变量 ${p.authSource.slice(4)}`;
+      if (p.authSource === 'cli') return 'CLI 已就绪';
+      if (p.authSource === 'local') return '本地已连接';
+      return '已就绪';
+    }
+    return p.mode === 'cli' ? '未检测到 CLI' : '待配置 Key';
+  };
+
+  const mergedModelOptions = useMemo(() => {
+    const base = availableModels.length > 0 ? availableModels : (currentProvider?.presetModels || []);
+    const q = modelFilter.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((m) => m.toLowerCase().includes(q));
+  }, [availableModels, currentProvider?.presetModels, modelFilter]);
+
+  const latestCheckpoint = checkpoints[0];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <div className="panel-header">
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Sparkles size={13} color="var(--accent-text)" /> AI Hub
+        </span>
+        <div style={{ display: 'flex', gap: 3, alignItems: 'center' }}>
+          {activeFile && onTriggerInlineEdit && (
+            <button
+              className="btn btn-sm"
+              style={{ height: 22, padding: '0 6px', fontSize: 10.5, borderColor: 'rgba(59,124,246,0.45)', color: 'var(--accent-text)' }}
+              title={`在编辑器光标/选区处呼出内联改写条 (${fmtShortcut('⌘I')})`}
+              onClick={onTriggerInlineEdit}
+            >
+              <Wand2 size={11} /> {fmtShortcut('⌘I')}
+            </button>
+          )}
+          <div className="segmented" style={{ height: 22 }}>
+            <button
+              className={`seg-btn ${aiMode === 'visual-edit' ? 'active' : ''}`}
+              style={{ padding: '0 7px', fontSize: 10.5 }}
+              onClick={() => setAiMode('visual-edit')}
+              title="自动解析多文件代码变更并生成红绿 Diff 审查卡片"
+            >
+              改代码
+            </button>
+            <button
+              className={`seg-btn ${aiMode === 'chat' ? 'active' : ''}`}
+              style={{ padding: '0 7px', fontSize: 10.5 }}
+              onClick={() => setAiMode('chat')}
+              title="架构问答与分析"
+            >
+              问答
+            </button>
+          </div>
+          <button
+            className="btn btn-ghost btn-sm"
+            title="配置服务商、Base URL 与 API Key"
+            onClick={() => {
+              setEditProv(currentProvider ? { ...currentProvider } : null);
+              setTestFeedback(null);
+              setShowSettings(!showSettings);
+            }}
+          >
+            <Settings size={12} />
+          </button>
+          <button className="btn btn-ghost btn-sm" title="清空当前对话" onClick={() => setMessages([])}>
+            <Trash2 size={12} />
+          </button>
+        </div>
+      </div>
+
+      {/* Clean, Compact 2-Row Provider & Live Remote Model Bar */}
+      <div style={{ padding: '7px 9px', borderBottom: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+          <select
+            className="select"
+            data-testid="ai-provider-select"
+            style={{ flex: 1, height: 27, fontSize: 12, fontWeight: 500 }}
+            value={providerId}
+            onChange={(e) => setProviderId(e.target.value)}
+          >
+            <optgroup label="云端与国产大模型 (DeepSeek / 豆包 / MiniMax / 千问 / Kimi / GLM / 硅基流动 / OpenRouter)">
+              {cloudProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.detected ? '● ' : '○ '}{p.name}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="本机 AI CLI (直连已登录 Claude / Codex / Antigravity)">
+              {cliProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.detected ? '● ' : '○ '}{p.name}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="本机离线模型 (Ollama)">
+              {localProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.detected ? '● ' : '○ '}{p.name}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+
+          <button
+            className="btn btn-sm"
+            style={{ height: 27, padding: '0 7px', fontSize: 11, flexShrink: 0 }}
+            title="配置 API Key / Base URL"
+            onClick={() => {
+              if (currentProvider) {
+                setEditProv({ ...currentProvider, model: activeModel || currentProvider.model });
+                setTestFeedback(null);
+                setShowSettings(!showSettings);
+              }
+            }}
+          >
+            <KeyRound size={11} color={currentProvider?.detected ? 'var(--green-bright)' : 'var(--orange)'} />
+            {currentProvider?.detected ? 'Key' : '配 Key'}
+          </button>
+
+          {currentProvider?.consoleUrl && (
+            <button
+              className="btn btn-sm"
+              data-testid="ai-open-console-btn"
+              style={{ height: 27, padding: '0 7px', fontSize: 11, flexShrink: 0 }}
+              title={`在系统浏览器打开 ${currentProvider.shortName || currentProvider.name} 控制台获取 API Key`}
+              onClick={() => openExternalUrlReliable(currentProvider.consoleUrl)}
+            >
+              <ExternalLink size={11} color="var(--accent-text)" /> 官网
+            </button>
+          )}
+
+          {currentProvider?.webChatUrl && (
+            <button
+              className="btn btn-ghost btn-sm"
+              data-testid="ai-open-webchat-btn"
+              style={{ height: 27, padding: '0 6px', fontSize: 11, flexShrink: 0 }}
+              title={`在系统浏览器打开 ${currentProvider.shortName || currentProvider.name} 网页版`}
+              onClick={() => openExternalUrlReliable(currentProvider.webChatUrl)}
+            >
+              <Globe size={11.5} color="var(--cyan)" />
+            </button>
+          )}
+
+          {currentProvider?.mode === 'cli' && (
+            <button
+              className="btn btn-sm"
+              style={{ height: 27, padding: '0 7px', fontSize: 11, flexShrink: 0 }}
+              title="在内置终端开启交互式 CLI 会话"
+              onClick={() => onOpenInteractiveCLI(currentProvider.detectedPath || currentProvider.interactiveCmd || currentProvider.command || '', currentProvider.name)}
+            >
+              <Terminal size={11.5} /> CLI
+            </button>
+          )}
+        </div>
+
+        {/* Real-Time Remote /models Searchable Dropdown */}
+        <div ref={modelDropdownRef} style={{ position: 'relative', display: 'flex', gap: 5, alignItems: 'center' }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            data-testid="ai-model-dropdown-trigger"
+            onClick={() => {
+              setModelFilter('');
+              setModelMenuOpen((o) => !o);
+            }}
+            style={{
+              flex: 1,
+              height: 26,
+              justifyContent: 'space-between',
+              padding: '0 8px',
+              background: 'var(--bg-input)',
+              borderColor: modelMenuOpen ? 'var(--accent)' : 'var(--border-strong)',
+              fontFamily: 'var(--font-mono)',
+              fontSize: 11,
+              overflow: 'hidden',
+            }}
+            title={modelsHint || '点击从实时模型库中选择或输入自定义模型 ID'}
+          >
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {activeModel || currentProvider?.model || '选择或输入模型...'}
+            </span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+              <span
+                className={`pill ${modelsLive ? 'pill-green' : 'pill-blue'}`}
+                style={{ fontSize: 9.5, padding: '0 5px' }}
+              >
+                {modelsLive ? `实时 ${(availableModels || []).length}` : `${(availableModels || []).length} 模型`}
+              </span>
+              <ChevronDown size={11} />
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            data-testid="ai-pull-models-btn"
+            disabled={modelsPulling}
+            onClick={() => pullModelsForProvider(currentProvider, quickKey || currentProvider?.apiKey)}
+            style={{ height: 26, padding: '0 7px', fontSize: 10.5, flexShrink: 0 }}
+            title="立即从当前服务商远端 /models 接口实时拉取最新模型列表"
+          >
+            <RefreshCw size={11} className={modelsPulling ? 'spin' : ''} />
+            {modelsPulling ? '拉取中' : '拉取'}
+          </button>
+
+          {modelMenuOpen && (
+            <div
+              data-testid="ai-model-dropdown-menu"
+              style={{
+                position: 'absolute',
+                top: 30,
+                left: 0,
+                right: 0,
+                zIndex: 80,
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-strong)',
+                borderRadius: 9,
+                boxShadow: '0 14px 32px rgba(0,0,0,0.45)',
+                padding: 7,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                <Search size={12} color="var(--text-muted)" />
+                <input
+                  className="input mono"
+                  autoFocus
+                  style={{ flex: 1, height: 25, fontSize: 11 }}
+                  placeholder="搜索模型或输入自定义模型/Endpoint ID 回车..."
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && modelFilter.trim()) {
+                      persistSelectedModel(modelFilter.trim());
+                    } else if (e.key === 'Escape') {
+                      setModelMenuOpen(false);
+                    }
+                  }}
+                />
+                {modelFilter.trim() && (
+                  <button
+                    className="btn btn-primary btn-sm"
+                    style={{ height: 25, fontSize: 10.5 }}
+                    onClick={() => persistSelectedModel(modelFilter.trim())}
+                  >
+                    使用
+                  </button>
+                )}
+              </div>
+
+              {modelsHint && (
+                <div style={{ fontSize: 10.5, color: modelsLive ? 'var(--green-bright)' : 'var(--text-muted)', padding: '0 2px' }}>
+                  {modelsHint}
+                </div>
+              )}
+
+              <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {mergedModelOptions.map((m) => {
+                  const isSel = m === activeModel;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => persistSelectedModel(m)}
+                      className="mono"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        textAlign: 'left',
+                        padding: '5px 8px',
+                        borderRadius: 6,
+                        border: 'none',
+                        cursor: 'pointer',
+                        fontSize: 11.5,
+                        background: isSel ? 'var(--bg-active)' : 'transparent',
+                        color: isSel ? '#fff' : 'var(--text-primary)',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m}</span>
+                      {isSel && <Check size={11} />}
+                    </button>
+                  );
+                })}
+                {mergedModelOptions.length === 0 && (
+                  <div style={{ padding: '8px 6px', fontSize: 11, color: 'var(--text-muted)', textAlign: 'center' }}>
+                    无匹配项，可直接按回车使用「{modelFilter}」
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Detailed Settings / API Key Drawer */}
+      {showSettings && editProv && (
+        <div style={{ padding: 10, borderBottom: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 600 }}>{editProv.name}</span>
+            <span className={`pill ${editProv.detected ? 'pill-green' : 'pill-orange'}`}>{authBadgeLabel(editProv)}</span>
+          </div>
+          {editProv.mode === 'cli' ? (
+            <>
+              <input className="input mono" placeholder="CLI 可执行路径 (claude / codex / agy)" value={editProv.command || ''} onChange={(e) => setEditProv({ ...editProv, command: e.target.value })} />
+              <input className="input mono" placeholder="参数模板 ({{prompt}} 或 stdin)" value={(editProv.argsTemplate || []).join(' ')} onChange={(e) => setEditProv({ ...editProv, argsTemplate: e.target.value ? e.target.value.split(/\s+/) : [] })} />
+              <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 5, color: 'var(--text-secondary)' }}>
+                <input type="checkbox" checked={editProv.useStdin} onChange={(e) => setEditProv({ ...editProv, useStdin: e.target.checked })} /> 通过 stdin 发送 Prompt
+              </label>
+            </>
+          ) : (
+            <>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                {editProv.consoleUrl && (
+                  <button
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => openExternalUrlReliable(editProv.consoleUrl)}
+                  >
+                    <ExternalLink size={11} color="var(--accent-text)" /> 在系统浏览器打开官网获取 Key
+                  </button>
+                )}
+                {editProv.webChatUrl && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => openExternalUrlReliable(editProv.webChatUrl)}
+                  >
+                    <Globe size={11} color="var(--cyan)" /> 网页版
+                  </button>
+                )}
+              </div>
+              <input className="input mono" placeholder="OpenAI 兼容 Base URL (如 https://api.deepseek.com/v1)" value={editProv.baseUrl || ''} onChange={(e) => setEditProv({ ...editProv, baseUrl: e.target.value })} />
+              <input className="input mono" placeholder={editProv.modelHint || 'Model / Endpoint ID'} value={editProv.model || ''} onChange={(e) => setEditProv({ ...editProv, model: e.target.value })} />
+              <input className="input mono" type="password" placeholder="粘贴 API Key（仅加密级 0600 权限存于本机）" value={editProv.apiKey || ''} onChange={(e) => setEditProv({ ...editProv, apiKey: e.target.value })} />
+              {editProv.envVars && editProv.envVars.length > 0 && (
+                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                  自动读取环境变量：<code className="mono">{editProv.envVars.join(' / ')}</code>
+                </div>
+              )}
+            </>
+          )}
+          {testFeedback && (
+            <div style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, color: testFeedback.ok ? 'var(--green-bright)' : 'var(--red)' }}>
+              {testFeedback.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+              <span style={{ wordBreak: 'break-word' }}>{testFeedback.message}</span>
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 6, justifyContent: 'space-between', alignItems: 'center' }}>
+            <button
+              className="btn btn-ghost btn-sm"
+              style={{ color: 'var(--red)' }}
+              onClick={() => resetOrDeleteProvider(editProv)}
+              title="清除自定义密钥或删除自定义服务商"
+            >
+              重置配置
+            </button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="btn btn-sm" onClick={() => setShowSettings(false)}>取消</button>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={testBusy}
+                onClick={() => {
+                  setActiveModel(editProv.model || '');
+                  saveAndTestProvider(editProv, true);
+                }}
+              >
+                {testBusy ? '验证中...' : '保存并拉取模型'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Conversation Stream */}
+      <div ref={scrollRef} className="panel-body" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 9 }}>
+        {messages.length === 0 && currentProvider && (
+          <div style={{ padding: '4px 2px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {currentProvider.mode === 'http' && currentProvider.requiresKey && !currentProvider.detected ? (
+              <div style={{
+                padding: 12, borderRadius: 10, border: '1px solid var(--border-strong)',
+                background: 'linear-gradient(155deg, rgba(59,124,246,0.09) 0%, rgba(79,192,207,0.03) 100%)',
+                display: 'flex', flexDirection: 'column', gap: 8,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    快速接入 · {currentProvider.name}
+                  </div>
+                  <span className="pill pill-orange">粘贴 Key 即用</span>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {currentProvider.consoleUrl && (
+                    <button
+                      className="btn btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={() => openExternalUrlReliable(currentProvider.consoleUrl)}
+                    >
+                      <ExternalLink size={11.5} color="var(--accent-text)" /> 打开官网获取 API Key
+                    </button>
+                  )}
+                  {currentProvider.webChatUrl && (
+                    <button
+                      className="btn btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={() => openExternalUrlReliable(currentProvider.webChatUrl)}
+                    >
+                      <Globe size={11.5} color="var(--cyan)" /> 浏览器打开网页版
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <input
+                    className="input mono"
+                    type="password"
+                    placeholder={`粘贴 ${currentProvider.shortName || currentProvider.name} API Key...`}
+                    value={quickKey}
+                    onChange={(e) => setQuickKey(e.target.value)}
+                  />
+                  <button
+                    className="btn btn-primary btn-sm"
+                    disabled={testBusy || !quickKey.trim()}
+                    onClick={() => {
+                      const next = {
+                        ...currentProvider,
+                        apiKey: quickKey.trim(),
+                        model: activeModel.trim() || quickModel.trim() || currentProvider.model,
+                      };
+                      setActiveModel(next.model || '');
+                      saveAndTestProvider(next, false);
+                    }}
+                  >
+                    {testBusy ? '正在验证并拉取模型...' : '保存并实时拉取全量模型'}
+                  </button>
+                  {testFeedback && (
+                    <div style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, color: testFeedback.ok ? 'var(--green-bright)' : 'var(--red)' }}>
+                      {testFeedback.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                      <span>{testFeedback.message}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div style={{
+                padding: 11, borderRadius: 10, border: '1px solid var(--border)',
+                background: 'linear-gradient(155deg, rgba(59,124,246,0.08) 0%, rgba(79,192,207,0.02) 100%)',
+                display: 'flex', flexDirection: 'column', gap: 6,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Sparkles size={13.5} color="var(--accent-text)" />
+                    <div style={{ fontSize: 12, fontWeight: 600 }}>{currentProvider.name}</div>
+                  </div>
+                  <span className={`pill ${currentProvider.detected ? 'pill-green' : 'pill-orange'}`}>
+                    {authBadgeLabel(currentProvider)}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                  支持<b>多文件红绿 Diff 可视化审查</b>、一键应用与检查点回滚；在编辑器中按 <span className="kbd">{fmtShortcut('⌘I')}</span> 可呼出光标处内联改写条。
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+              <button
+                className="welcome-tile"
+                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                disabled={!activeFile}
+                onClick={() => onTriggerInlineEdit?.()}
+              >
+                <Wand2 size={13.5} color="var(--accent-text)" style={{ flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>内联改写 {fmtShortcut('⌘I')}</div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>光标处实时 Diff</div>
+                </div>
+              </button>
+              <button
+                className="welcome-tile"
+                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                disabled={!activeFile}
+                onClick={() => sendPrompt('重构当前文件代码，提升清晰度与性能，并以完整文件代码块输出以便逐块可视化审查。', 'visual-edit')}
+              >
+                <Layers size={13.5} color="var(--cyan)" style={{ flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>可视化重构</div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>逐块采纳/拒绝</div>
+                </div>
+              </button>
+              <button
+                className="welcome-tile"
+                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                disabled={!activeFile}
+                onClick={() => sendPrompt('排查当前文件的潜在 Bug、空指针与边界问题，并给出可直接应用的可视化修复代码。', 'visual-edit')}
+              >
+                <Bug size={13.5} color="var(--orange)" style={{ flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>排查修复 Bug</div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>生成补丁预览</div>
+                </div>
+              </button>
+              <button
+                className="welcome-tile"
+                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                disabled={!activeFile}
+                onClick={() => sendPrompt('为当前文件编写完整的单元测试文件（使用准确的新建测试文件路径输出代码块）。', 'visual-edit')}
+              >
+                <TestTube2 size={13.5} color="var(--green-bright)" style={{ flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>生成单元测试</div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>一键新建并预览</div>
+                </div>
+              </button>
+              <button
+                className="welcome-tile"
+                style={{ padding: '8px 9px', gap: 7, gridColumn: '1 / -1', opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                disabled={!activeFile}
+                onClick={() => sendPrompt('清晰拆解这个文件的核心架构、数据流与关键函数逻辑。', 'explain')}
+              >
+                <BookOpen size={13.5} color="var(--accent-text)" style={{ flexShrink: 0 }} />
+                <div>
+                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>解读当前文件架构与核心逻辑</div>
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {messages.map((m, idx) => {
+          const isLastStreaming = streaming && idx === messages.length - 1 && m.role === 'assistant';
+          return (
+            <div key={m.id} className={`ai-msg ${m.role === 'user' ? 'ai-msg-user' : 'ai-msg-assistant'}`} style={m.error ? { borderColor: 'var(--red)' } : undefined}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10.5, fontWeight: 600, color: m.error ? 'var(--red)' : 'var(--text-secondary)', marginBottom: 4 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                  {m.role === 'user' ? 'You' : (m.provider || 'AI Hub')}
+                  {m.role === 'assistant' && m.mode === 'visual-edit' && (
+                    <span className="pill pill-blue" style={{ fontSize: 9, padding: '0 4px' }}>Visual Edit</span>
+                  )}
+                </span>
+                {m.model && <span className="mono" style={{ fontSize: 10, opacity: 0.75 }}>{m.model}</span>}
+              </div>
+              {m.thinking && (
+                <details
+                  style={{
+                    marginBottom: 7,
+                    padding: '6px 8px',
+                    borderRadius: 7,
+                    border: '1px solid var(--border)',
+                    background: 'var(--bg-panel-alt)',
+                    fontSize: 11.5,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <summary style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, fontWeight: 600, color: 'var(--cyan)', listStyle: 'none' }}>
+                    <Brain size={12} /> 思考过程 ({m.thinking.length} 字) <ChevronDown size={11} style={{ marginLeft: 'auto' }} />
+                  </summary>
+                  <div style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-word', lineHeight: 1.5, opacity: 0.88 }}>
+                    {m.thinking}
+                  </div>
+                </details>
+              )}
+              {renderMessageContent(m, isLastStreaming)}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Latest AI Checkpoint Rollback Bar */}
+      {latestCheckpoint && (
+        <div style={{
+          padding: '5px 10px',
+          borderTop: '1px solid var(--border)',
+          background: 'rgba(94,194,110,0.09)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 6,
+          fontSize: 11,
+        }}>
+          <span style={{ color: 'var(--green-bright)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={latestCheckpoint.summary}>
+            ✓ 检查点: {latestCheckpoint.summary}
+          </span>
+          <button
+            className="btn btn-ghost btn-sm"
+            style={{ height: 21, padding: '0 6px', fontSize: 10.5, color: 'var(--orange)', flexShrink: 0 }}
+            onClick={() => handleRollback(latestCheckpoint.id)}
+          >
+            <RotateCcw size={10.5} /> 撤销改动
+          </button>
+        </div>
+      )}
+
+      {/* Composer */}
+      <div style={{ padding: 9, borderTop: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 11, color: 'var(--text-secondary)' }}>
+          <Paperclip size={11} color="var(--text-muted)" />
+          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }}>
+            <input type="checkbox" checked={attachFile} onChange={(e) => setAttachFile(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 当前文件
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }}>
+            <input type="checkbox" checked={attachSelection} onChange={(e) => setAttachSelection(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 选区
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }}>
+            <input type="checkbox" checked={attachGitDiff} onChange={(e) => setAttachGitDiff(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> Git Diff
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }} title={activeDbName ? `附带数据库 ${activeDbName} 表结构` : '附带当前连接数据库表结构'}>
+            <input type="checkbox" checked={attachDbSchema} onChange={(e) => setAttachDbSchema(e.target.checked)} style={{ accentColor: 'var(--orange)' }} />
+            <span style={attachDbSchema ? { color: 'var(--orange)', fontWeight: 500 } : undefined}>DB 表结构</span>
+          </label>
+        </div>
+        <div style={{
+          display: 'flex', gap: 6, alignItems: 'flex-end',
+          background: 'var(--bg-input)', border: '1px solid var(--border-strong)',
+          borderRadius: 9, padding: '6px 7px 6px 9px',
+        }}>
+          <textarea
+            rows={2}
+            style={{
+              flex: 1, resize: 'none', background: 'transparent', border: 'none', outline: 'none',
+              color: 'var(--text-primary)', fontSize: 12.5, fontFamily: 'inherit', lineHeight: 1.45,
+            }}
+            placeholder={
+              aiMode === 'visual-edit'
+                ? `让 ${currentProvider?.shortName || 'AI'} 可视化写代码或改多文件...`
+                : `向 ${currentProvider?.shortName || 'AI'} 提问（解读 / 排查 / SQL）...`
+            }
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendPrompt();
+              }
+            }}
+          />
+          {streaming ? (
+            <button className="btn btn-danger btn-sm" style={{ height: 30, width: 30, padding: 0 }} onClick={() => abortRef.current?.abort()} title="停止生成"><StopCircle size={14} /></button>
+          ) : (
+            <button className="btn btn-primary btn-sm" style={{ height: 30, width: 30, padding: 0 }} disabled={!input.trim()} onClick={() => sendPrompt()} title="发送 (Enter)"><Send size={13.5} /></button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

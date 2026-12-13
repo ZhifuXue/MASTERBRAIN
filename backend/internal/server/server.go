@@ -1,0 +1,2386 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"jetlite-core/internal/ai"
+	"jetlite-core/internal/compare"
+	"jetlite-core/internal/db"
+	"jetlite-core/internal/diagnostics"
+	"jetlite-core/internal/git"
+	"jetlite-core/internal/jetbrains"
+	"jetlite-core/internal/toolchain"
+	"jetlite-core/internal/workspace"
+)
+
+type Server struct {
+	Token     string
+	StartTime time.Time
+	StaticDir string
+
+	WS  *workspace.Manager
+	Git *git.Engine
+	DB  *db.Manager
+	JB  *jetbrains.Manager
+	Run *toolchain.RunnerManager
+	AI  *ai.Manager
+
+	upgrader websocket.Upgrader
+}
+
+func New(initialWorkspace, token, staticDir string) *Server {
+	// Guarantee deterministic MIME types even when Windows Registry overrides .js as text/plain
+	_ = mime.AddExtensionType(".js", "application/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".mjs", "application/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".css", "text/css; charset=utf-8")
+	_ = mime.AddExtensionType(".svg", "image/svg+xml")
+	_ = mime.AddExtensionType(".wasm", "application/wasm")
+	_ = mime.AddExtensionType(".json", "application/json; charset=utf-8")
+	_ = mime.AddExtensionType(".ttf", "font/ttf")
+	_ = mime.AddExtensionType(".woff2", "font/woff2")
+
+	wsMgr := workspace.NewManager(initialWorkspace)
+	cfgDir := wsMgr.ConfigDir()
+	gitEng := git.NewEngine()
+	if gp := strings.TrimSpace(wsMgr.State().GitPath); gp != "" {
+		gitEng.GitBin = gp
+	}
+	return &Server{
+		Token:     token,
+		StartTime: time.Now(),
+		StaticDir: staticDir,
+		WS:        wsMgr,
+		Git:       gitEng,
+		DB:        db.NewManager(cfgDir),
+		JB:        jetbrains.NewManager(cfgDir),
+		Run:       toolchain.NewRunnerManager(cfgDir),
+		AI:        ai.NewManager(cfgDir),
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		},
+	}
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Health & live memory metrics
+	mux.HandleFunc("/api/health", s.handleHealth)
+	mux.HandleFunc("/api/metrics", s.handleMetrics)
+
+	// Workspace, files, tree, search, symbols, bookmarks, state
+	mux.HandleFunc("/api/workspace/info", s.handleWorkspaceInfo)
+	mux.HandleFunc("/api/workspace/open", s.handleWorkspaceOpen)
+	mux.HandleFunc("/api/workspace/create-project", s.handleWorkspaceCreateProject)
+	mux.HandleFunc("/api/workspace/state", s.handleWorkspaceState)
+	mux.HandleFunc("/api/workspace/drives", s.handleWorkspaceDrives)
+	mux.HandleFunc("/api/fs/tree", s.handleFSTree)
+	mux.HandleFunc("/api/fs/read", s.handleFSRead)
+	mux.HandleFunc("/api/fs/write", s.handleFSWrite)
+	mux.HandleFunc("/api/fs/create", s.handleFSCreate)
+	mux.HandleFunc("/api/fs/rename", s.handleFSRename)
+	mux.HandleFunc("/api/fs/delete", s.handleFSDelete)
+	mux.HandleFunc("/api/fs/format", s.handleFSFormat)
+	mux.HandleFunc("/api/workspace/todos", s.handleWorkspaceTodos)
+	mux.HandleFunc("/api/history/list", s.handleHistoryList)
+	mux.HandleFunc("/api/history/read", s.handleHistoryRead)
+	mux.HandleFunc("/api/history/restore", s.handleHistoryRestore)
+	mux.HandleFunc("/api/history/label", s.handleHistoryLabel)
+	mux.HandleFunc("/api/diagnostics/check", s.handleDiagnosticsCheck)
+	mux.HandleFunc("/api/search/grep", s.handleSearchGrep)
+	mux.HandleFunc("/api/search/replace", s.handleSearchReplace)
+	mux.HandleFunc("/api/search/everywhere", s.handleSearchEverywhere)
+	mux.HandleFunc("/api/symbols/outline", s.handleSymbolsOutline)
+	mux.HandleFunc("/api/symbols/definition", s.handleSymbolsDefinition)
+	mux.HandleFunc("/api/symbols/implementations", s.handleSymbolsImplementations)
+	mux.HandleFunc("/api/symbols/usages", s.handleSymbolsUsages)
+	mux.HandleFunc("/api/refactor/rename", s.handleRefactorRename)
+	mux.HandleFunc("/api/scratches", s.handleScratches)
+	mux.HandleFunc("/api/bookmarks", s.handleBookmarks)
+
+	// Git Engine
+	mux.HandleFunc("/api/git/clone", s.handleGitClone)
+	mux.HandleFunc("/api/git/config", s.handleGitConfig)
+	mux.HandleFunc("/api/git/status", s.handleGitStatus)
+	mux.HandleFunc("/api/git/init", s.handleGitInit)
+	mux.HandleFunc("/api/git/stage", s.handleGitStage)
+	mux.HandleFunc("/api/git/unstage", s.handleGitUnstage)
+	mux.HandleFunc("/api/git/discard", s.handleGitDiscard)
+	mux.HandleFunc("/api/git/commit", s.handleGitCommit)
+	mux.HandleFunc("/api/git/diff", s.handleGitDiff)
+	mux.HandleFunc("/api/git/diff-all", s.handleGitDiffAll)
+	mux.HandleFunc("/api/git/apply-hunk", s.handleGitApplyHunk)
+	mux.HandleFunc("/api/git/branches", s.handleGitBranches)
+	mux.HandleFunc("/api/git/checkout", s.handleGitCheckout)
+	mux.HandleFunc("/api/git/smart-checkout", s.handleGitSmartCheckout)
+	mux.HandleFunc("/api/git/branch-op", s.handleGitBranchOp)
+	mux.HandleFunc("/api/git/smart-op", s.handleGitSmartOp)
+	mux.HandleFunc("/api/git/compare-branches", s.handleGitCompareBranches)
+	mux.HandleFunc("/api/git/branch-file-diff", s.handleGitBranchFileDiff)
+	mux.HandleFunc("/api/git/log", s.handleGitLog)
+	mux.HandleFunc("/api/git/commit-files", s.handleGitCommitFiles)
+	mux.HandleFunc("/api/git/commit-diff", s.handleGitCommitDiff)
+	mux.HandleFunc("/api/git/blame", s.handleGitBlame)
+	mux.HandleFunc("/api/git/stash", s.handleGitStash)
+	mux.HandleFunc("/api/git/stash-files", s.handleGitStashFiles)
+	mux.HandleFunc("/api/git/stash-diff", s.handleGitStashDiff)
+	mux.HandleFunc("/api/git/changelist", s.handleGitChangelist)
+	mux.HandleFunc("/api/git/conflicts", s.handleGitConflicts)
+	mux.HandleFunc("/api/git/resolve-conflict", s.handleGitResolveConflict)
+
+	// Beyond Compare Engine
+	mux.HandleFunc("/api/compare/folders", s.handleCompareFolders)
+	mux.HandleFunc("/api/compare/sync", s.handleCompareSync)
+	mux.HandleFunc("/api/compare/text", s.handleCompareText)
+	mux.HandleFunc("/api/compare/hex", s.handleCompareHex)
+
+	// Database Client (MySQL/MariaDB, PostgreSQL, SQLite) + Deep IDE Fusion
+	mux.HandleFunc("/api/db/connections", s.handleDBConnections)
+	mux.HandleFunc("/api/db/parse-url", s.handleDBParseURL)
+	mux.HandleFunc("/api/db/test", s.handleDBTest)
+	mux.HandleFunc("/api/db/schema", s.handleDBSchema)
+	mux.HandleFunc("/api/db/columns", s.handleDBColumns)
+	mux.HandleFunc("/api/db/ddl", s.handleDBDDL)
+	mux.HandleFunc("/api/db/query", s.handleDBQuery)
+	mux.HandleFunc("/api/db/row-edit", s.handleDBRowEdit)
+	mux.HandleFunc("/api/db/export", s.handleDBExport)
+	mux.HandleFunc("/api/db/import-idea", s.handleDBImportIdea)
+	mux.HandleFunc("/api/db/autodiscover", s.handleDBAutoDiscover)
+	mux.HandleFunc("/api/db/generate-code", s.handleDBGenerateCode)
+	mux.HandleFunc("/api/db/saved-queries", s.handleDBSavedQueries)
+	mux.HandleFunc("/api/db/schema-summary", s.handleDBSchemaSummary)
+	mux.HandleFunc("/api/db/check-safety", s.handleDBCheckSafety)
+
+	// Maven, Gradle, Python, Run Configurations, Terminal PTY, LSP, Local Ports
+	mux.HandleFunc("/api/maven/inspect", s.handleMavenInspect)
+	mux.HandleFunc("/api/maven/settings", s.handleMavenSettings)
+	mux.HandleFunc("/api/maven/init-settings", s.handleMavenInitSettings)
+	mux.HandleFunc("/api/gradle/inspect", s.handleGradleInspect)
+	mux.HandleFunc("/api/python/inspect", s.handlePythonInspect)
+	mux.HandleFunc("/api/run/configs", s.handleRunConfigs)
+	mux.HandleFunc("/api/run/stream", s.handleRunStream)
+	mux.HandleFunc("/api/run/stop", s.handleRunStop)
+	mux.HandleFunc("/api/lsp/servers", s.handleLSPServers)
+	mux.HandleFunc("/api/system/ports", s.handleSystemPorts)
+	mux.HandleFunc("/api/system/kill-port", s.handleSystemKillPort)
+	mux.HandleFunc("/api/system/doctor", s.handleSystemDoctor)
+	mux.HandleFunc("/api/system/gc", s.handleSystemGC)
+	mux.HandleFunc("/api/system/open-url", s.handleSystemOpenURL)
+	mux.HandleFunc("/ws/terminal", s.handleTerminalWS)
+	mux.HandleFunc("/ws/lsp", s.handleLSPWS)
+
+	// JetBrains + VS Code + Eclipse Unified Ecosystem Compatibility, 1-Click Migration & Marketplace
+	mux.HandleFunc("/api/ecosystem/inspect", s.handleEcosystemInspect)
+	mux.HandleFunc("/api/migrate/discover", s.handleMigrateDiscover)
+	mux.HandleFunc("/api/migrate/run", s.handleMigrateRun)
+	mux.HandleFunc("/api/plugins/install-file", s.handlePluginInstallFile)
+	mux.HandleFunc("/api/marketplace/search", s.handleMarketplaceSearch)
+	mux.HandleFunc("/api/marketplace/install", s.handleMarketplaceInstall)
+	mux.HandleFunc("/api/jetbrains/idea", s.handleJetBrainsIdea)
+	mux.HandleFunc("/api/jetbrains/themes", s.handleJetBrainsThemes)
+	mux.HandleFunc("/api/jetbrains/import-theme", s.handleJetBrainsImportTheme)
+	mux.HandleFunc("/api/jetbrains/live-templates", s.handleJetBrainsLiveTemplates)
+	mux.HandleFunc("/api/jetbrains/plugins", s.handleJetBrainsPlugins)
+	mux.HandleFunc("/api/jetbrains/http-exec", s.handleJetBrainsHTTPExec)
+
+	// AI Hub (Claude / Codex / Antigravity CLIs + DeepSeek / Doubao / MiniMax / Qwen / GLM / Kimi / SiliconFlow / OpenRouter / Ollama)
+	mux.HandleFunc("/api/ai/providers", s.handleAIProviders)
+	mux.HandleFunc("/api/ai/models", s.handleAIModels)
+	mux.HandleFunc("/api/ai/test", s.handleAITest)
+	mux.HandleFunc("/api/ai/stream", s.handleAIStream)
+	mux.HandleFunc("/api/ai/parse-plan", s.handleAIParsePlan)
+	mux.HandleFunc("/api/ai/apply-plan", s.handleAIApplyPlan)
+	mux.HandleFunc("/api/ai/checkpoints", s.handleAICheckpoints)
+	mux.HandleFunc("/api/ai/rollback", s.handleAIRollback)
+
+	// Optional static frontend serving
+	if s.StaticDir != "" {
+		fs := http.FileServer(http.Dir(s.StaticDir))
+		mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clean := path.Clean("/" + r.URL.Path)
+			rel := strings.TrimPrefix(clean, "/")
+			p := filepath.Join(s.StaticDir, filepath.FromSlash(rel))
+			if st, err := os.Stat(p); err != nil || st.IsDir() {
+				if clean != "/" && !strings.HasPrefix(clean, "/assets/") {
+					http.ServeFile(w, r, filepath.Join(s.StaticDir, "index.html"))
+					return
+				}
+			}
+			fs.ServeHTTP(w, r)
+		}))
+	}
+
+	return s.corsAndAuth(mux)
+}
+
+func (s *Server) corsAndAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-JetLite-Token")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if s.Token != "" && (strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/ws/")) && r.URL.Path != "/api/health" {
+			tok := r.Header.Get("X-JetLite-Token")
+			if tok == "" {
+				tok = r.URL.Query().Get("token")
+			}
+			if tok != s.Token {
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(w http.ResponseWriter, v interface{}) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+}
+
+func decodeJSON(r *http.Request, dst interface{}) error {
+	defer r.Body.Close()
+	return json.NewDecoder(io.LimitReader(r.Body, 50*1024*1024)).Decode(dst)
+}
+
+// ==================== HEALTH & METRICS ====================
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]interface{}{
+		"status":    "ok",
+		"name":      "MASTERBRAIN Core",
+		"version":   "2.0.0",
+		"os":        runtime.GOOS,
+		"arch":      runtime.GOARCH,
+		"workspace": s.WS.Root(),
+	})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	activeBytes := ms.HeapInuse + ms.StackInuse + ms.MSpanInuse + ms.MCacheInuse
+	writeJSON(w, map[string]interface{}{
+		"heapAllocMB": float64(ms.HeapAlloc) / (1024 * 1024),
+		"activeMB":    float64(activeBytes) / (1024 * 1024),
+		"sysMB":       float64(ms.Sys) / (1024 * 1024),
+		"goroutines":  runtime.NumGoroutine(),
+		"uptimeSec":   int64(time.Since(s.StartTime).Seconds()),
+		"os":          runtime.GOOS,
+		"arch":        runtime.GOARCH,
+		"cpus":        runtime.NumCPU(),
+	})
+}
+
+func (s *Server) handleSystemGC(w http.ResponseWriter, r *http.Request) {
+	runtime.GC()
+	debug.FreeOSMemory()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	activeBytes := ms.HeapInuse + ms.StackInuse + ms.MSpanInuse + ms.MCacheInuse
+	writeJSON(w, map[string]interface{}{
+		"ok":          true,
+		"heapAllocMB": float64(ms.HeapAlloc) / (1024 * 1024),
+		"activeMB":    float64(activeBytes) / (1024 * 1024),
+		"sysMB":       float64(ms.Sys) / (1024 * 1024),
+	})
+}
+
+// ==================== WORKSPACE & FS ====================
+
+func (s *Server) handleWorkspaceInfo(w http.ResponseWriter, r *http.Request) {
+	root := s.WS.Root()
+	var eco *jetbrains.EcosystemReport
+	var ideaInfo *jetbrains.IdeaProjectInfo
+	if root != "" {
+		eco = s.JB.InspectEcosystem(root)
+		ideaInfo = eco.Idea
+	}
+	home, _ := os.UserHomeDir()
+	name := ""
+	if root != "" {
+		name = filepath.Base(root)
+	}
+	writeJSON(w, map[string]interface{}{
+		"root":               root,
+		"name":               name,
+		"homeDir":            home,
+		"defaultProjectsDir": workspace.DefaultProjectsDir(),
+		"state":              s.WS.State(),
+		"idea":               ideaInfo,
+		"ecosystem":          eco,
+	})
+}
+
+func (s *Server) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path            string `json:"path"`
+		CreateIfMissing bool   `json:"createIfMissing"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	target := strings.TrimSpace(body.Path)
+	if target == "" {
+		writeError(w, 400, "workspace path is required")
+		return
+	}
+	target = filepath.Clean(filepath.FromSlash(target))
+	if body.CreateIfMissing {
+		if err := os.MkdirAll(target, 0755); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	if st, err := os.Stat(target); err == nil && !st.IsDir() {
+		target = filepath.Dir(target)
+	}
+	if err := s.WS.SetRoot(target); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	s.handleWorkspaceInfo(w, r)
+}
+
+func (s *Server) handleWorkspaceCreateProject(w http.ResponseWriter, r *http.Request) {
+	var req workspace.CreateProjectRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := workspace.CreateProjectFromTemplate(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.WS.SetRoot(res.ProjectDir); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if res.VenvPython != "" {
+		s.WS.UpdateState(func(cur *workspace.AppState) {
+			cur.PythonInterpreter = res.VenvPython
+		})
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleWorkspaceState(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, s.WS.State())
+		return
+	}
+	var body struct {
+		ActiveTheme       string   `json:"activeTheme"`
+		Keymap            string   `json:"keymap"`
+		FontSize          int      `json:"fontSize"`
+		FontFamily        *string  `json:"fontFamily"`
+		LineHeight        *float64 `json:"lineHeight"`
+		TabSize           int      `json:"tabSize"`
+		InsertSpaces      *bool    `json:"insertSpaces"`
+		WordWrap          *string  `json:"wordWrap"`
+		Minimap           *bool    `json:"minimap"`
+		FormatOnSave      *bool    `json:"formatOnSave"`
+		AutoSave          *string  `json:"autoSave"`
+		TrimTrailingWS    *bool    `json:"trimTrailingWhitespace"`
+		Encoding          *string  `json:"encoding"`
+		DefaultEOL        *string  `json:"defaultEol"`
+		TerminalShell     *string  `json:"terminalShell"`
+		PythonInterpreter *string  `json:"pythonInterpreter"`
+		JavaHome          *string  `json:"javaHome"`
+		MavenHome         *string  `json:"mavenHome"`
+		MavenSettingsPath *string  `json:"mavenSettingsPath"`
+		MavenLocalRepo    *string  `json:"mavenLocalRepo"`
+		MavenVMOptions    *string  `json:"mavenVmOptions"`
+		MavenOffline      *bool    `json:"mavenOffline"`
+		GradleHome        *string  `json:"gradleHome"`
+		GradleUserHome    *string  `json:"gradleUserHome"`
+		GitPath           *string  `json:"gitPath"`
+		DefaultCloneDir   *string  `json:"defaultCloneDir"`
+		HTTPProxy         *string  `json:"httpProxy"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	st := s.WS.UpdateState(func(cur *workspace.AppState) {
+		if body.ActiveTheme != "" {
+			cur.ActiveTheme = body.ActiveTheme
+		}
+		if body.Keymap != "" {
+			cur.Keymap = body.Keymap
+		}
+		if body.FontSize > 0 {
+			cur.FontSize = body.FontSize
+		}
+		if body.FontFamily != nil {
+			cur.FontFamily = *body.FontFamily
+		}
+		if body.LineHeight != nil && *body.LineHeight > 0 {
+			cur.LineHeight = *body.LineHeight
+		}
+		if body.TabSize > 0 {
+			cur.TabSize = body.TabSize
+		}
+		if body.InsertSpaces != nil {
+			v := *body.InsertSpaces
+			cur.InsertSpaces = &v
+		}
+		if body.WordWrap != nil && *body.WordWrap != "" {
+			cur.WordWrap = *body.WordWrap
+		}
+		if body.Minimap != nil {
+			v := *body.Minimap
+			cur.Minimap = &v
+		}
+		if body.FormatOnSave != nil {
+			cur.FormatOnSave = *body.FormatOnSave
+		}
+		if body.AutoSave != nil {
+			cur.AutoSave = *body.AutoSave
+		}
+		if body.TrimTrailingWS != nil {
+			cur.TrimTrailingWS = *body.TrimTrailingWS
+		}
+		if body.Encoding != nil && *body.Encoding != "" {
+			cur.Encoding = *body.Encoding
+		}
+		if body.DefaultEOL != nil && *body.DefaultEOL != "" {
+			cur.DefaultEOL = *body.DefaultEOL
+		}
+		if body.TerminalShell != nil {
+			cur.TerminalShell = *body.TerminalShell
+		}
+		if body.PythonInterpreter != nil {
+			cur.PythonInterpreter = strings.TrimSpace(*body.PythonInterpreter)
+		}
+		if body.JavaHome != nil {
+			cur.JavaHome = strings.TrimSpace(*body.JavaHome)
+		}
+		if body.MavenHome != nil {
+			cur.MavenHome = strings.TrimSpace(*body.MavenHome)
+		}
+		if body.MavenSettingsPath != nil {
+			cur.MavenSettingsPath = strings.TrimSpace(*body.MavenSettingsPath)
+		}
+		if body.MavenLocalRepo != nil {
+			cur.MavenLocalRepo = strings.TrimSpace(*body.MavenLocalRepo)
+		}
+		if body.MavenVMOptions != nil {
+			cur.MavenVMOptions = strings.TrimSpace(*body.MavenVMOptions)
+		}
+		if body.MavenOffline != nil {
+			cur.MavenOffline = *body.MavenOffline
+		}
+		if body.GradleHome != nil {
+			cur.GradleHome = strings.TrimSpace(*body.GradleHome)
+		}
+		if body.GradleUserHome != nil {
+			cur.GradleUserHome = strings.TrimSpace(*body.GradleUserHome)
+		}
+		if body.GitPath != nil {
+			cur.GitPath = strings.TrimSpace(*body.GitPath)
+			s.Git.GitBin = cur.GitPath
+		}
+		if body.DefaultCloneDir != nil {
+			cur.DefaultCloneDir = strings.TrimSpace(*body.DefaultCloneDir)
+		}
+		if body.HTTPProxy != nil {
+			cur.HTTPProxy = strings.TrimSpace(*body.HTTPProxy)
+		}
+	})
+	writeJSON(w, st)
+}
+
+func (s *Server) handleWorkspaceDrives(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, workspace.ListSystemDrivesOrHome())
+}
+
+func (s *Server) handleFSTree(w http.ResponseWriter, r *http.Request) {
+	dir := r.URL.Query().Get("path")
+	showHidden := r.URL.Query().Get("hidden") == "true"
+	depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
+	if depth <= 0 {
+		depth = 2
+	}
+	nodes, err := s.WS.ListDir(dir, showHidden, depth)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, nodes)
+}
+
+func (s *Server) handleFSRead(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	fc, err := s.WS.ReadFile(p)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, fc)
+}
+
+func (s *Server) handleFSWrite(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.WS.WriteFile(body.Path, body.Content); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleFSCreate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		IsDir   bool   `json:"isDir"`
+		Content string `json:"content"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	createdPath, err := s.WS.CreateEntryWithContent(body.Path, body.IsDir, body.Content)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "path": createdPath})
+}
+
+func (s *Server) handleFSRename(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		OldPath string `json:"oldPath"`
+		NewPath string `json:"newPath"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.WS.RenameEntry(body.OldPath, body.NewPath); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleFSDelete(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.WS.DeleteEntry(body.Path); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleSearchGrep(w http.ResponseWriter, r *http.Request) {
+	var opts workspace.SearchOptions
+	if err := decodeJSON(r, &opts); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := s.WS.SearchInFiles(opts)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleSearchReplace(w http.ResponseWriter, r *http.Request) {
+	var req workspace.ReplaceRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := s.WS.ReplaceInFiles(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleSearchEverywhere(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	scope := r.URL.Query().Get("scope")
+	var items []workspace.EverywhereItem
+	var err error
+	if scope != "" {
+		items, err = s.WS.SearchEverywhereScoped(q, scope, 80)
+	} else {
+		syms := r.URL.Query().Get("symbols") != "false"
+		items, err = s.WS.SearchEverywhere(q, syms, 80)
+	}
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, items)
+}
+
+func (s *Server) handleSymbolsOutline(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	syms, err := s.WS.ExtractFileSymbols(p)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, syms)
+}
+
+func (s *Server) handleSymbolsDefinition(w http.ResponseWriter, r *http.Request) {
+	word := r.URL.Query().Get("word")
+	from := r.URL.Query().Get("from")
+	syms, err := s.WS.FindDefinition(word, from)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, syms)
+}
+
+func (s *Server) handleSymbolsImplementations(w http.ResponseWriter, r *http.Request) {
+	word := r.URL.Query().Get("word")
+	syms, err := s.WS.FindImplementations(word)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, syms)
+}
+
+func (s *Server) handleBookmarks(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, s.WS.State().Bookmarks)
+	case http.MethodPost:
+		var bm workspace.Bookmark
+		if err := decodeJSON(r, &bm); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if bm.ID == "" {
+			bm.ID = fmt.Sprintf("bm-%d", time.Now().UnixNano())
+		}
+		bm.Created = time.Now().Unix()
+		st := s.WS.UpdateState(func(cur *workspace.AppState) {
+			cur.Bookmarks = append(cur.Bookmarks, bm)
+		})
+		writeJSON(w, st.Bookmarks)
+	case http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		st := s.WS.UpdateState(func(cur *workspace.AppState) {
+			var kept []workspace.Bookmark
+			for _, b := range cur.Bookmarks {
+				if b.ID != id {
+					kept = append(kept, b)
+				}
+			}
+			cur.Bookmarks = kept
+		})
+		writeJSON(w, st.Bookmarks)
+	}
+}
+
+// ==================== GIT ====================
+
+func (s *Server) repoDir(r *http.Request) string {
+	if d := r.URL.Query().Get("dir"); d != "" {
+		return d
+	}
+	return s.WS.Root()
+}
+
+func (s *Server) handleGitClone(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		git.CloneRequest
+		AutoOpen *bool `json:"autoOpen"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if strings.TrimSpace(body.ParentDir) == "" && strings.TrimSpace(body.TargetDir) == "" {
+		body.ParentDir = workspace.DefaultProjectsDir()
+	}
+	res, err := s.Git.CloneOrPullProject(body.CloneRequest)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	autoOpen := body.AutoOpen == nil || *body.AutoOpen
+	if res != nil && res.OK && autoOpen && res.TargetDir != "" {
+		_ = s.WS.SetRoot(res.TargetDir)
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
+	dir := s.repoDir(r)
+	if dir == "" {
+		writeJSON(w, &git.StatusReport{IsRepo: false, Files: []git.FileStatus{}, Changelists: []string{"Changes"}})
+		return
+	}
+	rep, err := s.Git.Status(dir)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleGitInit(w http.ResponseWriter, r *http.Request) {
+	if err := s.Git.InitRepo(s.repoDir(r)); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	_ = decodeJSON(r, &body)
+	if err := s.Git.Stage(s.repoDir(r), body.Paths); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	_ = decodeJSON(r, &body)
+	if err := s.Git.Unstage(s.repoDir(r), body.Paths); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Paths []string `json:"paths"`
+	}
+	_ = decodeJSON(r, &body)
+	if err := s.Git.Discard(s.repoDir(r), body.Paths); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Message  string `json:"message"`
+		Amend    bool   `json:"amend"`
+		StageAll bool   `json:"stageAll"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	out, err := s.Git.Commit(s.repoDir(r), body.Message, body.Amend, body.StageAll)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"output": out})
+}
+
+func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	staged := r.URL.Query().Get("staged") == "true"
+	fd, err := s.Git.FileDiff(s.repoDir(r), p, staged)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, fd)
+}
+
+func (s *Server) handleGitDiffAll(w http.ResponseWriter, r *http.Request) {
+	staged := r.URL.Query().Get("staged") == "true"
+	diff, err := s.Git.FullWorkingDiff(s.repoDir(r), staged)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"diff": diff})
+}
+
+func (s *Server) handleGitApplyHunk(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Patch   string `json:"patch"`
+		Reverse bool   `json:"reverse"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.Git.ApplyHunkPatch(s.repoDir(r), body.Patch, body.Reverse); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Git.Branches(s.repoDir(r))
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Branch string `json:"branch"`
+		Create bool   `json:"create"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	out, err := s.Git.Checkout(s.repoDir(r), body.Branch, body.Create)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"output": out})
+}
+
+func (s *Server) handleGitBranchOp(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Op     string `json:"op"`
+		Target string `json:"target"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	out, err := s.Git.BranchOp(s.repoDir(r), body.Op, body.Target)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"output": out})
+}
+
+func (s *Server) handleGitSmartCheckout(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Branch     string `json:"branch"`
+		Create     bool   `json:"create"`
+		StartPoint string `json:"startPoint"`
+		SmartStash bool   `json:"smartStash"`
+		Force      bool   `json:"force"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res := s.Git.SmartCheckout(s.repoDir(r), body.Branch, body.Create, body.StartPoint, body.SmartStash, body.Force)
+	writeJSON(w, res)
+}
+
+func (s *Server) handleGitSmartOp(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Op      string `json:"op"`
+		Target  string `json:"target"`
+		NewName string `json:"newName"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res := s.Git.RunSmartOp(s.repoDir(r), body.Op, body.Target, body.NewName)
+	writeJSON(w, res)
+}
+
+func (s *Server) handleGitCompareBranches(w http.ResponseWriter, r *http.Request) {
+	target := r.URL.Query().Get("target")
+	rep, err := s.Git.CompareBranches(s.repoDir(r), target)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleGitBranchFileDiff(w http.ResponseWriter, r *http.Request) {
+	target := r.URL.Query().Get("target")
+	relPath := r.URL.Query().Get("path")
+	diff, err := s.Git.BranchFileDiff(s.repoDir(r), target, relPath)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, diff)
+}
+
+func (s *Server) handleGitStashFiles(w http.ResponseWriter, r *http.Request) {
+	ref := r.URL.Query().Get("ref")
+	files, err := s.Git.StashFiles(s.repoDir(r), ref)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, files)
+}
+
+func (s *Server) handleGitStashDiff(w http.ResponseWriter, r *http.Request) {
+	ref := r.URL.Query().Get("ref")
+	relPath := r.URL.Query().Get("path")
+	diff, err := s.Git.StashFileDiff(s.repoDir(r), ref, relPath)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, diff)
+}
+
+func (s *Server) handleGitLog(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	file := r.URL.Query().Get("file")
+	search := r.URL.Query().Get("search")
+	commits, err := s.Git.Log(s.repoDir(r), limit, file, search)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, commits)
+}
+
+func (s *Server) handleGitCommitFiles(w http.ResponseWriter, r *http.Request) {
+	hash := r.URL.Query().Get("hash")
+	files, err := s.Git.CommitFiles(s.repoDir(r), hash)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, files)
+}
+
+func (s *Server) handleGitCommitDiff(w http.ResponseWriter, r *http.Request) {
+	hash := r.URL.Query().Get("hash")
+	file := r.URL.Query().Get("path")
+	diff, err := s.Git.CommitFileDiff(s.repoDir(r), hash, file)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, diff)
+}
+
+func (s *Server) handleGitBlame(w http.ResponseWriter, r *http.Request) {
+	file := r.URL.Query().Get("path")
+	lines, err := s.Git.Blame(s.repoDir(r), file)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, lines)
+}
+
+func (s *Server) handleGitStash(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		list, err := s.Git.StashList(s.repoDir(r))
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, list)
+		return
+	}
+	var body struct {
+		Op      string `json:"op"`
+		Ref     string `json:"ref"`
+		Message string `json:"message"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	out, err := s.Git.StashOp(s.repoDir(r), body.Op, body.Ref, body.Message)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"output": out})
+}
+
+func (s *Server) handleGitChangelist(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Action string `json:"action"` // "create", "move"
+		Name   string `json:"name"`
+		Path   string `json:"path"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	root, ok := s.Git.RepoRoot(s.repoDir(r))
+	if !ok {
+		writeError(w, 400, "not a git repo")
+		return
+	}
+	var err error
+	if body.Action == "create" {
+		err = s.Git.CreateChangelist(root, body.Name)
+	} else {
+		err = s.Git.SaveChangelistMove(root, body.Path, body.Name)
+	}
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGitConflicts(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	data, err := s.Git.ConflictVersions(s.repoDir(r), p)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, data)
+}
+
+func (s *Server) handleGitResolveConflict(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.Git.ResolveConflict(s.repoDir(r), body.Path, body.Content); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// ==================== BEYOND COMPARE ====================
+
+func (s *Server) handleCompareFolders(w http.ResponseWriter, r *http.Request) {
+	var req compare.FolderCompareRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := compare.CompareFolders(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleCompareSync(w http.ResponseWriter, r *http.Request) {
+	var req compare.SyncRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	actions, err := compare.SyncFolders(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, actions)
+}
+
+func (s *Server) handleCompareText(w http.ResponseWriter, r *http.Request) {
+	var opts compare.TextCompareOptions
+	if err := decodeJSON(r, &opts); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, compare.CompareText(opts))
+}
+
+func (s *Server) handleCompareHex(w http.ResponseWriter, r *http.Request) {
+	var req compare.HexCompareRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := compare.CompareHex(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+// ==================== DATABASE ====================
+
+func (s *Server) handleDBConnections(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, s.DB.ListConnections())
+	case http.MethodPost:
+		var cfg db.ConnectionConfig
+		if err := decodeJSON(r, &cfg); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		saved, err := s.DB.SaveConnection(cfg)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, saved)
+	case http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		if err := s.DB.DeleteConnection(id); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}
+}
+
+func (s *Server) handleDBTest(w http.ResponseWriter, r *http.Request) {
+	var cfg db.ConnectionConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	info, err := s.DB.TestConnection(cfg)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"version": info})
+}
+
+func (s *Server) handleDBSchema(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	tree, err := s.DB.IntrospectSchema(id)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, tree)
+}
+
+func (s *Server) handleDBColumns(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	schema := r.URL.Query().Get("schema")
+	table := r.URL.Query().Get("table")
+	cols, err := s.DB.GetColumns(id, schema, table)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, cols)
+}
+
+func (s *Server) handleDBDDL(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	schema := r.URL.Query().Get("schema")
+	table := r.URL.Query().Get("table")
+	ddl, err := s.DB.GetDDL(id, schema, table)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"ddl": ddl})
+}
+
+func (s *Server) handleDBQuery(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		Query        string `json:"query"`
+		MaxRows      int    `json:"maxRows"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := s.DB.ExecuteQuery(body.ConnectionID, body.Query, body.MaxRows)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleDBRowEdit(w http.ResponseWriter, r *http.Request) {
+	var req db.RowEditRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	aff, err := s.DB.EditRow(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]int64{"affectedRows": aff})
+}
+
+func (s *Server) handleDBExport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		Query        string `json:"query"`
+		Format       string `json:"format"`
+		Table        string `json:"table"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := s.DB.ExecuteQuery(body.ConnectionID, body.Query, 5000)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	content, err := db.FormatExport(res, body.Format, body.Table)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"content": content})
+}
+
+func (s *Server) handleDBImportIdea(w http.ResponseWriter, r *http.Request) {
+	list, err := s.DB.ImportFromIdea(s.WS.Root())
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleDBParseURL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	cfg, err := db.ParseConnectionURL(body.URL)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, cfg)
+}
+
+// ==================== MAVEN, PYTHON, RUNNER, TERMINAL, LSP ====================
+
+func (s *Server) handleMavenInspect(w http.ResponseWriter, r *http.Request) {
+	projects, err := toolchain.InspectMaven(s.WS.Root())
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	st := s.WS.State()
+	if strings.TrimSpace(st.MavenHome) != "" {
+		resolved := toolchain.ResolveMavenExecutable(s.WS.Root(), st.MavenHome)
+		for i := range projects {
+			if !projects[i].HasWrapper {
+				projects[i].MavenBin = resolved
+			}
+		}
+	}
+	writeJSON(w, projects)
+}
+
+func (s *Server) handleMavenSettings(w http.ResponseWriter, r *http.Request) {
+	st := s.WS.State()
+	info := toolchain.InspectMavenSettings(
+		s.WS.Root(),
+		st.MavenHome,
+		st.MavenSettingsPath,
+		st.MavenLocalRepo,
+		st.JavaHome,
+		st.GitPath,
+	)
+	writeJSON(w, info)
+}
+
+func (s *Server) handleMavenInitSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path            string `json:"path"`
+		LocalRepository string `json:"localRepository"`
+		AliyunMirror    bool   `json:"aliyunMirror"`
+	}
+	_ = decodeJSON(r, &body)
+	st := s.WS.State()
+	targetPath := strings.TrimSpace(body.Path)
+	if targetPath == "" {
+		targetPath = st.MavenSettingsPath
+	}
+	localRepo := strings.TrimSpace(body.LocalRepository)
+	if localRepo == "" {
+		localRepo = st.MavenLocalRepo
+	}
+	createdPath, err := toolchain.EnsureMavenSettingsXML(targetPath, localRepo, body.AliyunMirror)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	contentBytes, _ := os.ReadFile(createdPath)
+	writeJSON(w, map[string]interface{}{
+		"ok":      true,
+		"path":    createdPath,
+		"content": string(contentBytes),
+	})
+}
+
+func (s *Server) handlePythonInspect(w http.ResponseWriter, r *http.Request) {
+	pref := r.URL.Query().Get("python")
+	if pref == "" {
+		pref = s.WS.State().PythonInterpreter
+	}
+	writeJSON(w, toolchain.InspectPython(s.WS.Root(), pref))
+}
+
+func (s *Server) handleRunConfigs(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		root := s.WS.Root()
+		all := s.Run.ListConfigs(root)
+		seen := map[string]bool{}
+		for _, c := range all {
+			seen[c.ID] = true
+		}
+		appendTasks := func(tasks []jetbrains.ImportedRunTask) {
+			for _, t := range tasks {
+				if seen[t.ID] {
+					continue
+				}
+				seen[t.ID] = true
+				all = append(all, toolchain.RunConfig{
+					ID: t.ID, Name: t.Name, Type: t.Type,
+					Command: t.Command, Args: t.Args, Cwd: t.Cwd, Env: t.Env, Source: t.Source,
+				})
+			}
+		}
+		appendTasks(jetbrains.ParseVSCodeTasks(root))
+		appendTasks(jetbrains.ParseVSCodeLaunch(root))
+		appendTasks(jetbrains.ParseEclipseLaunches(root))
+		appendTasks(jetbrains.ParseUniversalProjectTasks(root))
+		writeJSON(w, all)
+	case http.MethodPost:
+		var cfg toolchain.RunConfig
+		if err := decodeJSON(r, &cfg); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		list, err := s.Run.SaveConfig(cfg)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, list)
+	case http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		_ = s.Run.DeleteConfig(id)
+		writeJSON(w, map[string]bool{"ok": true})
+	}
+}
+
+func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TaskID  string            `json:"taskId"`
+		Command string            `json:"command"`
+		Args    []string          `json:"args"`
+		Cwd     string            `json:"cwd"`
+		Env     map[string]string `json:"env"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	cwd := body.Cwd
+	if cwd == "" {
+		cwd = s.WS.Root()
+	}
+	st := s.WS.State()
+	cmd := strings.TrimSpace(body.Command)
+	args := append([]string{}, body.Args...)
+	env := map[string]string{}
+	if st.JavaHome != "" {
+		env["JAVA_HOME"] = st.JavaHome
+	}
+	if st.MavenVMOptions != "" {
+		env["MAVEN_OPTS"] = st.MavenVMOptions
+	}
+	if st.GradleUserHome != "" {
+		env["GRADLE_USER_HOME"] = st.GradleUserHome
+	}
+	if st.HTTPProxy != "" {
+		env["HTTP_PROXY"] = st.HTTPProxy
+		env["HTTPS_PROXY"] = st.HTTPProxy
+	}
+	for k, v := range body.Env {
+		env[k] = v
+	}
+
+	baseLow := strings.ToLower(filepath.Base(cmd))
+	if cmd == "mvn" || baseLow == "mvn" || baseLow == "mvn.cmd" || baseLow == "mvn.bat" || baseLow == "mvnw" || baseLow == "mvnw.cmd" {
+		if cmd == "mvn" && st.MavenHome != "" {
+			cmd = toolchain.ResolveMavenExecutable(cwd, st.MavenHome)
+		}
+		hasSettingsFlag := false
+		hasRepoProp := false
+		hasOfflineFlag := false
+		for _, a := range args {
+			if a == "-s" || a == "--settings" {
+				hasSettingsFlag = true
+			}
+			if strings.HasPrefix(a, "-Dmaven.repo.local=") {
+				hasRepoProp = true
+			}
+			if a == "-o" || a == "--offline" {
+				hasOfflineFlag = true
+			}
+		}
+		var prefix []string
+		if st.MavenSettingsPath != "" && !hasSettingsFlag {
+			if _, err := os.Stat(st.MavenSettingsPath); err == nil {
+				prefix = append(prefix, "-s", st.MavenSettingsPath)
+			}
+		}
+		if st.MavenLocalRepo != "" && !hasRepoProp {
+			prefix = append(prefix, "-Dmaven.repo.local="+st.MavenLocalRepo)
+		}
+		if st.MavenOffline && !hasOfflineFlag {
+			prefix = append(prefix, "-o")
+		}
+		if len(prefix) > 0 {
+			args = append(prefix, args...)
+		}
+	} else if (cmd == "python" || cmd == "python3") && st.PythonInterpreter != "" {
+		if _, err := os.Stat(st.PythonInterpreter); err == nil {
+			cmd = st.PythonInterpreter
+		}
+	}
+
+	s.Run.StreamExec(w, r, body.TaskID, cwd, cmd, args, env)
+}
+
+func (s *Server) handleRunStop(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("taskId")
+	writeJSON(w, map[string]bool{"stopped": s.Run.StopTask(id)})
+}
+
+func (s *Server) handleLSPServers(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, toolchain.DetectLSPServers())
+}
+
+func (s *Server) handleSystemDoctor(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, toolchain.RunEnvironmentDoctor())
+}
+
+func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	cwd := r.URL.Query().Get("cwd")
+	if cwd == "" {
+		cwd = s.WS.Root()
+	}
+	initCmd := r.URL.Query().Get("cmd")
+	_ = toolchain.ServeTerminalWS(conn, cwd, initCmd)
+}
+
+func (s *Server) handleLSPWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	cmd := r.URL.Query().Get("command")
+	argsRaw := r.URL.Query().Get("args")
+	var args []string
+	if argsRaw != "" {
+		args = strings.Split(argsRaw, ",")
+	}
+	_ = toolchain.BridgeLSP(conn, cmd, args, s.WS.Root())
+}
+
+// ==================== JETBRAINS + VS CODE + ECLIPSE COMPAT & HTTP CLIENT ====================
+
+func (s *Server) handleEcosystemInspect(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.JB.InspectEcosystem(s.WS.Root()))
+}
+
+func (s *Server) handleJetBrainsIdea(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.JB.InspectIdeaProject(s.WS.Root()))
+}
+
+func (s *Server) handleJetBrainsThemes(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.JB.ListImportedThemes())
+}
+
+func (s *Server) handleJetBrainsImportTheme(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseMultipartForm(20 << 20); err == nil {
+		file, header, err := r.FormFile("file")
+		if err == nil {
+			defer file.Close()
+			data, _ := io.ReadAll(file)
+			theme, err := s.JB.ImportThemeFile(header.Filename, data)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, theme)
+			return
+		}
+	}
+	// Fallback JSON path import
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	data, err := os.ReadFile(body.Path)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	theme, err := s.JB.ImportThemeFile(filepath.Base(body.Path), data)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, theme)
+}
+
+func (s *Server) handleJetBrainsLiveTemplates(w http.ResponseWriter, r *http.Request) {
+	list := s.JB.DefaultLiveTemplates()
+	if snips := jetbrains.LoadVSCodeSnippets(s.WS.Root()); len(snips) > 0 {
+		list = append(list, snips...)
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleJetBrainsPlugins(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, s.JB.ListPlugins())
+		return
+	}
+	if r.Method == http.MethodDelete {
+		id := r.URL.Query().Get("id")
+		if err := s.JB.DeletePlugin(id); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, s.JB.ListPlugins())
+		return
+	}
+	var body struct {
+		ID      string `json:"id"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	pm, err := s.JB.TogglePlugin(body.ID, body.Enabled)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, pm)
+}
+
+func (s *Server) applyMigrationReport(rep *jetbrains.MigrationReport) workspace.AppState {
+	if rep == nil {
+		return s.WS.State()
+	}
+	// Apply imported settings, keybindings, SDKs, file associations, and recent projects to AppState
+	st := s.WS.UpdateState(func(cur *workspace.AppState) {
+		ms := rep.Settings
+		if ms.ActiveTheme != "" {
+			cur.ActiveTheme = ms.ActiveTheme
+		}
+		if ms.Keymap != "" {
+			cur.Keymap = ms.Keymap
+		}
+		if ms.FontFamily != "" {
+			cur.FontFamily = ms.FontFamily
+		}
+		if ms.FontSize >= 9 && ms.FontSize <= 30 {
+			cur.FontSize = ms.FontSize
+		}
+		if ms.LineHeight > 0 {
+			cur.LineHeight = ms.LineHeight
+		}
+		if ms.TabSize >= 1 && ms.TabSize <= 8 {
+			cur.TabSize = ms.TabSize
+		}
+		if ms.InsertSpaces != nil {
+			v := *ms.InsertSpaces
+			cur.InsertSpaces = &v
+		}
+		if ms.WordWrap != "" {
+			cur.WordWrap = ms.WordWrap
+		}
+		if ms.Minimap != nil {
+			v := *ms.Minimap
+			cur.Minimap = &v
+		}
+		if ms.FormatOnSave {
+			cur.FormatOnSave = true
+		}
+		if ms.AutoSave != "" {
+			cur.AutoSave = ms.AutoSave
+		}
+		if ms.TrimTrailingWS {
+			cur.TrimTrailingWS = true
+		}
+		if ms.Encoding != "" {
+			cur.Encoding = ms.Encoding
+		}
+		if ms.DefaultEOL != "" {
+			cur.DefaultEOL = ms.DefaultEOL
+		}
+		if ms.TerminalShell != "" {
+			cur.TerminalShell = ms.TerminalShell
+		}
+		if ms.PythonInterpreter != "" {
+			cur.PythonInterpreter = ms.PythonInterpreter
+		}
+		if ms.MavenSettingsPath != "" {
+			cur.MavenSettingsPath = ms.MavenSettingsPath
+		}
+		if ms.GitPath != "" {
+			cur.GitPath = ms.GitPath
+		}
+		if ms.HTTPProxy != "" {
+			cur.HTTPProxy = ms.HTTPProxy
+		}
+		if len(ms.ExcludedGlobs) > 0 {
+			seen := map[string]bool{}
+			for _, g := range cur.ExcludedGlobs {
+				seen[g] = true
+			}
+			for _, g := range ms.ExcludedGlobs {
+				if !seen[g] {
+					seen[g] = true
+					cur.ExcludedGlobs = append(cur.ExcludedGlobs, g)
+				}
+			}
+		}
+		if len(ms.FileAssociations) > 0 {
+			if cur.FileAssociations == nil {
+				cur.FileAssociations = map[string]string{}
+			}
+			for k, v := range ms.FileAssociations {
+				cur.FileAssociations[k] = v
+			}
+		}
+		if len(ms.Keybindings) > 0 {
+			seen := map[string]bool{}
+			for _, kb := range cur.CustomKeybindings {
+				seen[kb.Source+"|"+kb.Key+"|"+kb.Command] = true
+			}
+			for _, kb := range ms.Keybindings {
+				sig := kb.Source + "|" + kb.Key + "|" + kb.Command
+				if !seen[sig] {
+					seen[sig] = true
+					cur.CustomKeybindings = append(cur.CustomKeybindings, workspace.KeybindingRule{
+						Source: kb.Source, Key: kb.Key, Command: kb.Command, When: kb.When,
+					})
+				}
+			}
+		}
+		if len(ms.SDKs) > 0 {
+			seen := map[string]bool{}
+			for _, sdk := range cur.ImportedSDKs {
+				seen[sdk.Kind+"|"+sdk.Path] = true
+			}
+			for _, sdk := range ms.SDKs {
+				sig := sdk.Kind + "|" + sdk.Path
+				if !seen[sig] {
+					seen[sig] = true
+					cur.ImportedSDKs = append(cur.ImportedSDKs, workspace.ImportedSDK{
+						Name: sdk.Name, Kind: sdk.Kind, Path: sdk.Path, Version: sdk.Version, Source: sdk.Source,
+					})
+				}
+			}
+		}
+		if len(rep.RecentProjects) > 0 {
+			seen := map[string]bool{}
+			for _, r := range cur.RecentWorkspaces {
+				seen[r] = true
+			}
+			for _, r := range rep.RecentProjects {
+				if !seen[r] && len(cur.RecentWorkspaces) < 30 {
+					seen[r] = true
+					cur.RecentWorkspaces = append(cur.RecentWorkspaces, r)
+				}
+			}
+		}
+		if rep.SourceProduct != "" {
+			cur.LastMigratedFrom = rep.SourceProduct
+		}
+	})
+
+	// Apply imported database connections into Database Client (deduplicated by driver+host+database)
+	if len(rep.DataSources) > 0 {
+		existing := s.DB.ListConnections()
+		seenDB := map[string]bool{}
+		for _, c := range existing {
+			seenDB[c.Driver+"|"+c.Host+"|"+c.Database] = true
+		}
+		for _, ds := range rep.DataSources {
+			sig := ds.Driver + "|" + ds.Host + "|" + ds.Database
+			if seenDB[sig] {
+				continue
+			}
+			seenDB[sig] = true
+			_, _ = s.DB.SaveConnection(db.ConnectionConfig{
+				Name:     ds.Name,
+				Driver:   ds.Driver,
+				Host:     ds.Host,
+				Port:     ds.Port,
+				Database: ds.Database,
+				Username: ds.Username,
+			})
+		}
+	}
+	return st
+}
+
+func (s *Server) handleMigrateDiscover(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]interface{}{
+		"ides":       s.JB.DiscoverLocalIDEs(),
+		"lastReport": s.JB.LastMigrationReport(),
+	})
+}
+
+func (s *Server) handleMigrateRun(w http.ResponseWriter, r *http.Request) {
+	var req jetbrains.MigrationRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	rep, err := s.JB.MigrateFromIDE(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	st := s.applyMigrationReport(rep)
+	writeJSON(w, map[string]interface{}{
+		"report": rep,
+		"state":  st,
+	})
+}
+
+func (s *Server) handlePluginInstallFile(w http.ResponseWriter, r *http.Request) {
+	var filename string
+	var data []byte
+	if err := r.ParseMultipartForm(80 << 20); err == nil {
+		file, hdr, err := r.FormFile("file")
+		if err == nil {
+			defer file.Close()
+			filename = hdr.Filename
+			data, _ = io.ReadAll(io.LimitReader(file, 80<<20))
+		}
+	}
+	if len(data) == 0 {
+		var body struct {
+			Path string `json:"path"`
+		}
+		if err := decodeJSON(r, &body); err != nil || body.Path == "" {
+			writeError(w, 400, "please upload a .vsix, .jar, settings.zip, .epf, .icls, or .json file")
+			return
+		}
+		b, err := os.ReadFile(body.Path)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		filename = filepath.Base(body.Path)
+		data = b
+	}
+	rep, err := s.JB.InstallPackageBytes(filename, data)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	st := s.applyMigrationReport(rep)
+	writeJSON(w, map[string]interface{}{
+		"report": rep,
+		"state":  st,
+	})
+}
+
+func (s *Server) handleMarketplaceSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	src := r.URL.Query().Get("source")
+	items := s.JB.SearchMarketplace(r.Context(), q, src)
+	writeJSON(w, items)
+}
+
+func (s *Server) handleMarketplaceInstall(w http.ResponseWriter, r *http.Request) {
+	var item jetbrains.MarketplaceItem
+	if err := decodeJSON(r, &item); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	rep, err := s.JB.InstallFromMarketplace(r.Context(), item)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	st := s.applyMigrationReport(rep)
+	writeJSON(w, map[string]interface{}{
+		"report": rep,
+		"state":  st,
+	})
+}
+
+func (s *Server) handleJetBrainsHTTPExec(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Raw string `json:"raw"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := jetbrains.ExecuteHTTPRequest(body.Raw)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+// ==================== AI HUB ====================
+
+func (s *Server) handleAIProviders(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		rescan := r.URL.Query().Get("rescan") == "true"
+		writeJSON(w, s.AI.ListProviders(rescan))
+		return
+	}
+	if r.Method == http.MethodDelete {
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			writeError(w, 400, "provider id is required")
+			return
+		}
+		writeJSON(w, s.AI.DeleteProvider(id))
+		return
+	}
+	var cfg ai.ProviderConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	list, err := s.AI.UpdateProvider(cfg)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
+	var cfg ai.ProviderConfig
+	if r.Method == http.MethodGet {
+		cfg.ID = strings.TrimSpace(r.URL.Query().Get("id"))
+		cfg.BaseURL = strings.TrimSpace(r.URL.Query().Get("baseUrl"))
+	} else {
+		if err := decodeJSON(r, &cfg); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	res := s.AI.FetchModels(r.Context(), cfg)
+	writeJSON(w, res)
+}
+
+func (s *Server) handleAITest(w http.ResponseWriter, r *http.Request) {
+	var cfg ai.ProviderConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res := s.AI.TestProvider(r.Context(), cfg)
+	writeJSON(w, res)
+}
+
+func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
+	var req ai.PromptRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if req.Workspace == "" {
+		req.Workspace = s.WS.Root()
+	}
+	s.AI.StreamPrompt(w, r, req)
+}
+
+func (s *Server) handleGitConfig(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, s.Git.GetUserConfig(s.WS.Root()))
+		return
+	}
+	var body struct {
+		UserName  string `json:"userName"`
+		UserEmail string `json:"userEmail"`
+		Global    bool   `json:"global"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.Git.SetUserConfig(s.WS.Root(), body.UserName, body.UserEmail, body.Global); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, s.Git.GetUserConfig(s.WS.Root()))
+}
+
+func (s *Server) handleSystemOpenURL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		URL    string `json:"url"`
+		DryRun bool   `json:"dryRun"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	raw := strings.TrimSpace(body.URL)
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		writeError(w, 400, "invalid http/https url")
+		return
+	}
+	if body.DryRun {
+		writeJSON(w, map[string]interface{}{"ok": true, "url": raw, "dryRun": true})
+		return
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", raw)
+	case "darwin":
+		cmd = exec.Command("open", raw)
+	default:
+		cmd = exec.Command("xdg-open", raw)
+	}
+	if err := cmd.Start(); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	go func() { _ = cmd.Wait() }()
+	writeJSON(w, map[string]interface{}{"ok": true, "url": raw})
+}
+
+// ==================== LOCAL HISTORY, TODO, FORMATTER, DIAGNOSTICS, GRADLE ====================
+
+func (s *Server) handleHistoryList(w http.ResponseWriter, r *http.Request) {
+	abs, err := s.WS.ResolvePath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, s.WS.History.List(abs))
+}
+
+func (s *Server) handleHistoryRead(w http.ResponseWriter, r *http.Request) {
+	abs, err := s.WS.ResolvePath(r.URL.Query().Get("path"))
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	id := r.URL.Query().Get("id")
+	content, err := s.WS.History.ReadSnapshot(abs, id)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"id": id, "path": abs, "content": content})
+}
+
+func (s *Server) handleHistoryRestore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+		ID   string `json:"id"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	abs, err := s.WS.ResolvePath(body.Path)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	content, err := s.WS.History.ReadSnapshot(abs, body.ID)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.WS.WriteFile(abs, content); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "content": content})
+}
+
+func (s *Server) handleHistoryLabel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path  string `json:"path"`
+		ID    string `json:"id"`
+		Label string `json:"label"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	abs, err := s.WS.ResolvePath(body.Path)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	list, err := s.WS.History.PutLabel(abs, body.ID, body.Label)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleWorkspaceTodos(w http.ResponseWriter, r *http.Request) {
+	items, err := s.WS.ScanTodos(500)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, items)
+}
+
+func (s *Server) handleFSFormat(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path     string `json:"path"`
+		Language string `json:"language"`
+		Content  string `json:"content"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	lang := body.Language
+	if lang == "" && body.Path != "" {
+		lang = workspace.DetectLanguage(body.Path)
+	}
+	formatted, formatter, err := workspace.FormatCode(lang, body.Content)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"content": formatted, "formatter": formatter})
+}
+
+func (s *Server) handleDiagnosticsCheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string  `json:"path"`
+		Content *string `json:"content,omitempty"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	diags, err := diagnostics.CheckFile(s.WS, body.Path, body.Content)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, diags)
+}
+
+func (s *Server) handleGradleInspect(w http.ResponseWriter, r *http.Request) {
+	projects, err := toolchain.InspectGradle(s.WS.Root())
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, projects)
+}
+
+// ==================== DB FUSION, REFACTORING, SCRATCHES & PORTS ====================
+
+func (s *Server) handleDBAutoDiscover(w http.ResponseWriter, r *http.Request) {
+	autoSave := r.URL.Query().Get("save") == "true"
+	list, err := s.DB.AutoDiscoverProject(s.WS.Root(), autoSave)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleDBGenerateCode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		Schema       string `json:"schema"`
+		Table        string `json:"table"`
+		Target       string `json:"target"`
+		PackageName  string `json:"packageName"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	gen, err := s.DB.GenerateModelCode(body.ConnectionID, body.Schema, body.Table, body.Target, body.PackageName)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, gen)
+}
+
+func (s *Server) handleDBSavedQueries(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, s.DB.ListSavedQueries())
+	case http.MethodPost:
+		var q db.SavedQuery
+		if err := decodeJSON(r, &q); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		list, err := s.DB.SaveQuery(q)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, list)
+	case http.MethodDelete:
+		id := r.URL.Query().Get("id")
+		writeJSON(w, s.DB.DeleteSavedQuery(id))
+	}
+}
+
+func (s *Server) handleDBSchemaSummary(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		conns := s.DB.ListConnections()
+		if len(conns) > 0 {
+			id = conns[0].ID
+		}
+	}
+	if id == "" {
+		writeJSON(w, map[string]string{"summary": "", "connectionId": ""})
+		return
+	}
+	summary, err := s.DB.SchemaSummaryForAI(id)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"summary": summary, "connectionId": id})
+}
+
+func (s *Server) handleDBCheckSafety(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query string `json:"query"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, db.CheckSQLSafety(body.Query))
+}
+
+func (s *Server) handleSymbolsUsages(w http.ResponseWriter, r *http.Request) {
+	word := r.URL.Query().Get("word")
+	items, err := s.WS.FindUsages(word, 400)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, items)
+}
+
+func (s *Server) handleRefactorRename(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		OldName      string   `json:"oldName"`
+		NewName      string   `json:"newName"`
+		DryRun       bool     `json:"dryRun"`
+		IncludePaths []string `json:"includePaths"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	report, err := s.WS.RenameSymbol(body.OldName, body.NewName, body.DryRun, body.IncludePaths)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, report)
+}
+
+func (s *Server) handleScratches(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		list, err := s.WS.ListScratches()
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, list)
+	case http.MethodPost:
+		var body struct {
+			Name    string `json:"name"`
+			Ext     string `json:"ext"`
+			Content string `json:"content"`
+		}
+		if err := decodeJSON(r, &body); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		sf, err := s.WS.CreateScratch(body.Name, body.Ext, body.Content)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, sf)
+	case http.MethodDelete:
+		p := r.URL.Query().Get("path")
+		if err := s.WS.DeleteScratch(p); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, map[string]bool{"ok": true})
+	}
+}
+
+func (s *Server) handleSystemPorts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, toolchain.ListListeningPorts())
+}
+
+func (s *Server) handleSystemKillPort(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PID int `json:"pid"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := toolchain.KillProcess(body.PID); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"killed": true})
+}
+
+func (s *Server) handleAIParsePlan(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ActiveRelPath string `json:"activeRelPath"`
+		ActiveContent string `json:"activeContent"`
+		AIOutput      string `json:"aiOutput"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	plan := ai.ParseVisualEditPlan(s.WS.Root(), body.ActiveRelPath, body.ActiveContent, body.AIOutput)
+	writeJSON(w, plan)
+}
+
+func (s *Server) handleAIApplyPlan(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Summary string               `json:"summary"`
+		Changes []ai.ApplyChangeItem `json:"changes"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := s.AI.ApplyVisualPlan(s.WS.Root(), body.Summary, body.Changes, func(absPath, content string) error {
+		return s.WS.WriteFile(absPath, content)
+	})
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleAICheckpoints(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.AI.ListCheckpoints())
+}
+
+func (s *Server) handleAIRollback(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		CheckpointID string `json:"checkpointId"`
+	}
+	_ = decodeJSON(r, &body)
+	res, err := s.AI.RollbackCheckpoint(body.CheckpointID, func(absPath, content string) error {
+		return s.WS.WriteFile(absPath, content)
+	})
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+
+

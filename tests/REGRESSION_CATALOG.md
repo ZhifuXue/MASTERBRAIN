@@ -1,0 +1,44 @@
+# MASTERBRAIN Living Automated Regression Test Suite Catalog
+
+> **Mandatory Continuous Maintenance Rule**:
+> Every feature addition, UI refactor, or bugfix in **MASTERBRAIN** MUST:
+> 1. Add or update the corresponding test case(s) in this catalog (`TC-XXX`),
+> 2. Add automated assertions in `backend/internal/server/regression_suite_test.go` and/or `tests/e2e_electron_runner.js`, and
+> 3. Pass `bash scripts/run-regression-suite.sh` (`0` failures across Static Gates, 4-OS Cross-Compile, Go `-race` API Tests, and Headless Electron Desktop E2E) before packaging or pushing.
+
+---
+
+## Layer 1 — Static & Architecture Gates (`scripts/run-regression-suite.sh`)
+- **TC-001**: Zero `window.prompt`, `window.confirm`, `window.alert`, or bare `prompt/confirm/alert` calls anywhere in `frontend/src/` (prevents silent Electron dialog failures).
+- **TC-002**: TypeScript strict compilation (`tsc --noEmit` & Vite build) passes with zero type errors.
+- **TC-003**: Lazy code-splitting gate — cold-boot entry JS bundle (`index-*.js`) MUST stay `< 450 KB` while `vendor-monaco` (~3.8 MB) and `vendor-xterm` (~320 KB) are split into separate on-demand chunks.
+- **TC-004**: 4-OS Cross-Platform Compilation Gate — `CGO_ENABLED=0 go vet` and `go build` succeed cleanly for `windows/amd64` (Win32 ConPTY), `darwin/arm64`, `darwin/amd64`, and `linux/amd64`.
+
+---
+
+## Layer 2 — Go Native Core & API Regression Suite (`backend/internal/server/regression_suite_test.go`)
+- **TC-010**: `/api/health` reports `"MASTERBRAIN Core"` and `/api/metrics` + `/api/system/gc` maintain Go Core active memory `< 30 MB`.
+- **TC-011..018**: `POST /api/workspace/create-project` scaffolds complete projects across `java-maven`, `java-gradle`, `spring-boot` (with MySQL/Web/Lombok starters), `python-fastapi`, `go-mod`, `react-ts`, `rust-cargo`, `cpp-cmake`, and `empty`, initializes Git (`git init`), and switches active workspace root.
+- **TC-020..022**: `POST /api/git/clone` clones a repository into target directory AND supports `pullIfExists: true` idempotent `git pull` on an existing clone; `GET/POST /api/git/config` reads and updates `user.name` / `user.email`.
+- **TC-023..025**: `GET /api/git/blame` returns rich line-by-line blame (`hash`, `fullHash`, `author`, `email`, `time`, `dateStr`, `summary`) for committed lines, marks uncommitted modified lines (`uncommitted: true`), and gracefully handles untracked files without 400 errors.
+- **TC-030..034**: `GET /api/maven/settings` & `POST /api/maven/init-settings` generate valid `settings.xml` (including Aliyun mirror & `<localRepository>`), `POST /api/workspace/state` persists Maven/JDK/Python/Git/Proxy paths, and `POST /api/run/stream` automatically injects `-s <settings.xml>`, `-Dmaven.repo.local=<repo>`, `-o`, `JAVA_HOME`, and `MAVEN_OPTS` into `mvn` executions.
+- **TC-040..045**: `POST /api/db/parse-url` accurately parses `jdbc:mysql://...`, `mysql://...`, Go MySQL DSN `user:pass@tcp(host:port)/db`, MySQL CLI `mysql -h ... -P ... -u ... -p... db`, `jdbc:postgresql://...`, and `sqlite:///...`; `POST /api/db/connections` defaults driver to `mysql`.
+- **TC-050..053**: `GET/POST/DELETE /api/run/configs` persists user Run/Debug Configurations and `POST /api/run/stream` streams real command output.
+- **TC-060..065**: `GET /api/ai/providers` exposes verified `https://` `consoleUrl` / `webChatUrl` across all cloud & CLI providers; `POST /api/ai/models` pulls live models from upstream `/v1/models` HTTP endpoint and caches them; `DELETE /api/ai/providers` resets/deletes providers; `POST /api/system/open-url` validates HTTP(S) URLs and rejects unsafe schemes (`javascript:`, `file:`).
+- **TC-070**: `/ws/terminal` real PTY WebSocket echoes interactive shell output and processes Backspace (`\x7f`) line-editing properly.
+
+---
+
+## Layer 3 — Real Desktop Electron DOM & Memory E2E Suite (`tests/e2e_electron_runner.js`)
+- **TC-080**: Electron window boots `MASTERBRAIN` with zero `console.error` / uncaught `pageerror` exceptions and crisp `BrandLogo` SVG in MenuBar & Welcome Screen.
+- **TC-081**: Dark Mode MenuBar & Chrome Gate — `.ide-menubar` computed background is dark (`rgb` channels `< 45`) in `darcula`, switches cleanly to light in `intellij-light`, and restores dark mode without any bright-white menu strip.
+- **TC-082**: `File → New Project...` opens `NewProjectModal`, scaffolds a `Java Maven` project, opens `Main.java` in Monaco, and populates Maven Run Configurations.
+- **TC-083**: `File → New File...` opens `NewItemModal` (never blocked `window.prompt`), creates a new source file, and opens it in a tab.
+- **TC-084**: Clicking a Monaco gutter line number opens `[data-testid="git-line-blame-popover"]` showing author, timestamp, and commit summary.
+- **TC-085**: `File → Settings...` opens `IntelliJSettingsModal` with searchable left tree and `Build Tools → Maven` (`Maven home`, `settings.xml`, `Local repository`).
+- **TC-086**: Top-right Run Configuration widget opens `RunConfigModal`, creates and saves a custom Run Configuration, and selects it in the topbar.
+- **TC-087**: `File → Get from Version Control...` opens `GitCloneModal`.
+- **TC-088**: `Database → New Connection` lists `MySQL / MariaDB` (`mysql`) as `#1` first option & default selected driver, and pasting a `jdbc:mysql://...` URL auto-fills Host, Port, Database, Username, and Password.
+- **TC-089**: `AI Hub` live model dropdown (`ai-model-dropdown-trigger`) opens searchable live/preset models list, and clicking `官网` (`ai-open-console-btn`) routes external `https://` URL to OS default browser handler (`shell:openExternal`).
+- **TC-090**: `Terminal` opens XTerm cleanly, and clicking `×` on the last terminal tab closes the bottom terminal panel (`onClosePanel`) instead of respawning an undeletable tab.
+- **TC-091**: Memory Footprint Gate — Total Private Working Set (`Go Core activeMB + Electron Private Working Set MB`) after GC trim stays `< 100 MB`.

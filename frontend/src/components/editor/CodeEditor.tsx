@@ -1,0 +1,954 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { initMonaco, monaco, monacoThemeForApp } from '../../editor/monacoSetup';
+import { DiagnosticItem, GitBlameLine } from '../../types';
+import { InlineAiOverlay, InlineEditRange } from './InlineAiOverlay';
+
+interface CodeEditorProps {
+  path: string;
+  fileRelPath?: string;
+  value: string;
+  language: string;
+  theme: string;
+  keymap?: string;
+  aiProviderId?: string;
+  workspaceRoot?: string;
+  inlineAiSignal?: number;
+  fontSize: number;
+  fontFamily?: string;
+  lineHeight?: number;
+  tabSize: number;
+  insertSpaces?: boolean;
+  wordWrap?: 'off' | 'on' | 'bounded';
+  minimap?: boolean;
+  jumpLine?: number;
+  jumpNonce?: number;
+  blameLines?: GitBlameLine[];
+  showBlame?: boolean;
+  diagnostics?: DiagnosticItem[];
+  onChange: (val: string) => void;
+  onSave: () => void;
+  onCursorChange?: (line: number, col: number, selectedText: string) => void;
+  onAIAction?: (action: string, selectedText: string) => void;
+  onGoToDefinition?: (word: string, line?: number) => void;
+  onGoToImplementation?: (word: string) => void;
+  onFileStructure?: () => void;
+  onNextDiagnostic?: (reverse?: boolean) => void;
+  onFindUsages?: (word: string) => void;
+  onRenameSymbol?: (word: string) => void;
+  onExecuteSQL?: (sql: string) => void;
+  onToggleBookmark?: (line: number) => void;
+  onFormat?: () => void;
+  onCompareClipboard?: () => void;
+  onToggleBlame?: () => void;
+  onOpenCommitDiff?: (hash: string, filePath: string) => void;
+}
+
+function formatRelativeAge(unixSec: number): string {
+  if (!unixSec || unixSec <= 0) return '';
+  const diffSec = Math.max(0, Math.floor(Date.now() / 1000 - unixSec));
+  if (diffSec < 60) return '刚刚';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} 小时前`;
+  if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)} 天前`;
+  if (diffSec < 86400 * 365) return `${Math.floor(diffSec / (86400 * 30))} 个月前`;
+  return `${Math.floor(diffSec / (86400 * 365))} 年前`;
+}
+
+function formatExactDate(unixSec: number, fallback?: string): string {
+  if (fallback && fallback.trim()) return fallback;
+  if (!unixSec || unixSec <= 0) return '';
+  const d = new Date(unixSec * 1000);
+  if (isNaN(d.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function cleanExtractedSQL(raw: string): string {
+  let s = raw.trim();
+  // Strip Python/Java/JS string delimiters if user selected a string literal
+  s = s.replace(/^("""|'''|["'`])/, '').replace(/("""|'''|["'`]);?$/, '');
+  // Strip simple MyBatis XML tags (<select ...>, </select>, <where>, etc.)
+  if (s.includes('<select') || s.includes('<update') || s.includes('<delete') || s.includes('<insert')) {
+    s = s.replace(/<\/?[a-zA-Z][^>]*>/g, ' ');
+  }
+  return s.trim();
+}
+
+function toggleIdentifierCase(text: string): string {
+  return text.replace(/[A-Za-z][A-Za-z0-9_]*/g, (tok) => {
+    if (tok.includes('_')) {
+      if (tok === tok.toUpperCase()) return tok.toLowerCase();
+      return tok.toLowerCase().replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase());
+    }
+    if (/[a-z][A-Z]/.test(tok)) {
+      return tok.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+    }
+    return tok.toUpperCase();
+  });
+}
+
+export const CodeEditor: React.FC<CodeEditorProps> = ({
+  path,
+  fileRelPath,
+  value,
+  language,
+  theme,
+  keymap = 'intellij-mac',
+  aiProviderId = 'deepseek',
+  workspaceRoot = '',
+  inlineAiSignal,
+  fontSize,
+  fontFamily,
+  lineHeight,
+  tabSize,
+  insertSpaces = true,
+  wordWrap = 'off',
+  minimap = false,
+  jumpLine,
+  jumpNonce,
+  blameLines,
+  showBlame,
+  diagnostics,
+  onChange,
+  onSave,
+  onCursorChange,
+  onAIAction,
+  onGoToDefinition,
+  onGoToImplementation,
+  onFileStructure,
+  onNextDiagnostic,
+  onFindUsages,
+  onRenameSymbol,
+  onExecuteSQL,
+  onToggleBookmark,
+  onFormat,
+  onCompareClipboard,
+  onToggleBlame,
+  onOpenCommitDiff,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const decorationsRef = useRef<string[]>([]);
+  const aiDecsRef = useRef<string[]>([]);
+  const blameLineDecRef = useRef<string[]>([]);
+  const [inlineAiOpen, setInlineAiOpen] = useState(false);
+  const [inlineAiRange, setInlineAiRange] = useState<InlineEditRange>({ startLine: 1, endLine: 1, selectedText: '', isInsert: true });
+
+  // Line-click Git Blame popover state
+  const [cachedBlame, setCachedBlame] = useState<GitBlameLine[]>([]);
+  const [blameLoading, setBlameLoading] = useState(false);
+  const [blameError, setBlameError] = useState('');
+  const [copiedHash, setCopiedHash] = useState(false);
+  const [blamePopover, setBlamePopover] = useState<{ line: number; top: number; left: number } | null>(null);
+
+  useEffect(() => {
+    setCachedBlame(blameLines && blameLines.length > 0 ? blameLines : []);
+    setBlamePopover(null);
+    setBlameError('');
+  }, [path]);
+
+  useEffect(() => {
+    if (blameLines && blameLines.length > 0) {
+      setCachedBlame(blameLines);
+    }
+  }, [blameLines]);
+
+  const fetchBlameForLine = async (lineNumber: number, topPx: number, leftPx: number) => {
+    setBlamePopover({ line: lineNumber, top: topPx, left: leftPx });
+    setCopiedHash(false);
+    setBlameError('');
+    setBlameLoading(true);
+    try {
+      const { api } = await import('../../api/client');
+      const targetPath = fileRelPath || path;
+      const rows = await api<GitBlameLine[]>(`/api/git/blame?path=${encodeURIComponent(targetPath)}`);
+      if (Array.isArray(rows)) {
+        setCachedBlame(rows);
+      }
+    } catch (e: any) {
+      setBlameError(e?.message || '当前文件尚未纳入 Git 仓库');
+    } finally {
+      setBlameLoading(false);
+    }
+  };
+
+  const openInlineAiAtEditor = (ed?: monaco.editor.ICodeEditor | null) => {
+    const editor = ed || editorRef.current;
+    if (!editor) return;
+    const model = editor.getModel();
+    const sel = editor.getSelection();
+    const pos = editor.getPosition();
+    if (!model) return;
+    if (sel && !sel.isEmpty()) {
+      const startLine = sel.startLineNumber;
+      const endLine = sel.endColumn === 1 && sel.endLineNumber > startLine ? sel.endLineNumber - 1 : sel.endLineNumber;
+      const fullRange = new monaco.Range(startLine, 1, endLine, model.getLineMaxColumn(endLine));
+      setInlineAiRange({
+        startLine,
+        endLine,
+        selectedText: model.getValueInRange(fullRange),
+        isInsert: false,
+      });
+    } else {
+      const ln = pos?.lineNumber || 1;
+      setInlineAiRange({
+        startLine: ln,
+        endLine: ln,
+        selectedText: '',
+        isInsert: true,
+      });
+    }
+    setInlineAiOpen(true);
+  };
+
+  const callbacksRef = useRef({
+    onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
+    onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
+    onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
+    language, keymap, openInlineAiAtEditor, fetchBlameForLine,
+  });
+  callbacksRef.current = {
+    onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
+    onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
+    onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
+    language, keymap, openInlineAiAtEditor, fetchBlameForLine,
+  };
+  const [blameReady, setBlameReady] = useState(false);
+
+  const resolvedFont = fontFamily && fontFamily.trim()
+    ? `${fontFamily}, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace`
+    : '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, Consolas, monospace';
+
+  useEffect(() => {
+    initMonaco();
+    if (!containerRef.current) return;
+
+    const ed = monaco.editor.create(containerRef.current, {
+      value,
+      language: language || 'plaintext',
+      theme: monacoThemeForApp(theme),
+      fontSize: fontSize || 13,
+      fontFamily: resolvedFont,
+      lineHeight: lineHeight && lineHeight > 0 ? Math.round((fontSize || 13) * lineHeight) : 0,
+      fontLigatures: true,
+      tabSize: tabSize || 4,
+      insertSpaces,
+      wordWrap,
+      automaticLayout: true,
+      minimap: { enabled: minimap, maxColumn: 90 },
+      scrollBeyondLastLine: false,
+      smoothScrolling: true,
+      bracketPairColorization: { enabled: true },
+      renderWhitespace: 'selection',
+      cursorBlinking: 'smooth',
+      folding: true,
+      glyphMargin: true,
+      padding: { top: 8, bottom: 16 },
+    });
+    editorRef.current = ed;
+
+    // Ctrl/Cmd+S save
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+      callbacksRef.current.onSave();
+    });
+
+    // Cmd/Ctrl+Alt+L IntelliJ Reformat Code
+    ed.addAction({
+      id: 'jetlite.formatDocument',
+      label: 'Reformat Code (IntelliJ Cmd+Alt+L)',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyL],
+      contextMenuGroupId: '1_modification',
+      run: () => callbacksRef.current.onFormat?.(),
+    });
+
+    ed.addAction({
+      id: 'jetlite.compareClipboard',
+      label: 'Compare With Clipboard (IntelliJ)',
+      contextMenuGroupId: 'navigation',
+      run: () => callbacksRef.current.onCompareClipboard?.(),
+    });
+
+    ed.addAction({
+      id: 'jetlite.toggleGitBlame',
+      label: 'Git: Annotate with Git Blame (显示行修改人/时间)',
+      contextMenuGroupId: 'navigation',
+      run: () => callbacksRef.current.onToggleBlame?.(),
+    });
+
+    // F12 / Cmd+B IntelliJ Go to Declaration or Usages
+    ed.addAction({
+      id: 'jetlite.gotoDefinition',
+      label: 'Go to Declaration or Usages (IntelliJ Cmd+B / Cmd+Click)',
+      keybindings: [monaco.KeyCode.F12, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyB],
+      contextMenuGroupId: 'navigation',
+      run: (editor) => {
+        const pos = editor.getPosition();
+        const model = editor.getModel();
+        if (!pos || !model) return;
+        const w = model.getWordAtPosition(pos);
+        if (w?.word) callbacksRef.current.onGoToDefinition?.(w.word, pos.lineNumber);
+      },
+    });
+
+    // Cmd+Alt+B / Ctrl+Alt+B IntelliJ Go to Implementation(s)
+    ed.addAction({
+      id: 'jetlite.gotoImplementation',
+      label: 'Go to Implementation(s) (IntelliJ Cmd+Alt+B)',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyB],
+      contextMenuGroupId: 'navigation',
+      run: (editor) => {
+        const pos = editor.getPosition();
+        const model = editor.getModel();
+        if (!pos || !model) return;
+        const w = model.getWordAtPosition(pos);
+        if (w?.word) callbacksRef.current.onGoToImplementation?.(w.word);
+      },
+    });
+
+    // Cmd+F12 / Ctrl+F12 IntelliJ File Structure Popup
+    ed.addAction({
+      id: 'jetlite.fileStructure',
+      label: 'File Structure Popup (IntelliJ Cmd+F12)',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.F12],
+      contextMenuGroupId: 'navigation',
+      run: () => callbacksRef.current.onFileStructure?.(),
+    });
+
+    // Alt+F7 (IntelliJ) / Ctrl+Shift+G (Eclipse) Find Usages
+    ed.addAction({
+      id: 'jetlite.findUsages',
+      label: 'Find Usages Across Project (Alt+F7 / Ctrl+Shift+G)',
+      keybindings: [
+        monaco.KeyMod.Alt | monaco.KeyCode.F7,
+        monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyG,
+      ],
+      contextMenuGroupId: 'navigation',
+      run: (editor) => {
+        const pos = editor.getPosition();
+        const model = editor.getModel();
+        if (!pos || !model) return;
+        const w = model.getWordAtPosition(pos);
+        if (w?.word) callbacksRef.current.onFindUsages?.(w.word);
+      },
+    });
+
+    // Shift+F6 (IntelliJ) / Alt+Shift+R (Eclipse) Safe Rename Symbol
+    ed.addAction({
+      id: 'jetlite.renameSymbol',
+      label: 'Rename Symbol Across Project... (Shift+F6 / Alt+Shift+R)',
+      keybindings: [
+        monaco.KeyMod.Shift | monaco.KeyCode.F6,
+        monaco.KeyMod.Alt | monaco.KeyMod.Shift | monaco.KeyCode.KeyR,
+      ],
+      contextMenuGroupId: '1_modification',
+      run: (editor) => {
+        const pos = editor.getPosition();
+        const model = editor.getModel();
+        if (!pos || !model) return;
+        const w = model.getWordAtPosition(pos);
+        if (w?.word) callbacksRef.current.onRenameSymbol?.(w.word);
+      },
+    });
+
+    // Keymap-aware F2 / Shift+F2: Next/Prev Highlighted Error in IntelliJ, Rename in VS Code
+    ed.addAction({
+      id: 'jetlite.f2Smart',
+      label: 'Next Error (IntelliJ F2) / Rename (VS Code F2)',
+      keybindings: [monaco.KeyCode.F2],
+      run: (editor) => {
+        if (callbacksRef.current.keymap === 'vscode') {
+          const pos = editor.getPosition();
+          const model = editor.getModel();
+          const w = pos && model ? model.getWordAtPosition(pos) : null;
+          if (w?.word) callbacksRef.current.onRenameSymbol?.(w.word);
+        } else {
+          callbacksRef.current.onNextDiagnostic?.(false);
+        }
+      },
+    });
+    ed.addAction({
+      id: 'jetlite.prevError',
+      label: 'Previous Highlighted Error (IntelliJ Shift+F2)',
+      keybindings: [monaco.KeyMod.Shift | monaco.KeyCode.F2],
+      run: () => callbacksRef.current.onNextDiagnostic?.(true),
+    });
+
+    // Database Fusion: Execute Selected SQL (or current SQL statement) directly in Active DB
+    ed.addAction({
+      id: 'jetlite.executeSQL',
+      label: 'Database: Execute SQL in Active Connection',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter],
+      contextMenuGroupId: '1_modification',
+      run: (editor) => {
+        const sel = editor.getSelection();
+        const model = editor.getModel();
+        if (!model) return;
+        let raw = sel && !sel.isEmpty() ? model.getValueInRange(sel) : '';
+        if (!raw.trim()) {
+          const full = model.getValue();
+          const pos = editor.getPosition();
+          if (pos) {
+            const offset = model.getOffsetAt(pos);
+            const before = full.lastIndexOf(';', Math.max(0, offset - 1));
+            const after = full.indexOf(';', offset);
+            raw = full.slice(before >= 0 ? before + 1 : 0, after >= 0 ? after + 1 : full.length);
+          } else {
+            raw = full;
+          }
+        }
+        const cleaned = cleanExtractedSQL(raw);
+        if (cleaned) callbacksRef.current.onExecuteSQL?.(cleaned);
+      },
+    });
+
+    // Everyday Code Utilities: Toggle Case (camelCase <-> snake_case) & Sort Lines
+    ed.addAction({
+      id: 'jetlite.toggleCase',
+      label: 'Transform Case (camelCase ↔ snake_case)',
+      contextMenuGroupId: '1_modification',
+      run: (editor) => {
+        const sel = editor.getSelection();
+        const model = editor.getModel();
+        if (!sel || !model || sel.isEmpty()) return;
+        const next = toggleIdentifierCase(model.getValueInRange(sel));
+        editor.executeEdits('jetlite.toggleCase', [{ range: sel, text: next }]);
+      },
+    });
+
+    ed.addAction({
+      id: 'jetlite.sortLines',
+      label: 'Sort Selected Lines (A → Z)',
+      contextMenuGroupId: '1_modification',
+      run: (editor) => {
+        const sel = editor.getSelection();
+        const model = editor.getModel();
+        if (!sel || !model) return;
+        const startLine = sel.startLineNumber;
+        const endLine = sel.endLineNumber;
+        if (endLine <= startLine) return;
+        const range = new monaco.Range(startLine, 1, endLine, model.getLineMaxColumn(endLine));
+        const sorted = model.getValueInRange(range).split('\n').sort((a, b) => a.localeCompare(b)).join('\n');
+        editor.executeEdits('jetlite.sortLines', [{ range, text: sorted }]);
+      },
+    });
+
+    // Toggle Bookmark (F11)
+    ed.addAction({
+      id: 'jetlite.toggleBookmark',
+      label: 'Add Bookmark at Current Line',
+      keybindings: [monaco.KeyCode.F11],
+      contextMenuGroupId: 'navigation',
+      run: (editor) => {
+        const pos = editor.getPosition();
+        if (pos) callbacksRef.current.onToggleBookmark?.(pos.lineNumber);
+      },
+    });
+
+    // AI Context Menu Actions + Cursor/Antigravity-style Inline AI Edit (Cmd+I / Ctrl+I)
+    ed.addAction({
+      id: 'jetlite.ai.inlineEdit',
+      label: '✨ AI: 可视化内联改写 / 生成代码 (Cmd+I)',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI],
+      contextMenuGroupId: '1_modification',
+      contextMenuOrder: 0,
+      run: (editor) => {
+        callbacksRef.current.openInlineAiAtEditor(editor);
+      },
+    });
+    const aiActions = [
+      { id: 'explain', label: 'AI: Explain Code' },
+      { id: 'refactor', label: 'AI: Refactor & Visual Diff' },
+      { id: 'bugs', label: 'AI: Find Bugs & Security Issues' },
+      { id: 'tests', label: 'AI: Generate Unit Tests' },
+    ];
+    for (const a of aiActions) {
+      ed.addAction({
+        id: `jetlite.ai.${a.id}`,
+        label: a.label,
+        contextMenuGroupId: '1_modification',
+        run: (editor) => {
+          const sel = editor.getSelection();
+          const model = editor.getModel();
+          const txt = sel && model ? model.getValueInRange(sel) : '';
+          callbacksRef.current.onAIAction?.(a.id, txt || model?.getValue() || '');
+        },
+      });
+    }
+
+    const d1 = ed.onDidChangeModelContent(() => {
+      callbacksRef.current.onChange(ed.getValue());
+    });
+
+    const d2 = ed.onDidChangeCursorSelection(() => {
+      const pos = ed.getPosition();
+      const sel = ed.getSelection();
+      const model = ed.getModel();
+      const txt = sel && model ? model.getValueInRange(sel) : '';
+      if (pos) callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, txt);
+    });
+
+    // 1. Clicking Gutter Line Number -> Instant Git Blame Popover Card!
+    // 2. Cmd+Click / Ctrl+Click on symbol -> IntelliJ Go to Declaration or Usages!
+    const d3 = ed.onMouseDown((e) => {
+      const t = e.target.type;
+      const isGutterClick =
+        t === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS ||
+        t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
+        t === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS;
+
+      if (e.event.leftButton && isGutterClick && e.target.position) {
+        const ln = e.target.position.lineNumber;
+        const layout = ed.getLayoutInfo();
+        const hostH = containerRef.current?.clientHeight || 500;
+        const rawTop = ed.getTopForLineNumber(ln) - ed.getScrollTop();
+        const clampedTop = Math.max(8, Math.min(hostH - 165, rawTop - 6));
+        const leftPx = Math.max(54, (layout?.contentLeft || 60) + 6);
+        callbacksRef.current.fetchBlameForLine(ln, clampedTop, leftPx);
+        return;
+      }
+
+      // Dismiss blame popover on normal content click
+      setBlamePopover(null);
+
+      if ((e.event.metaKey || e.event.ctrlKey) && e.event.leftButton && e.target.position) {
+        const model = ed.getModel();
+        if (!model) return;
+        const w = model.getWordAtPosition(e.target.position);
+        if (w?.word) {
+          callbacksRef.current.onGoToDefinition?.(w.word, e.target.position.lineNumber);
+        }
+      }
+    });
+
+    const d4 = ed.onDidScrollChange(() => {
+      setBlamePopover((prev) => (prev ? null : prev));
+    });
+
+    setBlameReady(true);
+
+    return () => {
+      d1.dispose();
+      d2.dispose();
+      d3.dispose();
+      d4.dispose();
+      ed.dispose();
+      editorRef.current = null;
+    };
+  }, [path]);
+
+  // Highlight clicked line when Git Blame popover is open
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (!blamePopover) {
+      blameLineDecRef.current = ed.deltaDecorations(blameLineDecRef.current, []);
+      return;
+    }
+    blameLineDecRef.current = ed.deltaDecorations(blameLineDecRef.current, [
+      {
+        range: new monaco.Range(blamePopover.line, 1, blamePopover.line, 1),
+        options: {
+          isWholeLine: true,
+          className: 'git-blame-selected-line',
+          linesDecorationsClassName: 'git-blame-selected-gutter',
+        },
+      },
+    ]);
+  }, [blamePopover]);
+
+  // Open Inline AI bar when triggered externally (e.g. Editor Breadcrumb "AI Edit (⌘I)" button)
+  useEffect(() => {
+    if (inlineAiSignal && inlineAiSignal > 0) {
+      openInlineAiAtEditor();
+    }
+  }, [inlineAiSignal]);
+
+  // Luminous cobalt highlight on lines currently targeted by Inline AI Edit
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (!inlineAiOpen) {
+      aiDecsRef.current = ed.deltaDecorations(aiDecsRef.current, []);
+      return;
+    }
+    aiDecsRef.current = ed.deltaDecorations(aiDecsRef.current, [{
+      range: new monaco.Range(inlineAiRange.startLine, 1, inlineAiRange.endLine, 1),
+      options: {
+        isWholeLine: true,
+        className: 'ai-edit-target-line',
+        linesDecorationsClassName: 'ai-edit-target-gutter',
+      },
+    }]);
+    ed.revealLineInCenter(inlineAiRange.startLine);
+  }, [inlineAiOpen, inlineAiRange]);
+
+  const handleAcceptInlineAi = (newCode: string, target: InlineEditRange) => {
+    const ed = editorRef.current;
+    const model = ed?.getModel();
+    if (!ed || !model) {
+      setInlineAiOpen(false);
+      return;
+    }
+    const addedLinesCount = newCode.replace(/\r\n/g, '\n').split('\n').length;
+    if (target.isInsert) {
+      const col = model.getLineMaxColumn(target.startLine);
+      const curLineText = model.getLineContent(target.startLine);
+      const insertText = curLineText.trim() ? `\n${newCode}` : newCode;
+      const insertStartLine = curLineText.trim() ? target.startLine + 1 : target.startLine;
+      ed.executeEdits('jetlite-ai-inline', [{
+        range: new monaco.Range(target.startLine, col, target.startLine, col),
+        text: insertText,
+        forceMoveMarkers: true,
+      }]);
+      setInlineAiOpen(false);
+      aiDecsRef.current = ed.deltaDecorations(aiDecsRef.current, [{
+        range: new monaco.Range(insertStartLine, 1, insertStartLine + addedLinesCount - 1, 1),
+        options: { isWholeLine: true, className: 'ai-edit-applied-line', linesDecorationsClassName: 'ai-edit-applied-gutter' },
+      }]);
+    } else {
+      const endCol = model.getLineMaxColumn(Math.min(target.endLine, model.getLineCount()));
+      ed.executeEdits('jetlite-ai-inline', [{
+        range: new monaco.Range(target.startLine, 1, target.endLine, endCol),
+        text: newCode,
+        forceMoveMarkers: true,
+      }]);
+      setInlineAiOpen(false);
+      aiDecsRef.current = ed.deltaDecorations(aiDecsRef.current, [{
+        range: new monaco.Range(target.startLine, 1, target.startLine + addedLinesCount - 1, 1),
+        options: { isWholeLine: true, className: 'ai-edit-applied-line', linesDecorationsClassName: 'ai-edit-applied-gutter' },
+      }]);
+    }
+    ed.focus();
+    setTimeout(() => {
+      if (editorRef.current) {
+        aiDecsRef.current = editorRef.current.deltaDecorations(aiDecsRef.current, []);
+      }
+    }, 2600);
+  };
+
+  // Apply real-time diagnostic markers (red/yellow squiggles) into Monaco!
+  useEffect(() => {
+    const model = editorRef.current?.getModel();
+    if (!model) return;
+    const markers: monaco.editor.IMarkerData[] = (diagnostics || []).map((d) => ({
+      startLineNumber: Math.max(1, d.line),
+      endLineNumber: Math.max(1, d.line),
+      startColumn: Math.max(1, d.column || 1),
+      endColumn: Math.max(2, (d.column || 1) + 12),
+      message: `${d.message}${d.code ? ` [${d.code}]` : ''} (${d.source})`,
+      severity:
+        d.severity === 'error'
+          ? monaco.MarkerSeverity.Error
+          : d.severity === 'warning'
+            ? monaco.MarkerSeverity.Warning
+            : monaco.MarkerSeverity.Info,
+    }));
+    monaco.editor.setModelMarkers(model, 'jetlite-diagnostics', markers);
+  }, [diagnostics, blameReady]);
+
+  // Sync external content changes (e.g. reload or AI Diff Apply)
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (ed.getValue() !== value) {
+      const pos = ed.getPosition();
+      ed.setValue(value);
+      if (pos) ed.setPosition(pos);
+    }
+  }, [value]);
+
+  // Sync language / theme / font
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const model = ed.getModel();
+    if (model && language) monaco.editor.setModelLanguage(model, language);
+  }, [language]);
+
+  useEffect(() => {
+    monaco.editor.setTheme(monacoThemeForApp(theme));
+  }, [theme]);
+
+  useEffect(() => {
+    editorRef.current?.updateOptions({
+      fontSize,
+      fontFamily: resolvedFont,
+      lineHeight: lineHeight && lineHeight > 0 ? Math.round((fontSize || 13) * lineHeight) : 0,
+      tabSize,
+      insertSpaces,
+      wordWrap,
+      minimap: { enabled: minimap, maxColumn: 90 },
+    });
+  }, [fontSize, resolvedFont, lineHeight, tabSize, insertSpaces, wordWrap, minimap]);
+
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (ed && jumpLine && jumpLine > 0) {
+      ed.revealLineInCenter(jumpLine);
+      ed.setPosition({ lineNumber: jumpLine, column: 1 });
+      ed.focus();
+    }
+  }, [jumpLine, jumpNonce]);
+
+  // Inline Git Blame (Annotate) gutter/end-of-line decorations
+  const activeBlameRows = blameLines && blameLines.length > 0 ? blameLines : cachedBlame;
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !blameReady) return;
+    if (!showBlame || !activeBlameRows || activeBlameRows.length === 0) {
+      decorationsRef.current = ed.deltaDecorations(decorationsRef.current, []);
+      return;
+    }
+    const decs: monaco.editor.IModelDeltaDecoration[] = activeBlameRows.map((b) => {
+      const d = new Date(b.time * 1000);
+      const dateStr = b.dateStr ? b.dateStr.slice(0, 10) : (isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10));
+      return {
+        range: new monaco.Range(b.line, 1, b.line, 1),
+        options: {
+          isWholeLine: true,
+          after: {
+            content: `   ${b.hash} · ${b.author} (${dateStr}) · ${b.summary.slice(0, 48)}`,
+            inlineClassName: 'git-blame-inline',
+          },
+        },
+      };
+    });
+    decorationsRef.current = ed.deltaDecorations(decorationsRef.current, decs);
+  }, [activeBlameRows, showBlame, blameReady]);
+
+  const activeLineBlame = blamePopover
+    ? activeBlameRows.find((r) => r.line === blamePopover.line) || null
+    : null;
+
+  return (
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+      <style>{`
+        .git-blame-inline { color: var(--text-muted) !important; font-style: italic; opacity: 0.72; font-size: 11px; }
+        .git-blame-selected-line { background: rgba(56, 189, 248, 0.12) !important; }
+        .git-blame-selected-gutter { border-left: 3px solid #38bdf8; margin-left: 2px; }
+        .monaco-editor .margin-view-overlays .line-numbers { cursor: pointer !important; }
+        .monaco-editor .margin-view-overlays .line-numbers:hover { color: var(--accent-text) !important; font-weight: 600; }
+        .ai-edit-target-line { background: rgba(59, 124, 246, 0.16) !important; }
+        .ai-edit-target-gutter { border-left: 3px solid #4b85f7; margin-left: 2px; }
+        .ai-edit-applied-line { background: rgba(94, 194, 110, 0.22) !important; transition: background 0.4s ease; }
+        .ai-edit-applied-gutter { border-left: 3px solid #5ec26e; margin-left: 2px; }
+      `}</style>
+      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+
+      {/* Instant Line-Number Click Git Blame Popover Card */}
+      {blamePopover && (
+        <div
+          className="git-line-blame-popover"
+          data-testid="git-line-blame-popover"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            top: blamePopover.top,
+            left: blamePopover.left,
+            zIndex: 60,
+            width: 370,
+            maxWidth: 'calc(100% - 70px)',
+            background: 'var(--bg-elevated)',
+            border: '1px solid var(--border-strong)',
+            borderRadius: 10,
+            boxShadow: '0 14px 34px rgba(0, 0, 0, 0.42)',
+            padding: '10px 12px',
+            fontSize: 12,
+            color: 'var(--text-primary)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span className="badge badge-blue" style={{ fontSize: 10.5 }}>
+                Line {blamePopover.line} · Git Blame
+              </span>
+              {activeLineBlame && (
+                <span
+                  className={`badge ${activeLineBlame.uncommitted ? 'badge-yellow' : 'badge-green'}`}
+                  style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5 }}
+                >
+                  {activeLineBlame.uncommitted ? '未提交改动' : activeLineBlame.hash}
+                </span>
+              )}
+            </div>
+            <button
+              className="btn btn-ghost btn-sm"
+              style={{ padding: '1px 6px', fontSize: 12 }}
+              onClick={() => setBlamePopover(null)}
+              title="关闭 (Esc)"
+            >
+              ✕
+            </button>
+          </div>
+
+          {blameLoading && !activeLineBlame ? (
+            <div style={{ color: 'var(--text-muted)', padding: '6px 0' }}>正在读取第 {blamePopover.line} 行 Git 历史…</div>
+          ) : activeLineBlame ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontWeight: 600, color: 'var(--text-bright)' }}>
+                  👤 {activeLineBlame.author}
+                  {activeLineBlame.email ? (
+                    <span style={{ fontWeight: 400, color: 'var(--text-muted)', marginLeft: 5, fontSize: 11 }}>
+                      &lt;{activeLineBlame.email}&gt;
+                    </span>
+                  ) : null}
+                </span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                🕒 {formatExactDate(activeLineBlame.time, activeLineBlame.dateStr)}
+                {activeLineBlame.time > 0 && (
+                  <span style={{ color: 'var(--accent-text)', marginLeft: 6 }}>
+                    ({formatRelativeAge(activeLineBlame.time)})
+                  </span>
+                )}
+              </div>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--text-primary)',
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 6,
+                  padding: '5px 8px',
+                  marginTop: 2,
+                  wordBreak: 'break-word',
+                }}
+              >
+                {activeLineBlame.summary || '（无提交说明）'}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
+                {!activeLineBlame.uncommitted && activeLineBlame.hash && onOpenCommitDiff && (
+                  <button
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      onOpenCommitDiff(activeLineBlame.fullHash || activeLineBlame.hash, fileRelPath || path);
+                      setBlamePopover(null);
+                    }}
+                  >
+                    查看该次提交 Diff
+                  </button>
+                )}
+                {!activeLineBlame.uncommitted && activeLineBlame.hash && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(activeLineBlame.fullHash || activeLineBlame.hash).catch(() => {});
+                      setCopiedHash(true);
+                    }}
+                  >
+                    {copiedHash ? '✓ 已复制' : '复制 Hash'}
+                  </button>
+                )}
+                {onToggleBlame && (
+                  <button className="btn btn-sm" onClick={() => onToggleBlame()}>
+                    {showBlame ? '隐藏全文件 Blame' : '全文件逐行 Blame'}
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div style={{ color: 'var(--text-muted)', padding: '4px 0', fontSize: 11.5 }}>
+              {blameError || '当前行暂无已提交的 Git Blame 记录（可能为新建未跟踪文件）。'}
+            </div>
+          )}
+        </div>
+      )}
+
+      <InlineAiOverlay
+        open={inlineAiOpen}
+        filePath={path}
+        fileRelPath={fileRelPath || path.split(/[\\/]/).pop() || path}
+        fullFileContent={value}
+        language={language}
+        range={inlineAiRange}
+        providerId={aiProviderId}
+        workspaceRoot={workspaceRoot}
+        theme={theme}
+        fontSize={fontSize}
+        onClose={() => setInlineAiOpen(false)}
+        onAccept={handleAcceptInlineAi}
+      />
+    </div>
+  );
+};
+
+interface DiffEditorProps {
+  original: string;
+  modified: string;
+  language?: string;
+  theme: string;
+  fontSize: number;
+  readOnly?: boolean;
+  ignoreTrimWhitespace?: boolean;
+  renderSideBySide?: boolean;
+  onModifiedChange?: (val: string) => void;
+}
+
+export const MonacoDiffView: React.FC<DiffEditorProps> = ({
+  original,
+  modified,
+  language = 'plaintext',
+  theme,
+  fontSize,
+  readOnly = true,
+  ignoreTrimWhitespace = false,
+  renderSideBySide = true,
+  onModifiedChange,
+}) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const diffRef = useRef<monaco.editor.IStandaloneDiffEditor | null>(null);
+  const cbRef = useRef(onModifiedChange);
+  cbRef.current = onModifiedChange;
+
+  useEffect(() => {
+    initMonaco();
+    if (!containerRef.current) return;
+    const diffEd = monaco.editor.createDiffEditor(containerRef.current, {
+      theme: monacoThemeForApp(theme),
+      fontSize,
+      fontFamily: '"JetBrains Mono", "Fira Code", Menlo, Consolas, monospace',
+      automaticLayout: true,
+      readOnly,
+      originalEditable: false,
+      renderSideBySide,
+      ignoreTrimWhitespace,
+      scrollBeyondLastLine: false,
+      minimap: { enabled: false },
+    });
+    const origModel = monaco.editor.createModel(original, language);
+    const modModel = monaco.editor.createModel(modified, language);
+    diffEd.setModel({ original: origModel, modified: modModel });
+    diffRef.current = diffEd;
+
+    const d = modModel.onDidChangeContent(() => {
+      cbRef.current?.(modModel.getValue());
+    });
+
+    return () => {
+      d.dispose();
+      diffEd.dispose();
+      origModel.dispose();
+      modModel.dispose();
+      diffRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const models = diffRef.current?.getModel();
+    if (!models) return;
+    if (models.original.getValue() !== original) models.original.setValue(original);
+    if (models.modified.getValue() !== modified) models.modified.setValue(modified);
+    if (language) {
+      monaco.editor.setModelLanguage(models.original, language);
+      monaco.editor.setModelLanguage(models.modified, language);
+    }
+  }, [original, modified, language]);
+
+  useEffect(() => {
+    monaco.editor.setTheme(monacoThemeForApp(theme));
+    diffRef.current?.updateOptions({ readOnly, ignoreTrimWhitespace, renderSideBySide, fontSize });
+  }, [theme, readOnly, ignoreTrimWhitespace, renderSideBySide, fontSize]);
+
+  return <div ref={containerRef} style={{ width: '100%', height: '100%' }} />;
+};

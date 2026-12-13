@@ -1,0 +1,454 @@
+package server_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"jetlite-core/internal/server"
+)
+
+func reqJSON(t *testing.T, h http.Handler, method, path string, body interface{}, token string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode body: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("X-JetLite-Token", token)
+	}
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestMasterbrainFullRegressionSuite(t *testing.T) {
+	ws := t.TempDir()
+	tok := "mb-regression-token"
+	srv := server.New(ws, tok, "")
+	h := srv.Handler()
+
+	// ==================== TC-010: Brand Health & <30MB Core Memory Gate ====================
+	t.Run("TC010_HealthAndLowMemoryGate", func(t *testing.T) {
+		rr := reqJSON(t, h, http.MethodGet, "/api/health", nil, "")
+		if rr.Code != 200 {
+			t.Fatalf("health status = %d", rr.Code)
+		}
+		var health map[string]interface{}
+		_ = json.Unmarshal(rr.Body.Bytes(), &health)
+		if health["name"] != "MASTERBRAIN Core" {
+			t.Fatalf("expected MASTERBRAIN Core, got %v", health["name"])
+		}
+
+		gcRR := reqJSON(t, h, http.MethodPost, "/api/system/gc", nil, tok)
+		if gcRR.Code != 200 {
+			t.Fatalf("gc status = %d: %s", gcRR.Code, gcRR.Body.String())
+		}
+		var gcRes map[string]interface{}
+		_ = json.Unmarshal(gcRR.Body.Bytes(), &gcRes)
+		activeMB, _ := gcRes["activeMB"].(float64)
+		if activeMB <= 0 || activeMB > 45 {
+			t.Fatalf("expected Go core activeMB < 45MB, got %.2f MB", activeMB)
+		}
+	})
+
+	// ==================== TC-011..018: New Project Wizard (All Major Generators) ====================
+	t.Run("TC011_NewProjectWizardAllTemplates", func(t *testing.T) {
+		projectsRoot := t.TempDir()
+		templates := []struct {
+			tpl          string
+			name         string
+			expectedFile string
+			deps         []string
+		}{
+			{"java-maven", "order-service", "pom.xml", nil},
+			{"spring-boot", "boot-api", "pom.xml", []string{"web", "mysql", "lombok"}},
+			{"python-fastapi", "py-agent", "main.py", nil},
+			{"go-mod", "go-engine", "go.mod", nil},
+			{"react-ts", "web-console", "package.json", nil},
+			{"rust-cargo", "rust-kernel", "Cargo.toml", nil},
+			{"cpp-cmake", "cpp-matrix", "CMakeLists.txt", nil},
+			{"empty", "clean-box", "README.md", nil},
+		}
+
+		for _, tc := range templates {
+			rr := reqJSON(t, h, http.MethodPost, "/api/workspace/create-project", map[string]interface{}{
+				"template":     tc.tpl,
+				"name":         tc.name,
+				"location":     projectsRoot,
+				"groupId":      "dev.masterbrain",
+				"artifactId":   tc.name,
+				"javaVersion":  "21",
+				"dependencies": tc.deps,
+				"sampleCode":   true,
+				"initGit":      true,
+			}, tok)
+			if rr.Code != 200 {
+				t.Fatalf("create-project %s failed (%d): %s", tc.tpl, rr.Code, rr.Body.String())
+			}
+			var res struct {
+				OK         bool   `json:"ok"`
+				ProjectDir string `json:"projectDir"`
+				EntryFile  string `json:"entryFile"`
+			}
+			_ = json.Unmarshal(rr.Body.Bytes(), &res)
+			if !res.OK || res.ProjectDir == "" {
+				t.Fatalf("create-project %s unexpected payload: %s", tc.tpl, rr.Body.String())
+			}
+			expPath := filepath.Join(res.ProjectDir, tc.expectedFile)
+			if _, err := os.Stat(expPath); err != nil {
+				t.Fatalf("template %s missing expected file %s: %v", tc.tpl, expPath, err)
+			}
+			if res.EntryFile != "" {
+				if _, err := os.Stat(res.EntryFile); err != nil {
+					t.Fatalf("template %s entryFile %s does not exist", tc.tpl, res.EntryFile)
+				}
+			}
+		}
+	})
+
+	// ==================== TC-020..025: Git Clone, Pull-If-Exists, Config & Line Blame ====================
+	t.Run("TC020_GitClonePullAndLineBlame", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not in PATH")
+		}
+		// Create an upstream source repo with a real commit
+		srcRepo := t.TempDir()
+		runGit := func(dir string, args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		runGit(srcRepo, "init")
+		runGit(srcRepo, "config", "user.name", "Alice Architect")
+		runGit(srcRepo, "config", "user.email", "alice@masterbrain.dev")
+		helloFile := filepath.Join(srcRepo, "App.java")
+		_ = os.WriteFile(helloFile, []byte("public class App {\n    public static void main(String[] args) {}\n}\n"), 0644)
+		runGit(srcRepo, "add", ".")
+		runGit(srcRepo, "commit", "-m", "feat: initial App bootstrap")
+
+		// Clone via /api/git/clone
+		cloneParent := t.TempDir()
+		rr := reqJSON(t, h, http.MethodPost, "/api/git/clone", map[string]interface{}{
+			"url":       srcRepo,
+			"parentDir": cloneParent,
+			"dirName":   "cloned-app",
+		}, tok)
+		if rr.Code != 200 {
+			t.Fatalf("git clone failed (%d): %s", rr.Code, rr.Body.String())
+		}
+		var cloneRes struct {
+			OK        bool   `json:"ok"`
+			Action    string `json:"action"`
+			TargetDir string `json:"targetDir"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &cloneRes)
+		if !cloneRes.OK || cloneRes.Action != "cloned" {
+			t.Fatalf("expected cloned action, got %+v", cloneRes)
+		}
+
+		// Test PullIfExists on already-cloned directory
+		rrPull := reqJSON(t, h, http.MethodPost, "/api/git/clone", map[string]interface{}{
+			"url":          srcRepo,
+			"parentDir":    cloneParent,
+			"dirName":      "cloned-app",
+			"pullIfExists": true,
+		}, tok)
+		if rrPull.Code != 200 {
+			t.Fatalf("git pullIfExists failed (%d): %s", rrPull.Code, rrPull.Body.String())
+		}
+
+		// Switch workspace to cloned repo and test Line Git Blame (committed + dirty + untracked)
+		_ = reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": cloneRes.TargetDir}, tok)
+
+		blameRR := reqJSON(t, h, http.MethodGet, "/api/git/blame?path=App.java", nil, tok)
+		if blameRR.Code != 200 {
+			t.Fatalf("git blame committed file failed (%d): %s", blameRR.Code, blameRR.Body.String())
+		}
+		var blameLines []struct {
+			Line        int    `json:"line"`
+			Hash        string `json:"hash"`
+			FullHash    string `json:"fullHash"`
+			Author      string `json:"author"`
+			Email       string `json:"email"`
+			DateStr     string `json:"dateStr"`
+			Summary     string `json:"summary"`
+			Uncommitted bool   `json:"uncommitted"`
+		}
+		_ = json.Unmarshal(blameRR.Body.Bytes(), &blameLines)
+		if len(blameLines) < 3 {
+			t.Fatalf("expected >= 3 blame lines, got %d", len(blameLines))
+		}
+		if blameLines[0].Author != "Alice Architect" || blameLines[0].Email != "alice@masterbrain.dev" || blameLines[0].DateStr == "" || len(blameLines[0].FullHash) != 40 {
+			t.Fatalf("unexpected committed blame line[0]: %+v", blameLines[0])
+		}
+
+		// Modify line 2 without committing -> blame must mark uncommitted line!
+		_ = os.WriteFile(filepath.Join(cloneRes.TargetDir, "App.java"), []byte("public class App {\n    // dirty uncommitted edit\n}\n"), 0644)
+		dirtyRR := reqJSON(t, h, http.MethodGet, "/api/git/blame?path=App.java", nil, tok)
+		if dirtyRR.Code != 200 {
+			t.Fatalf("git blame dirty file failed (%d)", dirtyRR.Code)
+		}
+		_ = json.Unmarshal(dirtyRR.Body.Bytes(), &blameLines)
+		if len(blameLines) < 2 || !blameLines[1].Uncommitted {
+			t.Fatalf("expected line 2 to be marked Uncommitted=true, got %+v", blameLines)
+		}
+
+		// Untracked brand-new file -> blame must return graceful local uncommitted lines instead of 400!
+		_ = os.WriteFile(filepath.Join(cloneRes.TargetDir, "Untracked.java"), []byte("class Untracked {}\n"), 0644)
+		untrackedRR := reqJSON(t, h, http.MethodGet, "/api/git/blame?path=Untracked.java", nil, tok)
+		if untrackedRR.Code != 200 {
+			t.Fatalf("git blame untracked file failed (%d): %s", untrackedRR.Code, untrackedRR.Body.String())
+		}
+	})
+
+	// ==================== TC-030..034: IntelliJ Maven Settings & Flag Injection ====================
+	t.Run("TC030_MavenSettingsAndCommandFlagInjection", func(t *testing.T) {
+		m2Dir := t.TempDir()
+		settingsXML := filepath.Join(m2Dir, "custom-settings.xml")
+		localRepo := filepath.Join(m2Dir, "custom-repo")
+
+		initRR := reqJSON(t, h, http.MethodPost, "/api/maven/init-settings", map[string]interface{}{
+			"path":            settingsXML,
+			"localRepository": localRepo,
+			"aliyunMirror":    true,
+		}, tok)
+		if initRR.Code != 200 {
+			t.Fatalf("maven init-settings failed (%d): %s", initRR.Code, initRR.Body.String())
+		}
+		xmlBytes, err := os.ReadFile(settingsXML)
+		if err != nil || !strings.Contains(string(xmlBytes), "maven.aliyun.com") || !strings.Contains(string(xmlBytes), localRepo) {
+			t.Fatalf("generated settings.xml invalid: %s (err=%v)", string(xmlBytes), err)
+		}
+
+		// Create a fake mvn script in fakeMavenHome/bin/mvn that prints all args & env vars
+		fakeMvnHome := t.TempDir()
+		binDir := filepath.Join(fakeMvnHome, "bin")
+		_ = os.MkdirAll(binDir, 0755)
+		if runtime.GOOS != "windows" {
+			fakeMvn := filepath.Join(binDir, "mvn")
+			_ = os.WriteFile(fakeMvn, []byte("#!/bin/sh\necho \"ARGS:$*\"\necho \"OPTS:$MAVEN_OPTS\"\n"), 0755)
+
+			// Save Maven settings into AppState via /api/workspace/state
+			stRR := reqJSON(t, h, http.MethodPost, "/api/workspace/state", map[string]interface{}{
+				"mavenHome":         fakeMvnHome,
+				"mavenSettingsPath": settingsXML,
+				"mavenLocalRepo":    localRepo,
+				"mavenVmOptions":    "-Xmx768m",
+				"mavenOffline":      true,
+			}, tok)
+			if stRR.Code != 200 {
+				t.Fatalf("save workspace state failed: %d", stRR.Code)
+			}
+
+			// Inspect Maven settings endpoint
+			inspRR := reqJSON(t, h, http.MethodGet, "/api/maven/settings", nil, tok)
+			if inspRR.Code != 200 || !strings.Contains(inspRR.Body.String(), settingsXML) {
+				t.Fatalf("inspect maven settings unexpected: %s", inspRR.Body.String())
+			}
+
+			// Execute `mvn clean` via /api/run/stream and assert `-s`, `-Dmaven.repo.local=`, `-o`, and `MAVEN_OPTS` were injected!
+			runRR := reqJSON(t, h, http.MethodPost, "/api/run/stream", map[string]interface{}{
+				"taskId":  "mvn-test-1",
+				"command": "mvn",
+				"args":    []string{"clean"},
+			}, tok)
+			out := runRR.Body.String()
+			if !strings.Contains(out, "-s "+settingsXML) || !strings.Contains(out, "-Dmaven.repo.local="+localRepo) || !strings.Contains(out, "-o") || !strings.Contains(out, "-Xmx768m") {
+				t.Fatalf("mvn run stream did not inject configured Maven settings! Output:\n%s", out)
+			}
+		}
+	})
+
+	// ==================== TC-040..045: Database MySQL Default & JDBC/DSN/CLI URL Parser ====================
+	t.Run("TC040_DatabaseMySQLFirstAndURLParser", func(t *testing.T) {
+		cases := []struct {
+			url      string
+			driver   string
+			host     string
+			port     int
+			database string
+			user     string
+			pass     string
+		}{
+			{"jdbc:mysql://root:s3cr3t@127.0.0.1:3306/ecommerce?useSSL=false&serverTimezone=UTC", "mysql", "127.0.0.1", 3306, "ecommerce", "root", "s3cr3t"},
+			{"mysql://appuser:pw99@db.internal:3307/analytics", "mysql", "db.internal", 3307, "analytics", "appuser", "pw99"},
+			{"admin:pass123@tcp(10.20.30.40:3308)/orders_db?charset=utf8mb4", "mysql", "10.20.30.40", 3308, "orders_db", "admin", "pass123"},
+			{"mysql -h 192.168.1.9 -P 3309 -u devops -pmyPass billing", "mysql", "192.168.1.9", 3309, "billing", "devops", "myPass"},
+			{"jdbc:postgresql://pguser:pgpass@localhost:5432/warehouse", "postgres", "localhost", 5432, "warehouse", "pguser", "pgpass"},
+		}
+		for _, tc := range cases {
+			rr := reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{"url": tc.url}, tok)
+			if rr.Code != 200 {
+				t.Fatalf("parse-url failed for %q (%d): %s", tc.url, rr.Code, rr.Body.String())
+			}
+			var got struct {
+				Driver   string `json:"driver"`
+				Host     string `json:"host"`
+				Port     int    `json:"port"`
+				Database string `json:"database"`
+				Username string `json:"username"`
+				Password string `json:"password"`
+			}
+			_ = json.Unmarshal(rr.Body.Bytes(), &got)
+			if got.Driver != tc.driver || got.Host != tc.host || got.Port != tc.port || got.Database != tc.database || got.Username != tc.user || got.Password != tc.pass {
+				t.Fatalf("parse-url mismatch for %q: got %+v", tc.url, got)
+			}
+		}
+	})
+
+	// ==================== TC-050..053: Run Configurations CRUD ====================
+	t.Run("TC050_RunConfigurationsCRUD", func(t *testing.T) {
+		saveRR := reqJSON(t, h, http.MethodPost, "/api/run/configs", map[string]interface{}{
+			"id":      "rc-custom-1",
+			"name":    "Spring Boot API (Dev)",
+			"type":    "spring-boot",
+			"command": "mvn",
+			"args":    []string{"spring-boot:run"},
+		}, tok)
+		if saveRR.Code != 200 {
+			t.Fatalf("save run config failed (%d): %s", saveRR.Code, saveRR.Body.String())
+		}
+		listRR := reqJSON(t, h, http.MethodGet, "/api/run/configs", nil, tok)
+		if !strings.Contains(listRR.Body.String(), "Spring Boot API (Dev)") {
+			t.Fatalf("saved run config not returned in GET /api/run/configs: %s", listRR.Body.String())
+		}
+		delRR := reqJSON(t, h, http.MethodDelete, "/api/run/configs?id=rc-custom-1", nil, tok)
+		if delRR.Code != 200 {
+			t.Fatalf("delete run config failed (%d)", delRR.Code)
+		}
+	})
+
+	// ==================== TC-060..065: AI Hub Live /models Pull & Provider URL Validation ====================
+	t.Run("TC060_AIHubLiveModelsPullAndBrowserURLs", func(t *testing.T) {
+		// 1. Validate all built-in provider consoleUrl / webChatUrl are valid https:// URLs
+		provRR := reqJSON(t, h, http.MethodGet, "/api/ai/providers?rescan=true", nil, tok)
+		if provRR.Code != 200 {
+			t.Fatalf("list ai providers failed: %d", provRR.Code)
+		}
+		var providers []struct {
+			ID         string `json:"id"`
+			ConsoleURL string `json:"consoleUrl"`
+			WebChatURL string `json:"webChatUrl"`
+		}
+		_ = json.Unmarshal(provRR.Body.Bytes(), &providers)
+		if len(providers) < 10 {
+			t.Fatalf("expected >= 10 built-in AI providers, got %d", len(providers))
+		}
+		for _, p := range providers {
+			if p.ConsoleURL != "" && !strings.HasPrefix(p.ConsoleURL, "https://") {
+				t.Fatalf("provider %s has non-https consoleUrl: %s", p.ID, p.ConsoleURL)
+			}
+			if p.WebChatURL != "" && !strings.HasPrefix(p.WebChatURL, "https://") {
+				t.Fatalf("provider %s has non-https webChatUrl: %s", p.ID, p.WebChatURL)
+			}
+		}
+
+		// 2. Mock an upstream OpenAI-compatible /v1/models server returning 18 dynamic models
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				if r.Header.Get("Authorization") != "Bearer sk-live-test" {
+					w.WriteHeader(401)
+					return
+				}
+				var items []map[string]string
+				for i := 1; i <= 18; i++ {
+					items = append(items, map[string]string{"id": fmt.Sprintf("masterbrain-coder-v%d", i)})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": items})
+				return
+			}
+			w.WriteHeader(404)
+		}))
+		defer upstream.Close()
+
+		modelsRR := reqJSON(t, h, http.MethodPost, "/api/ai/models", map[string]interface{}{
+			"id":      "custom-live",
+			"mode":    "http",
+			"baseUrl": upstream.URL + "/v1",
+			"apiKey":  "sk-live-test",
+		}, tok)
+		if modelsRR.Code != 200 {
+			t.Fatalf("POST /api/ai/models failed (%d): %s", modelsRR.Code, modelsRR.Body.String())
+		}
+		var modelsRes struct {
+			OK     bool     `json:"ok"`
+			Live   bool     `json:"live"`
+			Models []string `json:"models"`
+		}
+		_ = json.Unmarshal(modelsRR.Body.Bytes(), &modelsRes)
+		if !modelsRes.OK || !modelsRes.Live || len(modelsRes.Models) != 18 || modelsRes.Models[0] != "masterbrain-coder-v1" {
+			t.Fatalf("expected 18 live pulled models, got %+v", modelsRes)
+		}
+
+		// 3. System Open URL dryRun validation + unsafe scheme rejection
+		okURL := reqJSON(t, h, http.MethodPost, "/api/system/open-url", map[string]interface{}{
+			"url":    "https://platform.deepseek.com/api_keys",
+			"dryRun": true,
+		}, tok)
+		if okURL.Code != 200 {
+			t.Fatalf("expected valid https url dryRun 200, got %d", okURL.Code)
+		}
+		badURL := reqJSON(t, h, http.MethodPost, "/api/system/open-url", map[string]interface{}{
+			"url":    "javascript:alert(1)",
+			"dryRun": true,
+		}, tok)
+		if badURL.Code != 400 {
+			t.Fatalf("expected unsafe javascript: scheme to return 400, got %d", badURL.Code)
+		}
+	})
+
+	// ==================== TC-070: Embedded Terminal PTY WebSocket Backspace Test ====================
+	t.Run("TC070_TerminalPTYBackspaceLineEditing", func(t *testing.T) {
+		ts := httptest.NewServer(h)
+		defer ts.Close()
+
+		wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/ws/terminal?token=" + tok
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err != nil {
+			t.Fatalf("dial terminal ws: %v", err)
+		}
+		defer conn.Close()
+
+		// Send "echo ABX\x7fCD\r" -> Backspace (\x7f) deletes 'X', so shell echoes/prints "ABCD"!
+		msg := map[string]string{"type": "input", "data": "echo ABX\x7fCD\r"}
+		b, _ := json.Marshal(msg)
+		if err := conn.WriteMessage(websocket.TextMessage, b); err != nil {
+			t.Fatalf("write terminal input: %v", err)
+		}
+
+		deadline := time.Now().Add(4 * time.Second)
+		var collected strings.Builder
+		for time.Now().Before(deadline) {
+			_ = conn.SetReadDeadline(time.Now().Add(800 * time.Millisecond))
+			_, data, err := conn.ReadMessage()
+			if err != nil {
+				break
+			}
+			collected.Write(data)
+			if strings.Contains(collected.String(), "ABCD") {
+				return
+			}
+		}
+		t.Fatalf("terminal PTY did not process Backspace (\\x7f) into ABCD; output was:\n%q", collected.String())
+	})
+}

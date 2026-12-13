@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+desktop/node_modules/
+
+# Build & Packaged Artifacts
+frontend/dist/
+desktop/bin/
+desktop/renderer/
+dist/
+release/
+*.exe
+*.zip
+*.tar.gz
+*.dmg
+
+# Local Runtime & Secrets
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
