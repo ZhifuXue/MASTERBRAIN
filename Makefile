@@ -1,4 +1,4 @@
-.PHONY: test regression backend frontend icons package clean
+.PHONY: test regression backend frontend icons package sync sync-docs clean
 
 test:
 	cd backend && go test -v ./...
@@ -17,6 +17,12 @@ icons:
 
 package:
 	bash scripts/package-all.sh
+
+sync:
+	bash scripts/sync-all.sh "chore: sync MASTERBRAIN updates to GitHub and Google Drive"
+
+sync-docs:
+	bash scripts/sync-all.sh --docs-only "docs: sync MASTERBRAIN documentation updates"
 
 clean:
 	rm -rf dist frontend/dist desktop/bin

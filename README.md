@@ -8,13 +8,19 @@
 **Next-Generation Ultra-Lightweight (<100MB), 100% Free & Open-Source (MIT) AI-Native Polyglot IDE**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-38bdf8.svg)](./LICENSE)
-[![Memory: <100MB](https://img.shields.io/badge/Memory-<100MB%20Private%20RAM-22c55e.svg)](#ultra-lightweight-architecture)
-[![Core: Pure Go](https://img.shields.io/badge/Native%20Core-Pure%20Go%20(CGO__ENABLED%3D0)-00ADD8.svg)](#architecture)
-[![Ecosystem: IntelliJ · PyCharm · VS Code · Eclipse](https://img.shields.io/badge/Compatible-IntelliJ%20%7C%20PyCharm%20%7C%20VS%20Code%20%7C%20Eclipse-818cf8.svg)](#ecosystem-compatibility)
-[![Platform: macOS · Windows · Linux](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-f59e0b.svg)](#quick-start--installation)
+[![Memory: <100MB](https://img.shields.io/badge/Memory-<100MB%20Private%20RAM-22c55e.svg)](#%E5%9B%9B%E8%B6%85%E8%BD%BB%E9%87%8F%E7%BA%A7%E6%9E%B6%E6%9E%84%E6%8F%AD%E7%A7%98-100mb-architecture)
+[![Core: Pure Go](https://img.shields.io/badge/Native%20Core-Pure%20Go%20(CGO__ENABLED%3D0)-00ADD8.svg)](#%E4%BA%8C%E5%A6%82%E4%BD%95%E4%BB%8E%E6%BA%90%E7%A0%81%E7%BC%96%E8%AF%91%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C%E4%B8%8E%E6%89%93%E5%8C%85-build-from-source)
+[![Ecosystem: IntelliJ · PyCharm · VS Code · Eclipse](https://img.shields.io/badge/Compatible-IntelliJ%20%7C%20PyCharm%20%7C%20VS%20Code%20%7C%20Eclipse-818cf8.svg)](#2-%E4%B8%80%E9%94%AE%E5%AF%BC%E5%85%A5%E7%8E%B0%E6%9C%89-intellij--pycharm--vs-code--eclipse-%E9%85%8D%E7%BD%AE%E4%B8%8E%E6%8F%92%E4%BB%B6)
+[![Platform: macOS · Windows · Linux](https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-f59e0b.svg)](#%E4%B8%80%E5%A6%82%E4%BD%95%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%AE%89%E8%A3%85-download--install)
 
-**告别动辄 3GB–8GB 内存占用的笨重传统 IDE，零订阅费、零云端绑定、毫秒级冷启动。**  
-完整复刻并融合 **IntelliJ IDEA + PyCharm + DataGrip + Beyond Compare + AI 原生可视化编程** 核心生产力，一键无缝迁移你现有的全部插件、快捷键、主题与工程配置。
+**告别动辄 3GB–8GB 内存占用的笨重商业 IDE，零订阅费、零云端强制绑定、毫秒级冷启动。**  
+完整复刻并融合 **IntelliJ IDEA + PyCharm + DataGrip + Beyond Compare + AI 原生可视化编程** 核心生产力，一键无缝继承你本机现有的全部插件、快捷键、主题与工程配置。
+
+[**📥 下载与安装**](#%E4%B8%80%E5%A6%82%E4%BD%95%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%AE%89%E8%A3%85-download--install) ·
+[**🛠️ 从源码编译**](#%E4%BA%8C%E5%A6%82%E4%BD%95%E4%BB%8E%E6%BA%90%E7%A0%81%E7%BC%96%E8%AF%91%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C%E4%B8%8E%E6%89%93%E5%8C%85-build-from-source) ·
+[**📖 详细使用教程**](#%E4%B8%89%E6%A0%B8%E5%BF%83%E5%8A%9F%E8%83%BD%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97-usage-guide) ·
+[**⌨️ 快捷键速查**](#9-%E5%B8%B8%E7%94%A8%E5%BF%AB%E6%8D%B7%E9%94%AE%E9%80%9F%E6%9F%A5%E8%A1%A8-intellij--pycharm-%E5%85%BC%E5%AE%B9) ·
+[**📜 MIT 开源协议**](./LICENSE)
 
 </div>
 
@@ -22,117 +28,329 @@
 
 ## ✨ 为什么选择 MASTERBRAIN？ (Why MASTERBRAIN?)
 
-传统重型 IDE（如 JetBrains 全家桶）在开启大型微服务或多项目时动辄吞噬 **3GB ~ 8GB 内存**，索引卡顿、风扇狂转、商业订阅昂贵；而纯文本编辑器又缺乏企业级 **Git 三路冲突合并、Maven/Python 构建集成、DataGrip 级数据库客户端与 Beyond Compare 级文件/目录/十六进制对比**。
+传统重型 IDE（如 JetBrains 全家桶）在开启大型微服务或多项目时动辄吞噬 **3GB ~ 8GB 内存**，索引卡顿、风扇狂转、商业订阅昂贵；而普通轻量编辑器又缺乏企业级 **Git 三路冲突合并、Maven `settings.xml`/Python 构建集成、DataGrip 级数据库客户端与 Beyond Compare 级文件/目录/十六进制对比**。
 
-**MASTERBRAIN** 用 **Pure-Go 零 CGO 原生高并发内核（常驻仅 ~8–18 MB）+ 按需懒加载渲染引擎** 彻底重构了 AI 时代的本地编译器：
+**MASTERBRAIN** 采用 **Pure-Go 零 CGO 原生高并发内核（常驻仅 ~4–18 MB）+ 按需懒加载渲染引擎**，彻底重构了 AI 时代的本地全栈编译器：
 
 | 核心维度 | 传统重型商业 IDE | 普通轻量编辑器 | **MASTERBRAIN (v2.0)** |
 | :--- | :--- | :--- | :--- |
 | **开源协议与费用** | 商业付费订阅 / 闭源 | 部分开源 | **100% 永久免费 · MIT 开源协议（可自由商用/魔改）** |
 | **冷启动速度** | 8 ~ 35 秒（漫长 Indexing） | 1 ~ 3 秒 | **< 0.5 秒瞬时启动（Go 多核并发符号引擎）** |
 | **私有内存占用** | 2,500 MB ~ 8,000 MB | 350 MB ~ 900 MB | **桌面完整版 < 100 MB · UltraLite 模式 ~18 MB** |
-| **AI 时代原生编程** | 需额外付费插件 | 单一厂商绑定 | **内置 AI Hub：直连 Claude / Codex / Antigravity CLI + DeepSeek / 豆包 / MiniMax / 通义千问 / Kimi / GLM / Ollama** |
-| **数据库客户端 (DB)** | 需单独购买 DataGrip | 简陋插件 | **原生内置 MySQL / PostgreSQL / SQLite 驱动，粘贴 JDBC/DSN 连接串即连，支持表结构补全与一键生成实体类** |
-| **Beyond Compare** | 需单独购买外部软件 | 仅单文件对比 | **内置文件夹同步对比、双栏文本逐块合并、二进制 Hex 十六进制字节级对比** |
+| **AI 时代原生编程** | 需额外付费插件 | 单一厂商绑定 | **内置 AI Hub：直连本机 Claude / Codex / Antigravity CLI + DeepSeek / 豆包 / MiniMax / 通义千问 / Kimi / GLM / Ollama** |
+| **数据库客户端 (DB)** | 需单独购买 DataGrip | 简陋插件 | **原生内置 MySQL（首位默认）/ PostgreSQL / SQLite 驱动，粘贴 JDBC/DSN 连接串即连，支持表结构补全与一键生成实体类** |
+| **Beyond Compare** | 需单独购买外部软件 | 仅单文件对比 | **内置文件夹递归同步对比、双栏文本逐块合并、二进制 Hex 十六进制字节级对比** |
 | **多 IDE 生态兼容** | 仅兼容自身格式 | 仅兼容 `.vscode` | **原生兼容 `.idea` + `.vscode` + Eclipse `.project`，支持一键导入本地现有 IDE 全部配置与插件** |
 
 ---
 
-## 🚀 核心功能全景 (Flagship Features)
+## 一、如何下载与安装 (Download & Install)
 
-### 1. 🧠 AI 原生可视化写代码与改代码 (Visual AI Coding Hub)
-- **全球与国产大模型开箱即连**：
-  - **本机已登录 AI CLI 直连**：零配置自动探测本机 `claude` (Claude Code)、`codex` (OpenAI Codex)、`agy` (Antigravity CLI) 会话。
-  - **云端与国产旗舰模型全覆盖**：内置 **DeepSeek (V3 / R1)**、**字节豆包 (火山方舟 Ark)**、**MiniMax**、**阿里通义千问 (Qwen)**、**月之暗面 Kimi**、**智谱 GLM**、**硅基流动 SiliconFlow**、**OpenRouter** 以及本机离线 **Ollama**。
-  - **远端模型库实时拉取 (`/models`)**：切换服务商或填入 API Key 后自动从服务端实时拉取全量最新可用模型列表，并支持手动输入任意 Endpoint ID。
-- **双模式可视化代码审查与检查点回滚**：
-  - **`⌘I` / `Ctrl+I` 编辑器光标处内联改写**：在代码任意行或选区呼出悬浮指令条，实时流式生成红绿 Diff 预览，一键采纳或丢弃。
-  - **多文件变更计划卡片 (Visual Edit Plan)**：自动解析 AI 新建与修改的多个文件，支持逐块（Hunk-by-Hunk）红绿对比审查与 **一键 Checkpoint 秒级回滚**。
+你可以直接下载预编译好的开箱即用安装包（来自 [**Releases 页面**](https://github.com/ZhifuXue/MASTERBRAIN/releases) 或同步发行盘），也可以按照下方第二节从源码 1 分钟编译。
 
-### 2. ☕ 完美契合 IntelliJ IDEA & PyCharm 肌肉记忆
-- **新建项目向导 (`File → New Project...`)**：内置 **Java (Maven / Gradle / Native)**、**Spring Boot 3.4（可视化勾选 Web / MyBatis / JPA / MySQL / Lombok 等 Starter 依赖）**、**Python（Pure Python / FastAPI / Flask + 自动创建 `.venv` 虚拟环境）**、**Go (`go.mod`)**、**React 19 / Vue 3 / Node+TS**、**Rust (Cargo)**、**C/C++ (CMake)** 全套工程脚手架。
-- **树形设置中心 (`File → Settings...` / `Ctrl+Alt+S`)**：1:1 还原 IntelliJ 可搜索左侧分类树，直接配置 **Maven 主目录、`settings.xml` 路径（支持一键生成默认或阿里云镜像配置并在编辑器打开）、本地 `.m2/repository` 仓库路径**、`JAVA_HOME`、Python 解释器、Git 路径与 HTTP 代理。
-- **右上角运行配置管理器 (`Run/Debug Configurations`)**：自动识别 Maven 生命周期、Python 脚本、Pytest、`.vscode/launch.json` 与 Eclipse `.launch`，支持可视化新建、复制、编辑环境变量并流式输出带可点击堆栈跳转的控制台日志。
-- **代码导航与重构**：`Double Shift` 随处搜索（类/文件/符号/命令）、`Cmd/Ctrl+Click` 跳转定义或查找引用、`Alt+F7` 全局引用分析、`Shift+F6` 跨文件安全重命名预览、实时语法诊断与本地无限历史快照（`Local History`）。
+### 1. Windows 10 / 11 (64-bit)
+- **方式 A：向导安装版（推荐）**
+  1. 下载 `MASTERBRAIN-Setup-2.0.0-win-x64.exe`。
+  2. 双击运行安装向导，可自由选择安装路径（无需管理员权限，默认安装至 `%LOCALAPPDATA%\Programs\MASTERBRAIN`）。
+  3. 安装完成后会自动创建桌面与开始菜单 `MASTERBRAIN` 快捷方式，双击即可启动。
+- **方式 B：免安装绿色便携版 & ~18MB UltraLite 极速模式**
+  1. 下载并解压 `MASTERBRAIN-2.0.0-win-x64.zip` 到任意目录。
+  2. **标准桌面模式**：双击目录内的 `MASTERBRAIN.exe` 直接运行。
+  3. **~18MB 极致轻量模式**：双击目录内的 `MASTERBRAIN-UltraLite.cmd`，将仅启动纯 Go 原生内核并复用系统内置 Edge/Chrome App 独立窗口渲染，常驻内存低至 **~18 MB**！
 
-### 3. 🌿 企业级 Git 工作流与行号点击即现 Git Blame
-- **`File → Get from Version Control...`**：输入 HTTPS / SSH / 本地地址（支持分支、浅克隆与 Token 认证）直接克隆或一键 `git pull` 打开工程。
-- **点击任意行号即看 Git Blame**：无需开启满屏注解，鼠标左键点击编辑器左侧任意行号，即刻弹出该行 **修改人、邮箱、精确到秒的提交时间、Commit 说明**，并可一键打开该次提交的完整 Diff！
-- **人性化分支与三路冲突解决器**：支持脏工作区 **Smart Checkout（自动 Stash → 切分支 → 自动恢复）**、跨分支提交与文件差异对比、可视化 Stash 管理，以及支持 **AI 智能合并** 的 **左/中/右三栏 Git Merge 冲突解决器**。
+### 2. macOS (Apple Silicon M1/M2/M3/M4 与 Intel)
+- **第 1 步：选择对应芯片架构压缩包**
+  - Apple Silicon（M1 / M2 / M3 / M4 芯片）：下载 `MASTERBRAIN-2.0.0-mac-arm64.zip`
+  - Intel 芯片 Mac：下载 `MASTERBRAIN-2.0.0-mac-x64.zip`
+  - 同时下载一键安装脚本 `Install-macOS.command`（源码 `scripts/Install-macOS.command` 中亦自带）。
+- **第 2 步：一键自动安装（自动处理 macOS 未签名隔离拦截）**
+  1. 将下载的 `.zip` 压缩包与 `Install-macOS.command` 放在同一个文件夹（例如 `~/Downloads`）。
+  2. 双击 `Install-macOS.command`（或在终端执行 `bash ~/Downloads/Install-macOS.command`）。
+  3. 脚本会自动解压并将 `MASTERBRAIN.app` 安装至 `/Applications`，自动清除 macOS Gatekeeper `quarantine` 属性并完成本地 Ad-hoc 签名后直接启动。
+- **手动安装方式（不使用脚本时）**
+  解压得到 `MASTERBRAIN.app` 并拖入 `/Applications`（应用程序）目录后，首次打开前在终端运行一次以下命令即可消除 macOS「无法验证开发者 / 已损坏」提示：
+  ```bash
+  xattr -cr /Applications/MASTERBRAIN.app
+  chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
+  codesign --force --deep --sign - /Applications/MASTERBRAIN.app
+  open /Applications/MASTERBRAIN.app
+  ```
 
-### 4. 🗄️ DataGrip 级内置数据库客户端（零外部依赖）
-- **纯 Go 原生内置驱动**：开箱直连 **MySQL / MariaDB（默认首位）**、**PostgreSQL** 与 **SQLite 3**，无需下载任何 JDBC 驱动包！
-- **粘贴连接串一键识别**：支持直接粘贴 `jdbc:mysql://...`、`mysql://...`、Go DSN `user:pass@tcp(host:port)/db` 或 `mysql -h ... -u ... -p...` 命令行自动填充全部连接字段。
-- **代码与 DB 深度融合**：内置带实时表名/字段自动补全的 SQL 控制台、双击单元格直接修改数据、安全 SQL 拦截、`EXPLAIN` 执行计划、AI 自然语言生成 SQL，以及**从任意数据库表一键生成 Java JPA/Record、Python SQLAlchemy/Pydantic、Go Struct、TypeScript 代码**。
-
-### 5. 🔍 Beyond Compare 级全功能对比套件
-- **文件夹同步对比 (Folder Compare & Sync)**：递归对比左右两个目录的新增、缺失、体积与内容差异，支持一键左→右或右→左同步复制。
-- **双栏文本对比与剪贴板对比**：支持忽略空白字符、行内字符级高亮与实时编辑合并。
-- **二进制十六进制对比 (Binary / Hex Diff)**：字节级双栏偏移量与 ASCII 差异高亮，轻松排查编译产物与二进制协议文件。
-
-### 6. 🔄 一键无缝迁移现有 IDE 全部生态
-- 自动扫描本机已安装的 **IntelliJ IDEA、PyCharm、GoLand、WebStorm、DataGrip、VS Code、Cursor、Windsurf、Eclipse**，一键导入主题（`.icls` / `.theme.json`）、快捷键、字体字号、代码模板（Live Templates / Snippets）、数据库连接与已安装插件（支持直接安装 `.vsix` / `.jar` / `settings.zip` / `.epf` 及在线搜索 Open VSX 与 JetBrains Marketplace）。
-
----
-
-## ⚡ 超轻量级架构揭秘 (<100MB Architecture)
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                     MASTERBRAIN Desktop / UltraLite                     │
-│  • 深色原生无白边沉浸式顶栏 + 按需懒加载代码分包 (首屏 JS < 300 KB)      │
-│  • Monaco / XTerm / Beyond Compare / Database 仅在打开对应标签页时加载   │
-│  • 单渲染进程 + In-Process GPU + 状态栏一键 GC 内存裁剪                  │
-└───────────────────────────────────┬─────────────────────────────────────┘
-                                    │ Local Loopback HTTP / WebSocket + Token
-┌───────────────────────────────────▼─────────────────────────────────────┐
-│               MASTERBRAIN Native Core (Pure Go, CGO_ENABLED=0)          │
-│  • 常驻活跃内存仅 ~8–18 MB (48 MiB 软内存上限 + GC 50% 积极回收)         │
-│  • 多核并发符号索引 / 全局正则搜索引擎                                   │
-│  • Git 引擎 + 三路冲突解析 + Win32 原生 ConPTY / Unix PTY 终端           │
-│  • 纯 Go MySQL / PostgreSQL / SQLite 数据库驱动 + AI SSE 流式网关       │
-└─────────────────────────────────────────────────────────────────────────┘
-```
+### 3. Linux (Ubuntu / Debian / Fedora / Arch x64)
+Linux 用户可按下方第二节直接执行 3 行命令在 30 秒内完成原生编译并启动桌面窗口或无壳 Web App 模式。
 
 ---
 
-## 📦 快速安装与源码构建 (Quick Start & Installation)
+## 二、如何从源码编译、本地运行与打包 (Build from Source)
 
-### 方式一：下载开箱即用安装包
-- **Windows 10 / 11 (x64)**：
-  - 安装版：运行 `MASTERBRAIN-Setup-2.0.0-win-x64.exe`（自动创建桌面与开始菜单快捷方式）。
-  - 免安装便携版：解压 `MASTERBRAIN-2.0.0-win-x64.zip`，双击 `MASTERBRAIN.exe` 即可运行（或运行 `MASTERBRAIN-UltraLite.cmd` 开启 ~18MB 极致轻量模式）。
-- **macOS (Apple Silicon M1/M2/M3/M4 & Intel)**：
-  - 将 `Install-macOS.command` 与对应架构的 `MASTERBRAIN-2.0.0-mac-arm64.zip`（或 `mac-x64.zip`）放在同一目录，双击 `Install-macOS.command` 即可自动解压安装至 `/Applications/MASTERBRAIN.app` 并完成本地签名。
+**MASTERBRAIN** 后端为 **100% Pure Go (`CGO_ENABLED=0`)**，包括 SQLite 驱动、MySQL/PostgreSQL 驱动以及 Windows ConPTY / Unix PTY 伪终端均无任何 C/C++ 代码依赖 —— **无需安装 GCC、Clang、Xcode 编译链或 Visual Studio C++ Build Tools**，在任何系统上都能干净秒编！
 
-### 方式二：从源码本地运行与全平台打包
-环境要求：**Go 1.22+** 与 **Node.js 20+**（零 CGO 依赖，无需 C/C++ 编译器）。
+### 1. 环境前置要求 (Prerequisites)
+| 工具 | 最低版本 | 说明 |
+| :--- | :--- | :--- |
+| **Go** | `1.22+` | 编译原生高并发内核（[https://go.dev/dl/](https://go.dev/dl/)） |
+| **Node.js & npm** | `Node 20+` / `npm 10+` | 编译前端界面与 Electron 桌面壳（[https://nodejs.org/](https://nodejs.org/)） |
+| **Git** | `2.30+` | 拉取源码与运行 IDE 内置 Git 功能 |
+| **Python 3 + Pillow** | *可选*（`3.9+`） | 仅在修改并重新生成 `icon.png` / `icon.ico` / `icon.icns` 时需要（`pip install pillow`） |
+
+---
+
+### 2. 克隆代码并安装前端/桌面依赖
 
 ```bash
 # 1. 克隆仓库
 git clone https://github.com/ZhifuXue/MASTERBRAIN.git
 cd MASTERBRAIN
 
-# 2. 安装前端与桌面端依赖
-cd frontend && npm install && cd ..
-cd desktop && npm install && cd ..
+# 2. 安装前端渲染层依赖
+cd frontend
+npm install
+cd ..
 
-# 3. 运行全链路 5 层自动化回归测试集（静态门禁 + 4端交叉编译 + Go -race + Electron E2E）
-bash scripts/run-regression-suite.sh
-
-# 4. 一键交叉编译并打包 macOS (arm64/x64) + Windows (Setup.exe / Portable.zip)
-bash scripts/package-all.sh
+# 3. 安装 Electron 桌面端依赖（若仅使用方式 B 无壳浏览器模式可跳过此步）
+cd desktop
+npm install
+cd ..
 ```
 
 ---
 
-## 🧪 持续演进的自动化回归测试体系 (Regression Test Suite)
+### 3. 三种本地编译与启动方式（任选其一）
 
-本项目维护一套严格的四层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
-1. **静态与分包门禁**：杜绝任何 Electron 不兼容的原生阻塞弹窗（`window.prompt/confirm/alert`），严格校验首屏包体积与懒加载拆分。
-2. **四端交叉编译门禁**：每次构建自动校验 `windows/amd64`（含 Win32 ConPTY 伪终端）、`darwin/arm64`、`darwin/amd64`、`linux/amd64` 零警告通过。
-3. **Go `-race` 全接口并发回归测试**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go)）：覆盖全部项目模板生成、Git 克隆/拉取/行级 Blame、Maven `settings.xml` 注入、MySQL URL 解析、AI 实时 `/models` 拉取与终端 PTY 退格编辑。
-4. **真实桌面端 Electron E2E 与 `<100MB` 内存测试**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js)）：真实启动桌面窗口模拟用户点击全流程并实测操作系统私有内存占用。
+#### 🚀 方式 A：编译并直接启动完整桌面客户端（推荐）
+
+- **在 macOS (Apple Silicon `arm64`) 上：**
+  ```bash
+  # 1) 编译前端懒加载生产包
+  cd frontend && npm run build && cd ..
+
+  # 2) 编译 Go 原生内核到 desktop/bin/mac-arm64/
+  mkdir -p desktop/bin/mac-arm64
+  cd backend && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../desktop/bin/mac-arm64/jetlite-core . && cd ..
+
+  # 3) 启动 MASTERBRAIN 桌面版
+  cd desktop && npm start
+  ```
+  *(注：Intel 芯片 Mac 请将上面两处 `mac-arm64` 替换为 `mac-x64`)*
+
+- **在 Linux (`x86_64`) 上：**
+  ```bash
+  cd frontend && npm run build && cd ..
+  mkdir -p desktop/bin/linux-x64
+  cd backend && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../desktop/bin/linux-x64/jetlite-core . && cd ..
+  cd desktop && npm start
+  ```
+
+- **在 Windows (`PowerShell` x64) 上：**
+  ```powershell
+  # 1) 编译前端生产包
+  cd frontend; npm run build; cd ..
+
+  # 2) 编译纯 Go 原生内核（内置 Win32 ConPTY，无需 CGO）
+  New-Item -ItemType Directory -Force -Path desktop\bin\win-x64 | Out-Null
+  cd backend
+  $env:CGO_ENABLED="0"
+  go build -trimpath -ldflags="-s -w" -o ..\desktop\bin\win-x64\jetlite-core.exe .
+  cd ..
+
+  # 3) 启动 MASTERBRAIN 桌面版
+  cd desktop; npm start
+  ```
+
+---
+
+#### ⚡ 方式 B：~18MB UltraLite 单二进制极速模式（无需安装 Electron！）
+
+如果你追求极致的内存占用（**常驻仅 ~4–18 MB**），只需编译前端静态包和单个 Go 可执行文件，直接用系统浏览器或 Chrome/Edge `--app` 独立窗口模式运行：
+
+```bash
+# 1) 构建前端静态资源 (输出至 frontend/dist)
+cd frontend && npm run build && cd ..
+
+# 2) 编译并直接运行 Go 原生内核，托管前端界面于 http://127.0.0.1:47921
+cd backend
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o masterbrain-core .
+./masterbrain-core --host 127.0.0.1 --port 47921 --static ../frontend/dist
+```
+随后在浏览器打开 `http://127.0.0.1:47921`，或使用独立无地址栏 App 窗口启动：
+- **Windows**：`start msedge --app=http://127.0.0.1:47921`
+- **macOS**：`open -na "Google Chrome" --args --app=http://127.0.0.1:47921`
+- **Linux**：`google-chrome --app=http://127.0.0.1:47921`
+
+> **内核命令行参数说明**：
+> - `--host 127.0.0.1`：监听网卡地址（默认仅本机回环，安全隔离）
+> - `--port 47921`：监听端口（传 `0` 则自动分配随机空闲端口并在首行输出 JSON 就绪横幅）
+> - `--static ../frontend/dist`：托管编译好的前端静态界面目录
+> - `--workspace /path/to/your/project`：可选，启动时直接打开指定工程目录
+> - `--token <secret>`：可选，启用请求头 `X-JetLite-Token` 鉴权
+
+---
+
+#### 🔧 方式 C：前后端热重载开发调试模式 (Hot-Reload Dev Mode)
+
+适合二次开发或魔改 UI / Go 接口时使用，修改代码即时热更新：
+
+```bash
+# 终端 1：在固定端口 47921 启动 Go 原生内核
+cd backend
+go run . --host 127.0.0.1 --port 47921
+
+# 终端 2：启动 Vite 前端热重载服务（端口 5173 会自动连接 127.0.0.1:47921 后端）
+cd frontend
+npm run dev
+```
+打开 `http://127.0.0.1:5173` 即可实时调试全部 IDE 功能！
+
+---
+
+### 4. 一键交叉编译并打包全平台安装包 (Cross-Platform Packaging)
+
+项目内置全自动跨平台构建脚本 [`scripts/package-all.sh`](./scripts/package-all.sh)，一条命令即可交叉编译四大平台 Go 内核、生成超清多尺寸图标并打包 Windows 与 macOS 发行包：
+
+```bash
+# 一键生成全部发行产物（输出至 dist/release/ 目录）
+bash scripts/package-all.sh
+```
+
+打包完成后，`dist/release/` 目录下将生成：
+- `MASTERBRAIN-Setup-2.0.0-win-x64.exe`（Windows 安装包）
+- `MASTERBRAIN-2.0.0-win-x64.zip`（Windows 免安装便携包，含 `MASTERBRAIN-UltraLite.cmd`）
+- `MASTERBRAIN-2.0.0-mac-arm64.zip`（macOS Apple Silicon 安装包）
+- `MASTERBRAIN-2.0.0-mac-x64.zip`（macOS Intel 安装包）
+- `Install-macOS.command`（macOS 一键自动安装签名脚本）
+- `MASTERBRAIN-2.0.0-source.tar.gz`（干净源码归档包）
+
+你也可以在 `desktop/` 目录单独打包当前系统平台：
+```bash
+cd desktop
+npm run dist:mac   # 仅打包 macOS (arm64 + x64)
+npm run dist:win   # 仅打包 Windows (NSIS Setup.exe + Portable .zip)
+```
+
+---
+
+### 5. 运行五层自动化回归测试集 (Automated Regression Suite)
+
+每次修改代码后，运行以下命令即可执行完整五层质量门禁（静态扫描 → 前端分包构建 → 四端交叉编译检查 → Go `-race` 全接口并发回归 → 真实桌面端 Electron E2E 与 `<100MB` 内存实测）：
+
+```bash
+bash scripts/run-regression-suite.sh
+# 或仅运行 Go 后端并发竞态回归测试：
+cd backend && go test -race -v ./...
+```
+
+---
+
+## 三、核心功能使用指南 (Usage Guide)
+
+### 1. 新建项目 / 打开本地项目 / 从 Git 克隆工程
+- **新建项目 (`File → New Project...`)**：
+  1. 点击顶部菜单栏 `File → 新建项目 (New Project...)` 或欢迎页的 **New Project** 卡片。
+  2. 左侧选择工程类型：**Java (Maven / Gradle / Native)**、**Spring Boot 3.4（可直接勾选 Spring Web / Lombok / MyBatis / JPA / MySQL / PostgreSQL 等 Starter 依赖）**、**Python（Pure Python / FastAPI / Flask，支持勾选自动创建 `.venv` 虚拟环境）**、**Go (`go.mod`)**、**React 19 / Vue 3 / Node+TS**、**Rust (Cargo)** 或 **C/C++ (CMake)**。
+  3. 填写项目名与存放路径，点击 **Create Project** 即刻生成完整标准目录结构并自动打开入口源码文件。
+- **打开本地工程 (`File → Open Project Folder...` / `Ctrl+O` / `⌘O`)**：直接选择任意现有代码目录，自动识别 `.idea`、`.vscode`、Eclipse `.project`、`pom.xml`、`pyproject.toml`、`go.mod`、`package.json`。
+- **从 Git 直接克隆或拉取工程 (`File → Get from Version Control...`)**：
+  输入 HTTPS / SSH / 本地仓库地址（支持指定分支、浅克隆 `--depth` 以及私有库 Personal Access Token 认证），若本地目标目录已存在同仓库还支持一键直接执行 `git pull` 并打开。
+
+### 2. 一键导入现有 IntelliJ / PyCharm / VS Code / Eclipse 配置与插件
+- 点击顶部菜单 `File → 导入现有 IDE 配置与插件 (Import Settings & Plugins...)`（或欢迎页 **Migrate IDE** 卡片）：
+  1. IDE 会自动扫描你电脑上已安装的 **IntelliJ IDEA、PyCharm、GoLand、WebStorm、DataGrip、VS Code、Cursor、Windsurf、Eclipse**。
+  2. 勾选即可一键迁移 **颜色主题（`.icls` / `.theme.json`）、快捷键方案、编辑器字体字号、代码模板（Live Templates / Snippets）、已保存的数据库连接以及插件生态**。
+  3. 同时支持在左侧扩展面板（`Plugins & HTTP Client`）直接离线安装 `.vsix` / `.jar` / `settings.zip` / `.epf` 包，或在线搜索安装 Open VSX 与 JetBrains Marketplace 插件。
+
+### 3. 设置中心与配置 Maven `settings.xml` / JDK / Python (`Ctrl+Alt+S` / `⌘,`)
+- 点击 `File → Settings...`（快捷键 `Ctrl+Alt+S` 或 `⌘,`）打开 **IntelliJ 风格可搜索树形设置框**：
+  - **配置 Maven**：在左侧树进入 `Build, Execution, Deployment → Build Tools → Maven`：
+    - 可自定义 `Maven home path`（留空则自动探测系统 `mvn` 或项目 `./mvnw`）。
+    - **配置 `User settings file (settings.xml)`**：可手动选择路径，也可点击 **「一键生成默认 settings.xml」** 或 **「一键写入阿里云镜像源」**，或点击 **「在编辑器中打开」** 直接可视化修改 `settings.xml`！
+    - 配置 `Local repository`（本地 `.m2/repository` 路径）、`MAVEN_OPTS` 与 `Work offline` 后，所有 Maven 运行命令均会自动携带 `-s` 与 `-Dmaven.repo.local` 参数。
+  - 同一设置框内还可配置 **Java `JAVA_HOME`、Python 解释器路径（自动扫描 `.venv` / Conda / Pyenv）、Gradle 目录、Git `user.name` / `user.email` 以及 HTTP 代理与内存裁剪**。
+
+### 4. 右上角运行配置管理 (`Run/Debug Configurations`)
+- 在窗口右上角工具栏点击 **`+ Add Configuration...`**（或运行配置下拉框中的 `Edit Configurations...`）：
+  - 支持基于 **Maven、Gradle、Java/Spring、Python、Pytest、Go、npm/Node、Cargo、Shell** 模板新建任意数量的运行配置，自定义命令参数、工作目录与环境变量（`KEY=VALUE`）。
+  - 选中配置后点击右侧绿色 **▶ Run** 按钮（`Shift+F10` / `⌃R`）即可在底部控制台实时流式查看输出，报错堆栈支持直接点击跳转到对应源码行。
+
+### 5. AI Hub 大模型接入与可视化写代码 / 改代码
+- **免配置直连本机 CLI**：如果你电脑上已登录 `claude` (Claude Code)、`codex` (OpenAI Codex) 或 `agy` (Antigravity CLI)，在右侧 **AI Hub** 顶部服务商下拉框直接选中即可零 API Key 开箱对话与改代码。
+- **国内外主流云端与本地模型全接入**：内置 **DeepSeek**、**字节豆包 (火山方舟 Ark)**、**MiniMax**、**阿里通义千问 (Qwen)**、**月之暗面 Kimi**、**智谱 GLM**、**硅基流动 SiliconFlow**、**OpenRouter** 以及本机离线 **Ollama**：
+  - 点击钥匙图标填入 API Key 保存后，点击模型下拉框旁边的 **刷新按钮**（或展开模型下拉框），即可从对应服务商远端 `/models` 接口**实时拉取全量最新模型列表**（亦支持直接搜索或手动输入自定义推理接入点 ID，如豆包 `ep-xxxx`）。
+  - 点击服务商旁的 **「官网 / 控制台」** 按钮会自动调用系统默认浏览器打开对应平台获取 Key。
+- **两种可视化改代码方式**：
+  1. **编辑器内联改写（`Ctrl+I` / `⌘I`）**：在代码任意光标处或选中一段代码后按 `Ctrl+I`（macOS `⌘I`），输入修改需求，AI 会在代码行间直接渲染红绿 Diff 预览，点击 `Accept` 采纳或 `Discard` 撤销。
+  2. **多文件工程级改写与一键回滚**：在右侧 AI Hub 开启修改模式发送需求，AI 生成跨文件变更方案后可打开 **Visual Diff Review** 逐块（Hunk-by-Hunk）勾选或拒绝修改；每次应用前自动创建快照，随时一键 **Rollback** 无损回滚。
+
+### 6. Git 工作流、点击行号看 Git Blame 与三路冲突合并
+- **点击行号即看 Git Blame**：在打开的任意 Git 仓库文件中，**鼠标左键直接点击编辑器左侧任意行号**，立即弹出该行的 **修改作者、邮箱、精确提交时间、Commit 说明**，并支持一键打开该次 Commit 的完整文件对比（Diff）！
+- **人性化分支切换与对比**：底部状态栏点击当前分支名即可呼出 **VCS Popup**，支持脏工作区 **Smart Checkout（自动暂存未提交修改 → 切换分支 → 自动恢复修改）**、跨分支差异对比以及可视化 Stash 管理。
+- **三栏可视化冲突解决器 (`Git → Resolve Merge Conflicts...`)**：遇到 Merge / Pull 冲突时打开左（Ours）/ 中（合并结果）/ 右（Theirs）三栏视图，支持逐块一键采纳左/右/双方或调用 **AI 智能合并冲突**。
+
+### 7. 内置 DataGrip 级数据库客户端（MySQL 置顶 + 连接串一键解析）
+- 点击左侧栏 **Database Client** 图标 → 点击 `+ New Connection`：
+  - **MySQL / MariaDB 位于第 1 位默认选中**（同时内置纯 Go PostgreSQL 与 SQLite 驱动，**零外部 JDBC 驱动下载**）。
+  - **一键粘贴 URL 自动填充**：在弹窗顶部的快速粘贴框直接粘贴 `jdbc:mysql://user:pass@host:3306/db`、`mysql://...`、Go DSN `user:pass@tcp(host:3306)/db` 或 `mysql -h ... -u ... -p...`，主机、端口、库名、账号密码全部自动解析填好！
+  - 连接后支持表结构树浏览、带表名/列名智能补全的 SQL 控制台、双击表格单元格直接改库、`EXPLAIN` 分析、AI 自然语言写 SQL，以及**右键数据表一键生成 Java JPA/Record、Python SQLAlchemy/Pydantic、Go Struct、TypeScript 代码**。
+
+### 8. 内置 Beyond Compare 全功能对比套件
+- 点击左侧栏 **Beyond Compare Suite** 图标（或菜单 `Tools → Beyond Compare Suite`）：
+  - **Folder Sync（文件夹递归对比与同步）**：对比左右两个目录的新增、缺失与内容差异文件，支持一键左→右或右→左同步覆盖。
+  - **Text Compare（双栏文本与剪贴板对比）**：支持忽略空白符差异与实时编辑合并。
+  - **Hex Compare（二进制十六进制对比）**：字节级双栏 Hex 偏移量与 ASCII 差异高亮。
+
+### 9. 常用快捷键速查表 (IntelliJ / PyCharm 兼容)
+
+| 功能操作 | Windows / Linux 快捷键 | macOS 快捷键 |
+| :--- | :--- | :--- |
+| **随处搜索 (Search Everywhere：类/文件/符号/操作)** | `Double Shift`（连按两次 Shift） | `Double Shift` |
+| **打开设置中心 (Maven / JDK / Python / Git)** | `Ctrl + Alt + S` 或 `Ctrl + ,` | `⌘ + ,` 或 `⌘ + ⌥ + S` |
+| **编辑器内联 AI 改写 / 生成代码** | `Ctrl + I` | `⌘ + I` |
+| **切换右侧 AI Studio 面板** | `Ctrl + Shift + I` | `⌘ + ⇧ + I` |
+| **按文件名快速跳转 (Go to File)** | `Ctrl + Shift + N` 或 `Ctrl + P` | `⌘ + ⇧ + O` 或 `⌘ + P` |
+| **跳转到类 / 跳转到符号** | `Ctrl + N` / `Ctrl + Alt + Shift + N` | `⌘ + O` / `⌘ + ⌥ + O` |
+| **命令面板 (Find Action)** | `Ctrl + Shift + P` / `Ctrl + Shift + A` | `⌘ + ⇧ + P` / `⌘ + ⇧ + A` |
+| **当前文件结构大纲 (File Structure)** | `Ctrl + F12` | `⌘ + F12` |
+| **最近打开的文件与工具窗口** | `Ctrl + E` | `⌘ + E` |
+| **跳转到定义 / 查找引用** | `Ctrl + Click` 或 `F12` / `Alt + F7` | `⌘ + Click` 或 `F12` / `⌥ + F7` |
+| **跨文件安全重命名重构 (Rename Symbol)** | `Shift + F6` | `⇧ + F6` |
+| **全局文件内容搜索与替换** | `Ctrl + Shift + F` | `⌘ + ⇧ + F` |
+| **返回上次编辑位置** | `Ctrl + Shift + Backspace` | `⌘ + ⇧ + Delete` |
+| **Git 拉取更新 / 提交面板 / 推送** | `Ctrl + T` / `Ctrl + K` / `Ctrl + Shift + K` | `⌘ + T` / `⌘ + K` / `⌘ + ⇧ + K` |
+| **新建文件 / 保存当前文件** | `Ctrl + Alt + N` / `Ctrl + S` | `⌘ + ⌥ + N` / `⌘ + S` |
+| **打开 / 收起内置终端 (Terminal)** | `` Ctrl + ` `` 或 `Alt + F12` | `` ⌘ + ` `` 或 `⌥ + F12` |
+| **运行当前选中配置 (Run)** | `Shift + F10` | `⌃ + R` |
+| **左右分屏编辑器** | `Ctrl + \` | `⌘ + \` |
+
+---
+
+## 四、超轻量级架构揭秘 (<100MB Architecture)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                     MASTERBRAIN Desktop / UltraLite                     │
+│  • 深色原生无白边沉浸式顶栏 + 按需懒加载代码分包 (首屏入口 JS 仅 233 KB) │
+│  • Monaco / XTerm / Beyond Compare / Database 仅在打开对应视图时按需加载 │
+│  • 单渲染进程 + 网络/存储服务进程内合并 + 状态栏一键 V8 GC 内存裁剪       │
+└───────────────────────────────────┬─────────────────────────────────────┘
+                                    │ Local Loopback HTTP / WebSocket + Token
+┌───────────────────────────────────▼─────────────────────────────────────┐
+│               MASTERBRAIN Native Core (Pure Go, CGO_ENABLED=0)          │
+│  • 实测常驻活跃内存仅 ~3.8–18 MB (48 MiB 软上限 + GC 50% 积极回收)       │
+│  • 多核并发符号索引 / 全局正则搜索 / 跨文件重命名引擎                     │
+│  • Git 引擎 + 行级 Blame + 三路冲突解析 + Win32 ConPTY / Unix PTY 终端   │
+│  • 纯 Go MySQL / PostgreSQL / SQLite 数据库驱动 + AI SSE 流式网关       │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 五、持续演进的自动化回归测试体系 (Regression Test Suite)
+
+本项目维护一套严格的五层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
+1. **静态门禁**：杜绝任何 Electron 不兼容的原生阻塞弹窗（`window.prompt / confirm / alert`）。
+2. **TypeScript 与懒加载分包门禁**：严格校验首屏包体积（`< 480 KB`）与 Monaco/XTerm 按需异步拆分。
+3. **四端交叉编译门禁**：每次构建自动校验 `windows/amd64`（含 Win32 ConPTY）、`darwin/arm64`、`darwin/amd64`、`linux/amd64` 零警告通过。
+4. **Go `-race` 全接口并发回归测试**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go)）：覆盖全部项目模板脚手架、Git 克隆/拉取/行级 Blame、Maven `settings.xml` 注入、MySQL URL 解析、AI 实时 `/models` 拉取与终端 PTY 退格编辑。
+5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js)）：真实启动桌面窗口模拟用户点击全流程并校验操作系统私有内存占用（`< 100 MB`）。
 
 ---
 
