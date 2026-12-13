@@ -5,7 +5,7 @@ import {
   X, Check, FileCode, Eye, ChevronDown, ChevronRight, Download, DownloadCloud, Upload, RefreshCw,
   Plus, GitMerge, Zap, Clock, AlertCircle, AlertTriangle, History, Wand2, ListChecks,
   Sun, Moon, StickyNote, ArrowLeft, ArrowRight, ArrowLeftRight, Radio, Trash2, Send, Crosshair,
-  ShieldCheck, Layers, MoreHorizontal, Rocket,
+  ShieldCheck, Layers, MoreHorizontal, Rocket, LayoutGrid,
 } from 'lucide-react';
 import { api, streamSSE } from './api/client';
 import { queueImportedTheme, queueLiveTemplates, queueSQLSchema } from './editor/monacoRegistry';
@@ -42,6 +42,7 @@ const GitCloneModal = lazy(() => import('./components/modals/GitCloneModal').the
 const NewProjectModal = lazy(() => import('./components/modals/NewProjectModal').then((m) => ({ default: m.NewProjectModal })));
 const IntelliJSettingsModal = lazy(() => import('./components/modals/IntelliJSettingsModal').then((m) => ({ default: m.IntelliJSettingsModal })));
 const RunConfigModal = lazy(() => import('./components/modals/RunConfigModal').then((m) => ({ default: m.RunConfigModal })));
+const FeatureMatrixModal = lazy(() => import('./components/modals/FeatureMatrixModal').then((m) => ({ default: m.FeatureMatrixModal })));
 
 type LeftTool = 'project' | 'git' | 'search' | 'structure' | 'bookmarks' | 'scratches' | 'plugins' | null;
 type RightTool = 'ai' | 'toolchain' | null;
@@ -246,17 +247,19 @@ export const App: React.FC = () => {
       root.setAttribute('data-theme', themeId);
     }
     // Sync Electron native window frame & Windows 10/11 titleBarOverlay colors!
-    const bgColor = !isDark ? '#f4f6fb' : themeId === 'islands-dark' ? '#0e1117' : '#14171e';
-    const symbolColor = !isDark ? '#1e2533' : '#cfd6e6';
+    const bgColor = !isDark ? '#f3f6fb' : themeId === 'islands-dark' ? '#0a0c10' : '#070a10';
+    const symbolColor = !isDark ? '#0f1724' : '#d8e6f3';
     window.jetlite?.setNativeTheme?.({ dark: isDark, bgColor, symbolColor }).catch(() => {});
   };
+
+  const [showFeatureMatrix, setShowFeatureMatrix] = useState(false);
 
   const cycleTheme = async () => {
     const order = ['darcula', 'islands-dark', 'intellij-light'];
     const labels: Record<string, string> = {
-      darcula: 'Islands Dark',
-      'islands-dark': 'Midnight Obsidian',
-      'intellij-light': 'Daylight Light',
+      darcula: 'Cyber Carbon (极简赛博碳黑)',
+      'islands-dark': 'Tactical Onyx (战术黑曜石)',
+      'intellij-light': 'Polar Cyber-Lab (极昼实验室)',
     };
     const next = order[(order.indexOf(theme) + 1) % order.length];
     setTheme(next);
@@ -1208,6 +1211,13 @@ export const App: React.FC = () => {
         setPluginsTab('doctor');
         setLeftTool('plugins');
         break;
+      case 'open-http-client':
+        setPluginsTab('http');
+        setLeftTool('plugins');
+        break;
+      case 'open-feature-hub':
+        setShowFeatureMatrix(true);
+        break;
       case 'command-palette': openEverywhere('actions'); break;
       case 'quick-open-file': openEverywhere('files'); break;
       case 'search-everywhere': openEverywhere('all'); break;
@@ -1468,20 +1478,34 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        {/* Center-Right: Search Everywhere + Authentic IntelliJ Run/Debug Configuration Widget */}
-        <div className="topbar-group" style={{ gap: 8 }}>
+        {/* Center: Command Search + 1-Click All-Features Hub */}
+        <div className="topbar-group" style={{ gap: 6 }}>
           <button
             className="search-trigger"
             onClick={() => openEverywhere('all')}
-            title={`Search Everywhere (${fmtShortcut('⇧⇧')}) · Command Palette (${fmtShortcut('⌘⇧P')})`}
+            title={`随处搜索 Search Everywhere (${fmtShortcut('⇧⇧')}) · 命令面板 (${fmtShortcut('⌘⇧P')})`}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Search size={13} /> Search Everywhere
+              <Search size={13} color="var(--accent-text)" />
+              <span>随处搜索 · Search Everywhere</span>
             </span>
             <span className="kbd">{fmtShortcut('⇧⇧')}</span>
           </button>
 
-          {/* IntelliJ-Style Top-Right Run Configuration Widget */}
+          <button
+            type="button"
+            className="cyber-hub-trigger"
+            data-testid="topbar-feature-hub-btn"
+            onClick={() => setShowFeatureMatrix(true)}
+            title="打开 MASTERBRAIN 全景功能矩阵（分类浏览与一键直达全部 30+ 模块）"
+          >
+            <LayoutGrid size={12.5} />
+            <span>功能中心</span>
+          </button>
+        </div>
+
+        {/* Right: Run/Debug Configuration Widget + Theme & Settings */}
+        <div className="topbar-group" style={{ gap: 7 }}>
           <div className="run-widget" style={{ position: 'relative' }} title="Run / Debug Configurations">
             {quickRunTargets.length === 0 ? (
               <button
@@ -1493,7 +1517,7 @@ export const App: React.FC = () => {
                   setRunConfigModal({ open: true, createNew: true });
                 }}
                 style={{
-                  height: 25,
+                  height: 24,
                   padding: '0 8px',
                   fontSize: 11.5,
                   color: 'var(--accent-text)',
@@ -1513,11 +1537,11 @@ export const App: React.FC = () => {
                   setOpenPopover(openPopover === 'run' ? null : 'run');
                 }}
                 style={{
-                  height: 25,
+                  height: 24,
                   padding: '0 8px',
                   fontSize: 11.5,
                   fontWeight: 500,
-                  maxWidth: 190,
+                  maxWidth: 195,
                   gap: 5,
                 }}
               >
@@ -1537,7 +1561,7 @@ export const App: React.FC = () => {
                   api(`/api/run/stop?taskId=${runLog.taskId}`, { method: 'POST' });
                 }}
               >
-                <Square size={12} fill="var(--red)" color="var(--red)" />
+                <Square size={11.5} fill="var(--red)" color="var(--red)" />
               </button>
             ) : (
               <button
@@ -1551,28 +1575,18 @@ export const App: React.FC = () => {
                   }
                 }}
               >
-                <Play size={13} fill="var(--green-bright)" color="var(--green-bright)" />
+                <Play size={12.5} fill="var(--green-bright)" color="var(--green-bright)" />
               </button>
             )}
           </div>
 
           <div className="toolbar-capsule">
-            <button className={`jb-widget ${activeTab?.kind === 'database' ? 'active' : ''}`} onClick={() => openSingletonTab('database', 'Database')} title="Database Client (MySQL / PostgreSQL / SQLite)">
-              <Database size={13.5} color="var(--orange)" />
-            </button>
-            <button className={`jb-widget ${activeTab?.kind === 'compare' ? 'active' : ''}`} onClick={() => openSingletonTab('compare', 'Beyond Compare')} title="Beyond Compare Suite">
-              <GitCompare size={13.5} color="var(--cyan)" />
-            </button>
-            <button className={`jb-widget ${rightTool === 'ai' ? 'active' : ''}`} onClick={() => setRightTool(rightTool === 'ai' ? null : 'ai')} title="AI Hub (DeepSeek / 豆包 / MiniMax / 千问 / Kimi / Claude / Codex / Antigravity)">
-              <Sparkles size={13.5} color="var(--accent-text)" />
-            </button>
-            <div className="topbar-divider" style={{ height: 14, margin: '0 2px' }} />
             <button
               className="jb-widget"
               onClick={cycleTheme}
-              title={`切换主题 (当前: ${theme === 'intellij-light' ? 'Daylight Light' : theme === 'islands-dark' ? 'Midnight Obsidian' : 'Darcula Dark'})`}
+              title={`切换外观主题 (当前: ${theme === 'intellij-light' ? 'Polar Cyber-Lab' : theme === 'islands-dark' ? 'Tactical Onyx' : 'Cyber Carbon'})`}
             >
-              {theme === 'intellij-light' ? <Sun size={13.5} color="var(--orange)" /> : <Moon size={13.5} color="var(--text-secondary)" />}
+              {theme === 'intellij-light' ? <Sun size={13.5} color="var(--orange)" /> : <Moon size={13.5} color="var(--accent-text)" />}
             </button>
             <button
               className="jb-widget"
@@ -1848,87 +1862,102 @@ export const App: React.FC = () => {
 
       {/* ==================== MAIN FLOATING ISLANDS CANVAS ==================== */}
       <div className="ide-main">
-        {/* Clean, Categorized JetBrains New UI Left Tool Window Rail */}
+        {/* Cyber-Minimalist Labeled Left Activity Dock — Zero Mystery Icons */}
         <div className="ide-rail ide-rail-left" style={{ position: 'relative' }}>
           <button className={`rail-btn ${leftTool === 'project' ? 'active' : ''}`} title="项目目录 (Project · Alt+1)" onClick={() => setLeftTool(leftTool === 'project' ? null : 'project')}>
-            <FolderOpen size={17} />
+            <FolderOpen size={15.5} />
+            <span className="rail-label">项目</span>
           </button>
           <button className={`rail-btn ${leftTool === 'git' ? 'active' : ''}`} title={`Git 提交与变更 (Commit · ${fmtShortcut('⌘K')})`} onClick={() => setLeftTool(leftTool === 'git' ? null : 'git')}>
-            <GitCommit size={17} />
+            <GitCommit size={15.5} />
+            <span className="rail-label">提交</span>
             {gitChangedCount > 0 && <span className="rail-badge">{gitChangedCount > 99 ? '99' : gitChangedCount}</span>}
           </button>
           <button className={`rail-btn ${leftTool === 'search' ? 'active' : ''}`} title={`全局搜索与替换 (${fmtShortcut('⌘⇧F')})`} onClick={() => setLeftTool(leftTool === 'search' ? null : 'search')}>
-            <Search size={17} />
+            <Search size={15.5} />
+            <span className="rail-label">搜索</span>
           </button>
-          <button className={`rail-btn ${leftTool === 'plugins' ? 'active' : ''}`} title="插件生态、环境体检与 .http 客户端" onClick={() => setLeftTool(leftTool === 'plugins' ? null : 'plugins')}>
-            <Puzzle size={17} />
+          <button className={`rail-btn ${leftTool === 'structure' ? 'active' : ''}`} title="代码结构大纲 (Structure)" onClick={() => setLeftTool(leftTool === 'structure' ? null : 'structure')}>
+            <ListTree size={15.5} />
+            <span className="rail-label">大纲</span>
+          </button>
+          <button className={`rail-btn ${leftTool === 'plugins' ? 'active' : ''}`} title="插件市场、环境体检与 .http 接口调试" onClick={() => setLeftTool(leftTool === 'plugins' ? null : 'plugins')}>
+            <Puzzle size={15.5} />
+            <span className="rail-label">插件</span>
           </button>
           <button
-            className={`rail-btn ${leftTool === 'structure' || leftTool === 'bookmarks' || leftTool === 'scratches' ? 'active' : ''}`}
-            title="更多视图 (大纲 / 书签 / 临时草稿)"
+            className={`rail-btn ${leftTool === 'bookmarks' || leftTool === 'scratches' ? 'active' : ''}`}
+            title="书签与临时草稿 (Bookmarks & Scratches)"
             onClick={(e) => {
               e.stopPropagation();
               setOpenPopover(openPopover === 'leftMore' ? null : 'leftMore');
             }}
           >
-            <MoreHorizontal size={16} />
+            <StickyNote size={15} />
+            <span className="rail-label">草稿</span>
           </button>
 
           {openPopover === 'leftMore' && (
             <div
               className="popover"
-              style={{ top: 156, left: 42, width: 205 }}
+              style={{ top: 205, left: 56, width: 215 }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div style={{ padding: '6px 9px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-                代码辅助视图
+              <div style={{ padding: '7px 10px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', fontFamily: 'var(--font-mono)', letterSpacing: '0.06em' }}>
+                AUXILIARY // 辅助视图
               </div>
-              <div style={{ padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('structure'); }}>
-                  <ListTree size={13} color="var(--accent-text)" /> 文件大纲 (Structure)
+              <div style={{ padding: 5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('scratches'); loadScratches(); }}>
+                  <StickyNote size={13} color="var(--orange)" /> 临时草稿 (Scratches SQL/HTTP)
                 </button>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('bookmarks'); }}>
                   <Bookmark size={13} color="var(--yellow)" /> 代码书签 (Bookmarks · F11)
                 </button>
-                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('scratches'); loadScratches(); }}>
-                  <StickyNote size={13} color="var(--orange)" /> 临时草稿 (Scratches)
+                <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('structure'); }}>
+                  <ListTree size={13} color="var(--accent-text)" /> 文件符号大纲 (Structure)
                 </button>
               </div>
             </div>
           )}
 
           <div style={{ flex: 1 }} />
+          <div className="rail-sep" />
+
           <button className={`rail-btn ${bottomTool === 'terminal' ? 'active' : ''}`} title={`内置终端 (Terminal · ${fmtShortcut('⌘`')})`} onClick={() => setBottomTool(bottomTool === 'terminal' ? null : 'terminal')}>
-            <TermIcon size={16} />
+            <TermIcon size={15} />
+            <span className="rail-label">终端</span>
+          </button>
+          <button className={`rail-btn ${bottomTool === 'gitlog' ? 'active' : ''}`} title="Git 提交图谱与分支管理 (Alt+9)" onClick={() => setBottomTool(bottomTool === 'gitlog' ? null : 'gitlog')}>
+            <GitBranch size={15} />
+            <span className="rail-label">分支</span>
           </button>
           <button className={`rail-btn ${bottomTool === 'problems' ? 'active' : ''}`} title="代码问题诊断 (Problems · Alt+6)" onClick={() => setBottomTool(bottomTool === 'problems' ? null : 'problems')}>
-            <AlertCircle size={16} />
-            {diagnostics.length > 0 && <span className="rail-badge" style={{ background: diagnostics.some((d) => d.severity === 'error') ? 'var(--red)' : 'var(--orange)' }}>{diagnostics.length}</span>}
-          </button>
-          <button className={`rail-btn ${bottomTool === 'gitlog' ? 'active' : ''}`} title="Git 提交图谱与分支 (Alt+9)" onClick={() => setBottomTool(bottomTool === 'gitlog' ? null : 'gitlog')}>
-            <GitBranch size={16} />
+            <AlertCircle size={15} />
+            <span className="rail-label">诊断</span>
+            {diagnostics.length > 0 && <span className="rail-badge" style={{ background: diagnostics.some((d) => d.severity === 'error') ? 'var(--red)' : 'var(--orange)', color: '#fff' }}>{diagnostics.length}</span>}
           </button>
           <button
             className={`rail-btn ${bottomTool === 'run' || bottomTool === 'ports' || bottomTool === 'todo' || bottomTool === 'usages' ? 'active' : ''}`}
-            title="更多底部工具 (运行输出 / 端口管理 / TODO / 引用查找)"
+            title="运行输出、端口管理、TODO 与引用查找"
             onClick={(e) => {
               e.stopPropagation();
               setOpenPopover(openPopover === 'bottomMore' ? null : 'bottomMore');
             }}
           >
-            <MoreHorizontal size={16} />
+            <MoreHorizontal size={15} />
+            <span className="rail-label">更多</span>
           </button>
 
           {openPopover === 'bottomMore' && (
             <div
               className="popover"
-              style={{ bottom: 10, left: 42, width: 220 }}
+              style={{ bottom: 10, left: 56, width: 225 }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div style={{ padding: '6px 9px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
-                运行与诊断工具
+              <div style={{ padding: '7px 10px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', fontFamily: 'var(--font-mono)', letterSpacing: '0.06em' }}>
+                RUNTIME // 运行与端口
               </div>
-              <div style={{ padding: 4, display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <div style={{ padding: 5, display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('run'); }}>
                   <Play size={13} color="var(--green-bright)" /> 运行控制台 (Run Output)
                 </button>
@@ -2210,124 +2239,162 @@ export const App: React.FC = () => {
             <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
               {!activeTab && (
                 <div className="welcome-canvas">
-                  {/* Ultra-HD MASTERBRAIN Brand Lockup */}
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12, textAlign: 'center' }}>
-                    <BrandLogo size={58} />
-                    <div>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                        <span
-                          style={{
-                            fontSize: 23,
-                            fontWeight: 800,
-                            letterSpacing: '0.07em',
-                            background: 'linear-gradient(92deg, #F8FAFC 0%, #93C5FD 55%, #C4B5FD 100%)',
-                            WebkitBackgroundClip: 'text',
-                            WebkitTextFillColor: 'transparent',
-                          }}
-                        >
-                          MASTERBRAIN
-                        </span>
-                        <span
-                          style={{
-                            fontSize: 10.5,
-                            fontWeight: 600,
-                            fontFamily: 'var(--font-mono)',
-                            padding: '1px 7px',
-                            borderRadius: 99,
-                            border: '1px solid var(--border-strong)',
-                            background: 'var(--bg-badge)',
-                            color: 'var(--accent-text)',
-                          }}
-                        >
-                          v2.0 · MIT · &lt;100MB
-                        </span>
+                  {/* Cyber-Minimalist Workstation Header */}
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 11, textAlign: 'center', maxWidth: 560 }}>
+                    <BrandLogo size={54} />
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                      <span className="cyber-tag">
+                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--green-bright)', boxShadow: '0 0 8px var(--green-bright)' }} />
+                        CORE &lt;100MB · PURE GO · MIT OPEN SOURCE
+                      </span>
+                      <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--text-primary)', marginTop: 2 }}>
+                        MASTERBRAIN
                       </div>
-                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginTop: 4 }}>
-                        下一代超轻量免费开源 AI 原生全栈 IDE · 完整兼容 IntelliJ · PyCharm · VS Code · Eclipse 生态
+                      <div style={{ fontSize: 12.2, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                        极简高能 AI 原生全栈工作站 · 融合 IntelliJ · PyCharm · DataGrip · Beyond Compare 核心能力
                       </div>
                     </div>
                   </div>
 
-                  {/* Clean 2x2 Primary Workflow Cards */}
+                  {/* Instant Omnibox Command Trigger */}
+                  <div
+                    className="welcome-command-bar"
+                    onClick={() => openEverywhere('all')}
+                    role="button"
+                    tabIndex={0}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
+                      <Search size={14} color="var(--accent-text)" />
+                      <span>搜索任意文件、类、方法或输入功能指令...</span>
+                    </span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span className="kbd">{fmtShortcut('⇧⇧')}</span>
+                    </span>
+                  </div>
+
+                  {/* 2x2 Primary HUD Launch Modules */}
                   <div className="welcome-grid">
                     <button className="welcome-tile" data-testid="welcome-new-project-btn" onClick={() => setShowNewProject(true)}>
-                      <div className="welcome-icon-well" style={{ background: 'rgba(56, 189, 248, 0.12)', borderColor: 'rgba(56, 189, 248, 0.28)' }}>
-                        <Rocket size={16} color="var(--cyan)" />
+                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(92, 232, 255, 0.35)' }}>
+                        <Rocket size={16} color="var(--accent-text)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>新建项目 (New Project)</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Java · Spring Boot · Python · Go · Web</div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>新建项目</span>
+                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-text)', opacity: 0.85 }}>NEW</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>Java · Spring Boot · Python · Go · Web</div>
                       </div>
                     </button>
 
                     <button className="welcome-tile" onClick={() => openWorkspaceFolder()}>
-                      <div className="welcome-icon-well" style={{ background: 'rgba(224, 176, 82, 0.1)', borderColor: 'rgba(224, 176, 82, 0.22)' }}>
+                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(247, 201, 72, 0.32)', background: 'rgba(247, 201, 72, 0.07)' }}>
                         <FolderOpen size={16} color="var(--yellow)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>打开工程 (Open Folder)</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>.idea · .vscode · pom.xml · pyproject</div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>打开本地工程</span>
+                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>{fmtShortcut('⌘O')}</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>.idea · .vscode · Eclipse · pom.xml</div>
                       </div>
                     </button>
 
                     <button className="welcome-tile" data-testid="welcome-git-clone-btn" onClick={() => setShowGitClone(true)}>
-                      <div className="welcome-icon-well" style={{ background: 'var(--accent-soft)', borderColor: 'rgba(59, 124, 246, 0.28)' }}>
-                        <DownloadCloud size={16} color="var(--accent-text)" />
+                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(25, 240, 160, 0.32)', background: 'rgba(25, 240, 160, 0.07)' }}>
+                        <DownloadCloud size={16} color="var(--green-bright)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>从 Git 克隆 (Clone / Pull)</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>HTTPS / SSH / Token 一键拉取</div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>从 Git 克隆 / 拉取</span>
+                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--green-bright)', opacity: 0.85 }}>VCS</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>HTTPS / SSH / Token 一键拉取工程</div>
                       </div>
                     </button>
 
                     <button className="welcome-tile" onClick={() => openMigrate('auto')}>
-                      <div className="welcome-icon-well" style={{ background: 'rgba(167, 139, 250, 0.12)', borderColor: 'rgba(167, 139, 250, 0.28)' }}>
-                        <Layers size={16} color="#a78bfa" />
+                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(255, 159, 46, 0.32)', background: 'rgba(255, 159, 46, 0.07)' }}>
+                        <Layers size={16} color="var(--orange)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontWeight: 600, fontSize: 12.5 }}>一键导入现有 IDE 生态</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>IntelliJ / VS Code / Eclipse 配置与插件</div>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>一键导入现有 IDE</span>
+                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--orange)', opacity: 0.9 }}>SYNC</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>IntelliJ / PyCharm / VS Code / Eclipse</div>
                       </div>
                     </button>
                   </div>
 
-                  {/* Compact Categorized Quick Tools Strip */}
-                  <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap', justifyContent: 'center' }}>
-                    <button className="btn btn-sm" onClick={() => openSingletonTab('database', 'Database')}>
-                      <Database size={12} color="var(--orange)" /> Database (MySQL / PG / SQLite)
+                  {/* 3x2 Categorized Core Suites Quick-Access Grid */}
+                  <div className="cyber-suite-strip">
+                    <button className="cyber-suite-btn" onClick={() => openSingletonTab('database', 'Database')}>
+                      <Database size={13} color="var(--orange)" />
+                      <span>数据库 (MySQL / PG)</span>
                     </button>
-                    <button className="btn btn-sm" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
-                      <GitCompare size={12} color="var(--cyan)" /> Beyond Compare 对比
+                    <button className="cyber-suite-btn" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
+                      <GitCompare size={13} color="var(--cyan)" />
+                      <span>Beyond Compare 对比</span>
                     </button>
-                    <button className="btn btn-sm" onClick={() => { setSettingsSection('maven'); setShowSettings(true); }}>
-                      <Settings size={12} color="var(--accent-text)" /> Settings &amp; Maven 配置
+                    <button className="cyber-suite-btn" onClick={() => { setSettingsSection('maven'); setShowSettings(true); }}>
+                      <Settings size={13} color="var(--accent-text)" />
+                      <span>设置 &amp; Maven 配置</span>
                     </button>
-                    <button className="btn btn-sm" onClick={() => openEverywhere('all')}>
-                      <Search size={12} color="var(--text-secondary)" /> Search Everywhere ({fmtShortcut('⇧⇧')})
+                    <button className="cyber-suite-btn" onClick={() => setRunConfigModal({ open: true, createNew: true })}>
+                      <Play size={13} color="var(--green-bright)" />
+                      <span>新建运行配置 (Run)</span>
+                    </button>
+                    <button className="cyber-suite-btn" onClick={() => setBottomTool('terminal')}>
+                      <TermIcon size={13} color="var(--green-bright)" />
+                      <span>内置终端 (Terminal)</span>
+                    </button>
+                    <button
+                      className="cyber-suite-btn"
+                      style={{ borderColor: 'rgba(92, 232, 255, 0.32)', color: 'var(--accent-text)' }}
+                      onClick={() => setShowFeatureMatrix(true)}
+                    >
+                      <LayoutGrid size={13} color="var(--accent-text)" />
+                      <span>全部 30+ 功能矩阵</span>
                     </button>
                   </div>
 
                   {recentWorkspaces.length > 0 && (
-                    <div style={{
-                      width: '100%', maxWidth: 520,
-                      border: '1px solid var(--border)', borderRadius: 11, padding: '8px 8px',
-                      background: 'var(--bg-panel)',
-                    }}>
-                      <div style={{
-                        fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)',
-                        marginBottom: 4, paddingLeft: 8, textTransform: 'uppercase', letterSpacing: '0.06em',
-                      }}>
-                        Recent Projects
+                    <div
+                      style={{
+                        width: '100%',
+                        maxWidth: 560,
+                        border: '1px solid var(--border-strong)',
+                        borderRadius: 8,
+                        padding: '8px',
+                        background: 'var(--bg-panel)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          fontFamily: 'var(--font-mono)',
+                          color: 'var(--text-muted)',
+                          marginBottom: 4,
+                          paddingLeft: 8,
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.08em',
+                        }}
+                      >
+                        RECENT WORKSPACES // 最近工程
                       </div>
                       {recentWorkspaces.slice(0, 4).map((w) => {
                         const rName = w.split(/[\\/]/).pop() || w;
                         return (
                           <div key={w} className="tree-row" style={{ height: 30, paddingLeft: 8 }} onClick={() => openWorkspaceFolder(w)}>
-                            <span className="project-monogram" style={{ width: 18, height: 18, fontSize: 9, borderRadius: 5 }}>
+                            <span className="project-monogram" style={{ width: 18, height: 18, fontSize: 9, borderRadius: 4 }}>
                               {rName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'PR'}
                             </span>
                             <span style={{ fontWeight: 500, fontSize: 12 }}>{rName}</span>
-                            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '58%' }}>{w}</span>
+                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '58%' }}>
+                              {w}
+                            </span>
                           </div>
                         );
                       })}
@@ -2887,19 +2954,30 @@ export const App: React.FC = () => {
           </>
         )}
 
-        {/* Right Tool Window Rail */}
+        {/* Cyber-Minimalist Labeled Right Activity Dock */}
         <div className="ide-rail ide-rail-right">
-          <button className={`rail-btn ${rightTool === 'ai' ? 'active' : ''}`} title="AI Assistant (Claude / Codex / Antigravity)" onClick={() => setRightTool(rightTool === 'ai' ? null : 'ai')}>
-            <Sparkles size={17} />
+          <button className={`rail-btn ${rightTool === 'ai' ? 'active' : ''}`} title="AI 原生编程工作台 (DeepSeek / 豆包 / MiniMax / Claude / Codex / Antigravity)" onClick={() => setRightTool(rightTool === 'ai' ? null : 'ai')}>
+            <Sparkles size={15.5} />
+            <span className="rail-label">AI智脑</span>
           </button>
-          <button className={`rail-btn ${rightTool === 'toolchain' ? 'active' : ''}`} title="Maven / Gradle / Python / Run / LSP" onClick={() => setRightTool(rightTool === 'toolchain' ? null : 'toolchain')}>
-            <Hammer size={17} />
+          <button className={`rail-btn ${rightTool === 'toolchain' ? 'active' : ''}`} title="Maven / Gradle / Python 构建与虚拟环境" onClick={() => setRightTool(rightTool === 'toolchain' ? null : 'toolchain')}>
+            <Hammer size={15.5} />
+            <span className="rail-label">构建</span>
           </button>
-          <button className={`rail-btn ${activeTab?.kind === 'database' ? 'active' : ''}`} title="Database Explorer" onClick={() => openSingletonTab('database', 'Database')}>
-            <Database size={17} />
+          <button className={`rail-btn ${activeTab?.kind === 'database' ? 'active' : ''}`} title="Database Client (MySQL / PostgreSQL / SQLite)" onClick={() => openSingletonTab('database', 'Database')}>
+            <Database size={15.5} />
+            <span className="rail-label">数据库</span>
           </button>
-          <button className={`rail-btn ${activeTab?.kind === 'compare' ? 'active' : ''}`} title="Beyond Compare" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
-            <GitCompare size={17} />
+          <button className={`rail-btn ${activeTab?.kind === 'compare' ? 'active' : ''}`} title="Beyond Compare 文件/文件夹/Hex对比套件" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
+            <GitCompare size={15.5} />
+            <span className="rail-label">对比</span>
+          </button>
+
+          <div className="rail-sep" />
+
+          <button className={`rail-btn ${showFeatureMatrix ? 'active' : ''}`} title="全景功能中心 (分类查找全部 30+ 功能)" onClick={() => setShowFeatureMatrix(true)}>
+            <LayoutGrid size={15} />
+            <span className="rail-label">全景</span>
           </button>
         </div>
       </div>
@@ -3243,6 +3321,14 @@ export const App: React.FC = () => {
             fontSize={fontSize}
             onClose={() => setVisualAiReview((p) => ({ ...p, open: false }))}
             onApplied={handleVisualPlanApplied}
+          />
+        )}
+
+        {showFeatureMatrix && (
+          <FeatureMatrixModal
+            open={showFeatureMatrix}
+            onClose={() => setShowFeatureMatrix(false)}
+            onAction={handleAction}
           />
         )}
       </Suspense>

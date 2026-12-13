@@ -416,8 +416,8 @@ function createWindow() {
     ? {
         titleBarStyle: 'hidden',
         titleBarOverlay: {
-          color: '#14171e',
-          symbolColor: '#cfd6e6',
+          color: '#070a10',
+          symbolColor: '#d8e6f3',
           height: 29,
         },
         autoHideMenuBar: true,
@@ -438,7 +438,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 620,
     title: 'MASTERBRAIN',
-    backgroundColor: '#0e1015',
+    backgroundColor: '#05070b',
     icon: fs.existsSync(winIcon64) ? winIcon64 : path.join(__dirname, 'assets', 'icon.png'),
     ...frameOpts,
     webPreferences: {

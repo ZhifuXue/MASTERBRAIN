@@ -709,7 +709,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           <select
             className="select"
             data-testid="ai-provider-select"
-            style={{ flex: 1, height: 27, fontSize: 12, fontWeight: 500 }}
+            style={{ flex: 1, minWidth: 0, height: 27, fontSize: 12, fontWeight: 500 }}
             value={providerId}
             onChange={(e) => setProviderId(e.target.value)}
           >

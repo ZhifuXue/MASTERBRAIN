@@ -79,19 +79,19 @@ def generate_masterbrain_icons(out_dir: str):
         return layer
 
     left_pts = [(sc(14), sc(49.2)), (sc(14), sc(17.5)), (sc(16.6), sc(16.5)), (sc(32), sc(30.5)), (sc(27.6), sc(35.1)), (sc(20.5), sc(28.6)), (sc(20.5), sc(49.2))]
-    img = Image.alpha_composite(img, fill_poly_gradient(left_pts, (103, 232, 249, 255), (56, 189, 248, 255), (59, 130, 246, 255)))
+    img = Image.alpha_composite(img, fill_poly_gradient(left_pts, (124, 243, 255, 255), (0, 210, 238, 255), (2, 132, 199, 255)))
 
     right_pts = [(sc(50), sc(49.2)), (sc(50), sc(17.5)), (sc(47.4), sc(16.5)), (sc(32), sc(30.5)), (sc(36.4), sc(35.1)), (sc(43.5), sc(28.6)), (sc(43.5), sc(49.2))]
-    img = Image.alpha_composite(img, fill_poly_gradient(right_pts, (192, 132, 252, 255), (129, 140, 248, 255), (79, 140, 255, 255)))
+    img = Image.alpha_composite(img, fill_poly_gradient(right_pts, (226, 242, 255, 255), (56, 189, 248, 255), (3, 105, 161, 255)))
 
     bridge_pts = [(sc(23.2), sc(22.6)), (sc(32), sc(31.2)), (sc(40.8), sc(22.6)), (sc(43.6), sc(26.2)), (sc(32), sc(37.4)), (sc(20.4), sc(26.2))]
-    img = Image.alpha_composite(img, fill_poly_gradient(bridge_pts, (236, 254, 255, 255), (103, 232, 249, 255), (96, 165, 250, 255)))
+    img = Image.alpha_composite(img, fill_poly_gradient(bridge_pts, (255, 255, 255, 255), (124, 243, 255, 255), (0, 210, 238, 255)))
 
     diamond_pts = [(sc(32), sc(11.3)), (sc(36.8), sc(16.1)), (sc(32), sc(20.9)), (sc(27.2), sc(16.1))]
-    img = Image.alpha_composite(img, fill_poly_gradient(diamond_pts, (255, 255, 255, 255), (165, 243, 252, 255), (56, 189, 248, 255)))
+    img = Image.alpha_composite(img, fill_poly_gradient(diamond_pts, (167, 255, 222, 255), (25, 240, 160, 255), (14, 168, 110, 255)))
 
     bar = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(bar).rounded_rectangle([sc(26), sc(45.5), sc(38), sc(49.0)], radius=sc(1.75), fill=(103, 232, 249, 240))
+    ImageDraw.Draw(bar).rounded_rectangle([sc(25.5), sc(45.5), sc(38.5), sc(48.8)], radius=sc(1.6), fill=(92, 232, 255, 248))
     img = Image.alpha_composite(img, bar)
 
     icon_1024 = img.resize((1024, 1024), Image.Resampling.LANCZOS)

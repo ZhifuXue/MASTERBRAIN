@@ -93,6 +93,11 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       if (totalColdMB > 100) {
         throw new Error(`Cold-boot memory exceeded 100MB target: ${totalColdMB}MB`);
       }
+      if (process.env.MASTERBRAIN_CAPTURE_DIR) {
+        fs.mkdirSync(process.env.MASTERBRAIN_CAPTURE_DIR, { recursive: true });
+        const shot = await mainWindow.webContents.capturePage();
+        fs.writeFileSync(path.join(process.env.MASTERBRAIN_CAPTURE_DIR, '01-welcome-cyber.png'), shot.toPNG());
+      }
     });
 
     // TC-082: File -> New Project Wizard (Java Maven)
@@ -204,9 +209,8 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
       await waitForSelector('[data-testid="menu-action-new-file"]');
       await evalInPage(`document.querySelector('[data-testid="menu-action-new-file"]').click()`);
-      await waitForSelector('.modal-box input');
-      // Close modal via Escape / backdrop
-      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await waitForSelector('[data-testid="new-item-name-input"]');
+      await evalInPage(`document.querySelectorAll('.modal-backdrop').forEach((b) => b.click())`);
       await sleep(150);
     });
 
@@ -215,8 +219,8 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
       await waitForSelector('[data-testid="menu-action-git-clone"]');
       await evalInPage(`document.querySelector('[data-testid="menu-action-git-clone"]').click()`);
-      await waitForSelector('.modal-box');
-      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await waitForSelector('[data-testid="git-clone-url-input"]');
+      await evalInPage(`document.querySelectorAll('.modal-backdrop').forEach((b) => b.click())`);
       await sleep(150);
     });
 
@@ -290,6 +294,28 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       if (stillOpen) {
         throw new Error('Closing the last terminal tab respawned instead of closing the bottom panel!');
       }
+    });
+
+    // TC-092: Cyber-Minimalist Labeled Activity Docks & 1-Click Categorized Feature Matrix Hub
+    await step('TC-092', 'Labeled Activity Docks & 1-Click All-Features Matrix Hub', async () => {
+      const labelCount = await evalInPage(`document.querySelectorAll('.ide-rail .rail-label').length`);
+      if (labelCount < 12) {
+        throw new Error(`Expected >=12 labeled activity dock buttons across left & right rails, got ${labelCount}`);
+      }
+      await waitForSelector('[data-testid="topbar-feature-hub-btn"]');
+      await evalInPage(`document.querySelector('[data-testid="topbar-feature-hub-btn"]').click()`);
+      await waitForSelector('[data-testid="feature-matrix-modal"]', 6000);
+      const cardCount = await evalInPage(`document.querySelectorAll('.cyber-feature-card').length`);
+      if (cardCount < 25) {
+        throw new Error(`Expected >=25 categorized feature cards in FeatureMatrixModal, got ${cardCount}`);
+      }
+      if (process.env.MASTERBRAIN_CAPTURE_DIR) {
+        await sleep(180);
+        const shot = await mainWindow.webContents.capturePage();
+        fs.writeFileSync(path.join(process.env.MASTERBRAIN_CAPTURE_DIR, '02-feature-hub-cyber.png'), shot.toPNG());
+      }
+      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await sleep(150);
     });
 
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors

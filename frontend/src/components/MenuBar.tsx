@@ -213,6 +213,12 @@ export const MenuBar: React.FC<MenuBarProps> = ({
           icon: <Settings size={13} color="var(--orange)" />,
         },
         { type: 'sep' },
+        {
+          id: 'open-feature-hub',
+          label: '全景功能矩阵 (All Features & Tools Hub...)',
+          accent: true,
+          icon: <Sparkles size={13} color="var(--accent-text)" />,
+        },
         { id: 'open-migrate', label: '一键迁移 IntelliJ / VS Code / Eclipse 配置与插件...' },
         { id: 'open-marketplace', label: '插件市场 (JetBrains & Open VSX Marketplace)...' },
         { type: 'sep' },
@@ -259,8 +265,13 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       label: 'View',
       items: [
         {
+          id: 'open-feature-hub',
+          label: '打开全景功能矩阵 (Command & Feature Hub)',
+          accent: true,
+        },
+        {
           id: 'cycle-theme',
-          label: `切换外观主题 (当前: ${theme === 'intellij-light' ? '亮色 Daylight' : theme === 'islands-dark' ? '黑曜石 Obsidian' : '暗黑 Darcula'})`,
+          label: `切换外观主题 (当前: ${theme === 'intellij-light' ? '极昼实验室 Polar Light' : theme === 'islands-dark' ? '战术黑曜石 Onyx' : '赛博极简碳黑 Cyber Carbon'})`,
         },
         { id: 'toggle-split', label: '左右分屏编辑器 (Split Editor Right)', shortcut: fmtShortcut('⌘\\') },
         { id: 'toggle-project', label: '显示 / 隐藏左侧项目树 (Project)', shortcut: 'Alt+1' },
@@ -282,10 +293,10 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       }}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Ultra-HD MASTERBRAIN Brand Mark */}
-      <div className="menubar-brand" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 4 }}>
+      {/* Ultra-HD MASTERBRAIN Cyber-Minimalist Brand Mark */}
+      <div className="menubar-brand" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 5 }}>
         <BrandLogo size={17} />
-        <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.07em', color: 'var(--text-primary)' }}>
+        <span style={{ fontSize: 10.8, fontWeight: 800, letterSpacing: '0.11em', color: 'var(--text-primary)' }}>
           MASTERBRAIN
         </span>
       </div>

@@ -41,4 +41,5 @@
 - **TC-088**: `Database → New Connection` lists `MySQL / MariaDB` (`mysql`) as `#1` first option & default selected driver, and pasting a `jdbc:mysql://...` URL auto-fills Host, Port, Database, Username, and Password.
 - **TC-089**: `AI Hub` live model dropdown (`ai-model-dropdown-trigger`) opens searchable live/preset models list, and clicking `官网` (`ai-open-console-btn`) routes external `https://` URL to OS default browser handler (`shell:openExternal`).
 - **TC-090**: `Terminal` opens XTerm cleanly, and clicking `×` on the last terminal tab closes the bottom terminal panel (`onClosePanel`) instead of respawning an undeletable tab.
-- **TC-091**: Memory Footprint Gate — Total Private Working Set (`Go Core activeMB + Electron Private Working Set MB`) after GC trim stays `< 100 MB`.
+- **TC-091**: Memory Footprint Gate — Total Private Working Set (`Go Core activeMB + Electron Private Working Set MB`) after GC trim stays `< 100 MB` on cold boot and zero console errors occur across all workflows.
+- **TC-092**: Cyber-Minimalist Labeled Activity Docks & Categorized Feature Hub — left & right docks render explicit Chinese micro-labels (`.rail-label`), and clicking `[data-testid="topbar-feature-hub-btn"]` opens `[data-testid="feature-matrix-modal"]` with 25+ searchable, categorized IDE capabilities.

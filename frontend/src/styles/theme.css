@@ -1,120 +1,133 @@
 :root,
 [data-theme="darcula"] {
-  /* Flagship JetBrains Islands Dark — Optical 5-Layer Slate Elevation */
-  --bg-canvas: #0e1015;
-  --bg-canvas-glow: radial-gradient(ellipse 75% 38% at 50% -12%, rgba(76, 134, 248, 0.085), transparent 72%);
-  --bg-root: #0e1015;
-  --bg-toolbar: rgba(20, 23, 30, 0.88);
+  /* MASTERBRAIN Cyber-Minimalist Carbon — Precision Obsidian & Ice-Cyan Architecture */
+  --bg-canvas: #05070b;
+  --bg-canvas-glow:
+    radial-gradient(ellipse 68% 32% at 50% -10%, rgba(0, 229, 255, 0.085), transparent 72%),
+    radial-gradient(ellipse 42% 28% at 92% 106%, rgba(25, 240, 160, 0.035), transparent 72%);
+  --bg-root: #05070b;
+  --bg-toolbar: rgba(7, 10, 16, 0.94);
   --bg-rail: transparent;
-  --bg-island: linear-gradient(180deg, #1b1e25 0%, #171a20 100%);
-  --bg-panel: #191c23;
-  --bg-panel-alt: #20242d;
-  --bg-editor: #15171c;
-  --bg-input: #111318;
-  --bg-hover: rgba(255, 255, 255, 0.06);
-  --bg-active: rgba(59, 124, 246, 0.24);
-  --bg-active-solid: #2b4a82;
-  --bg-active-soft: rgba(59, 124, 246, 0.14);
-  --bg-tab-active: #1d212a;
-  --bg-badge: rgba(255, 255, 255, 0.07);
-  --bg-popover: rgba(27, 31, 40, 0.92);
+  --bg-island: linear-gradient(180deg, #0b1018 0%, #080c13 100%);
+  --bg-panel: #0a0f17;
+  --bg-panel-alt: #0f1622;
+  --bg-elevated: #0d131e;
+  --bg-editor: #06090f;
+  --bg-input: #05080d;
+  --bg-hover: rgba(124, 232, 255, 0.065);
+  --bg-active: rgba(0, 210, 238, 0.16);
+  --bg-active-solid: #0a3c52;
+  --bg-active-soft: rgba(0, 210, 238, 0.105);
+  --bg-tab-active: #0e1521;
+  --bg-badge: rgba(148, 210, 240, 0.075);
+  --bg-popover: rgba(9, 13, 21, 0.96);
 
-  --border: rgba(255, 255, 255, 0.068);
-  --border-strong: rgba(255, 255, 255, 0.125);
-  --island-border: rgba(255, 255, 255, 0.075);
-  --island-shadow: 0 6px 24px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.048);
-  --popover-shadow: 0 22px 54px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --border: rgba(140, 195, 230, 0.082);
+  --border-strong: rgba(140, 205, 240, 0.165);
+  --island-border: rgba(92, 232, 255, 0.11);
+  --island-shadow: 0 10px 30px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(180, 246, 255, 0.055);
+  --popover-shadow: 0 24px 60px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(92, 232, 255, 0.16), inset 0 1px 0 rgba(200, 250, 255, 0.08);
 
-  --text-primary: #e8ebf0;
-  --text-secondary: #98a0b0;
-  --text-muted: #636b7c;
+  --text-primary: #eaf2f8;
+  --text-secondary: #8b9bb0;
+  --text-muted: #536276;
 
-  /* Disciplined JetBrains Semantic Palette (No Purple on Dark) */
-  --accent: #3b7cf6;
-  --accent-hover: #518df8;
-  --accent-text: #78abff;
-  --accent-soft: rgba(59, 124, 246, 0.16);
-  --green: #4d9a5c;
-  --green-bright: #5ec26e;
-  --green-soft: rgba(94, 194, 110, 0.15);
-  --red: #ec5b67;
-  --red-soft: rgba(236, 91, 103, 0.15);
-  --orange: #e0914d;
-  --yellow: #e0b052;
-  --cyan: #4fc0cf;
-  --git-modified: #6ba5fa;
-  --git-added: #62c472;
-  --git-deleted: #858d9e;
+  /* Precision Cyber-Minimalist Signal Palette (Zero Muddy Purple) */
+  --accent: #00c8e6;
+  --accent-hover: #24e3ff;
+  --accent-text: #5ce8ff;
+  --accent-soft: rgba(0, 200, 230, 0.14);
+  --green: #0ea86e;
+  --green-bright: #19f0a0;
+  --green-soft: rgba(25, 240, 160, 0.13);
+  --red: #ff496c;
+  --red-soft: rgba(255, 73, 108, 0.14);
+  --orange: #ff9f2e;
+  --yellow: #f7c948;
+  --cyan: #38f2ff;
+  --git-modified: #4cc9ff;
+  --git-added: #19f0a0;
+  --git-deleted: #7a8a9e;
 
-  --radius-island: 11px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --island-gap: 6px;
+  --laser-line: linear-gradient(90deg, transparent 0%, rgba(0, 229, 255, 0.34) 50%, transparent 100%);
+  --reticle-color: rgba(92, 232, 255, 0.55);
+
+  --radius-island: 9px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --island-gap: 5px;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
 
-  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
 }
 
 [data-theme="islands-dark"] {
-  /* Midnight Obsidian Pro */
-  --bg-canvas: #090b0f;
-  --bg-canvas-glow: radial-gradient(ellipse 70% 35% at 50% -10%, rgba(79, 192, 207, 0.07), transparent 70%);
-  --bg-root: #090b0f;
-  --bg-toolbar: rgba(14, 17, 23, 0.9);
-  --bg-island: linear-gradient(180deg, #14171e 0%, #11141a 100%);
-  --bg-panel: #13161d;
-  --bg-panel-alt: #191d26;
-  --bg-editor: #101218;
-  --bg-input: #0b0d12;
-  --bg-tab-active: #181c25;
-  --bg-popover: rgba(20, 24, 32, 0.94);
-  --island-border: rgba(255, 255, 255, 0.07);
+  /* Tactical Onyx Stealth — Graphite & Cyber-Amber Trim */
+  --bg-canvas: #07080b;
+  --bg-canvas-glow:
+    radial-gradient(ellipse 66% 30% at 50% -10%, rgba(247, 201, 72, 0.06), transparent 70%),
+    radial-gradient(ellipse 45% 28% at 10% 105%, rgba(0, 200, 230, 0.04), transparent 70%);
+  --bg-root: #07080b;
+  --bg-toolbar: rgba(10, 12, 16, 0.95);
+  --bg-island: linear-gradient(180deg, #10131a 0%, #0c0e14 100%);
+  --bg-panel: #0e1118;
+  --bg-panel-alt: #141923;
+  --bg-elevated: #131720;
+  --bg-editor: #090b10;
+  --bg-input: #07090d;
+  --bg-tab-active: #151a24;
+  --bg-popover: rgba(13, 16, 23, 0.96);
+  --island-border: rgba(255, 255, 255, 0.085);
+  --laser-line: linear-gradient(90deg, transparent 0%, rgba(247, 201, 72, 0.28) 50%, transparent 100%);
 }
 
 [data-theme="intellij-light"] {
-  /* Crisp Architectural Daylight Islands */
-  --bg-canvas: #e6eaf2;
-  --bg-canvas-glow: radial-gradient(ellipse 80% 40% at 50% -10%, rgba(59, 124, 246, 0.07), transparent 70%);
-  --bg-root: #e6eaf2;
-  --bg-toolbar: rgba(244, 246, 251, 0.9);
-  --bg-island: linear-gradient(180deg, #ffffff 0%, #fcfdff 100%);
+  /* Polar Cyber-Lab Daylight — Cool Architectural Titanium & Deep Ocean Cyan */
+  --bg-canvas: #e7edf5;
+  --bg-canvas-glow: radial-gradient(ellipse 80% 36% at 50% -10%, rgba(2, 132, 199, 0.075), transparent 70%);
+  --bg-root: #e7edf5;
+  --bg-toolbar: rgba(243, 246, 251, 0.94);
+  --bg-island: linear-gradient(180deg, #ffffff 0%, #fafcff 100%);
   --bg-panel: #ffffff;
-  --bg-panel-alt: #f3f5fa;
+  --bg-panel-alt: #f1f5fb;
+  --bg-elevated: #ffffff;
   --bg-editor: #ffffff;
-  --bg-input: #f4f6fb;
-  --bg-hover: rgba(15, 28, 56, 0.055);
-  --bg-active: rgba(59, 124, 246, 0.14);
-  --bg-active-solid: #3574f0;
-  --bg-active-soft: rgba(59, 124, 246, 0.11);
-  --bg-tab-active: #eef3ff;
-  --bg-badge: rgba(15, 28, 56, 0.07);
-  --bg-popover: rgba(255, 255, 255, 0.96);
+  --bg-input: #f3f6fb;
+  --bg-hover: rgba(14, 30, 62, 0.055);
+  --bg-active: rgba(2, 132, 199, 0.13);
+  --bg-active-solid: #0284c7;
+  --bg-active-soft: rgba(2, 132, 199, 0.095);
+  --bg-tab-active: #edf5fc;
+  --bg-badge: rgba(14, 30, 62, 0.065);
+  --bg-popover: rgba(255, 255, 255, 0.97);
 
-  --border: #dfe4ee;
-  --border-strong: #c6cddb;
-  --island-border: #d5dce9;
-  --island-shadow: 0 2px 10px rgba(16, 29, 54, 0.055), 0 1px 2px rgba(16, 29, 54, 0.04);
-  --popover-shadow: 0 18px 42px rgba(16, 29, 54, 0.16), 0 0 0 1px #d1d8e6;
+  --border: #d9e1ec;
+  --border-strong: #bfcbe0;
+  --island-border: #cfd9e7;
+  --island-shadow: 0 3px 12px rgba(15, 28, 54, 0.06), 0 1px 2px rgba(15, 28, 54, 0.04);
+  --popover-shadow: 0 20px 44px rgba(15, 28, 54, 0.16), 0 0 0 1px #c7d3e4;
 
-  --text-primary: #141923;
-  --text-secondary: #515a6e;
-  --text-muted: #848ea3;
-  --accent: #316fe8;
-  --accent-hover: #245fd6;
-  --accent-text: #245fd6;
-  --accent-soft: rgba(49, 111, 232, 0.12);
-  --green: #1f8a3d;
-  --green-bright: #1c9640;
-  --green-soft: rgba(28, 150, 64, 0.12);
-  --red: #d93846;
-  --red-soft: rgba(217, 56, 70, 0.11);
-  --orange: #c96a1b;
-  --yellow: #a37100;
-  --cyan: #0b7b8a;
-  --git-modified: #1f65d6;
-  --git-added: #1d8a3d;
-  --git-deleted: #7a8396;
+  --text-primary: #0f1724;
+  --text-secondary: #4b586e;
+  --text-muted: #7d8ba1;
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-text: #0369a1;
+  --accent-soft: rgba(2, 132, 199, 0.11);
+  --green: #059669;
+  --green-bright: #047857;
+  --green-soft: rgba(5, 150, 105, 0.11);
+  --red: #dc2626;
+  --red-soft: rgba(220, 38, 38, 0.1);
+  --orange: #c25e00;
+  --yellow: #9a6700;
+  --cyan: #0e7490;
+  --git-modified: #0284c7;
+  --git-added: #059669;
+  --git-deleted: #64748b;
+  --laser-line: linear-gradient(90deg, transparent 0%, rgba(2, 132, 199, 0.25) 50%, transparent 100%);
+  --reticle-color: rgba(2, 132, 199, 0.45);
 }
 
 * {
@@ -132,7 +145,8 @@ html, body, #root {
   font-family: var(--font-ui);
   font-size: 13px;
   line-height: 1.42;
-  letter-spacing: -0.008em;
+  letter-spacing: -0.006em;
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   user-select: none;
@@ -142,23 +156,30 @@ input, textarea, select, code, pre, .selectable {
   user-select: text;
 }
 
-/* Ultra-refined macOS-style thin scrollbars */
+/* Precision Razor-Thin Scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(145, 155, 176, 0.22);
+  background: rgba(130, 165, 195, 0.22);
   border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(145, 155, 176, 0.44);
+  background: rgba(92, 232, 255, 0.45);
 }
 
-/* ==================== WORKBENCH ISLANDS SHELL ==================== */
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+/* ==================== WORKBENCH SHELL ==================== */
 .ide-shell {
   display: flex;
   flex-direction: column;
@@ -187,17 +208,14 @@ input, textarea, select, code, pre, .selectable {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
   color: var(--accent-text);
-  opacity: 0.92;
   flex-shrink: 0;
 }
 
 .menubar-items {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   -webkit-app-region: no-drag;
 }
 
@@ -207,27 +225,27 @@ input, textarea, select, code, pre, .selectable {
 
 .menubar-btn {
   appearance: none;
-  border: none;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: 11.8px;
   font-weight: 500;
-  height: 23px;
+  height: 22px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: 4px;
   cursor: pointer;
-  transition: background 0.12s ease, color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
-.menubar-btn:hover,
-.menubar-btn.open {
+.menubar-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
 .menubar-btn.open {
   background: var(--bg-active-soft);
+  border-color: rgba(92, 232, 255, 0.24);
   color: var(--accent-text);
 }
 
@@ -242,7 +260,9 @@ input, textarea, select, code, pre, .selectable {
 }
 
 .menubar-window-title {
-  font-size: 11.5px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.04em;
   color: var(--text-muted);
   font-weight: 500;
   white-space: nowrap;
@@ -255,12 +275,12 @@ input, textarea, select, code, pre, .selectable {
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
-  min-width: 310px;
+  min-width: 320px;
   padding: 5px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--bg-popover);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
   border: 1px solid var(--border-strong);
   box-shadow: var(--popover-shadow);
   display: flex;
@@ -281,11 +301,12 @@ input, textarea, select, code, pre, .selectable {
   width: 100%;
   min-height: 27px;
   padding: 4px 9px;
-  border-radius: 6px;
+  border-radius: 5px;
   display: flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
+  transition: background 0.1s ease;
 }
 
 .menubar-dropdown-item:hover {
@@ -294,6 +315,7 @@ input, textarea, select, code, pre, .selectable {
 
 .menubar-dropdown-item.accent {
   font-weight: 600;
+  color: var(--accent-text);
 }
 
 .menubar-item-icon {
@@ -311,21 +333,30 @@ input, textarea, select, code, pre, .selectable {
   text-overflow: ellipsis;
 }
 
-/* Flagship Frosted-Glass Main Toolbar */
+/* ==================== CYBER-MINIMALIST MAIN COMMAND TOPBAR ==================== */
 .ide-topbar {
-  height: 44px;
+  height: 42px;
   background: var(--bg-toolbar);
-  backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(150%);
   border-bottom: 1px solid var(--border);
-  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.14);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 0 10px;
   gap: 10px;
   flex-shrink: 0;
   position: relative;
   z-index: 40;
+}
+.ide-topbar::after {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  bottom: -1px;
+  height: 1px;
+  background: var(--laser-line);
+  pointer-events: none;
 }
 
 .topbar-group {
@@ -337,118 +368,101 @@ input, textarea, select, code, pre, .selectable {
 
 .topbar-divider {
   width: 1px;
-  height: 16px;
+  height: 15px;
   background: var(--border-strong);
   margin: 0 2px;
   flex-shrink: 0;
 }
 
-/* Unified Sleek Toolbar Capsule (VCS Cluster / Utility Dock) */
 .toolbar-capsule {
   display: inline-flex;
   align-items: center;
-  height: 30px;
+  height: 29px;
   padding: 2px;
   gap: 2px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.032);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.024);
   border: 1px solid var(--border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 [data-theme="intellij-light"] .toolbar-capsule {
   background: rgba(15, 28, 56, 0.035);
 }
 
-/* IntelliJ Project & Git Widget Pills */
 .jb-widget {
   height: 28px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 0 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-primary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.16s var(--ease-out), border-color 0.16s var(--ease-out), transform 0.1s;
+  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out), color 0.15s;
   white-space: nowrap;
 }
 .jb-widget:hover {
   background: var(--bg-hover);
   border-color: var(--border);
 }
-.jb-widget:active {
-  transform: scale(0.975);
-}
 .jb-widget.open,
 .jb-widget.active {
   background: var(--bg-active-soft);
-  border-color: rgba(59, 124, 246, 0.34);
+  border-color: rgba(92, 232, 255, 0.32);
   color: var(--accent-text);
 }
 
 .toolbar-capsule .jb-widget {
-  height: 24px;
-  border-radius: 6px;
+  height: 23px;
+  border-radius: 5px;
   padding: 0 7px;
 }
 
 .project-monogram {
-  width: 21px;
-  height: 21px;
-  border-radius: 6px;
-  background: linear-gradient(145deg, #3b7cf6 0%, #249b94 100%);
-  color: #ffffff;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, rgba(0, 210, 238, 0.22) 0%, rgba(25, 240, 160, 0.16) 100%);
+  border: 1px solid rgba(92, 232, 255, 0.42);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
   font-weight: 700;
-  font-size: 10px;
-  letter-spacing: 0.03em;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 2px 6px rgba(40, 110, 230, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+[data-theme="intellij-light"] .project-monogram {
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.35);
+  color: var(--accent);
 }
 
 /* Run Widget Capsule */
 .run-widget {
   display: inline-flex;
   align-items: center;
-  height: 30px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  height: 29px;
+  background: rgba(0, 210, 238, 0.04);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
   padding: 0 3px 0 4px;
   gap: 2px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035);
 }
 [data-theme="intellij-light"] .run-widget {
   background: #ffffff;
 }
-.run-select {
-  background: transparent;
-  border: none;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  padding: 0 6px;
-  height: 24px;
-  outline: none;
-  cursor: pointer;
-  max-width: 195px;
-}
-.run-select option {
-  background: var(--bg-panel);
-  color: var(--text-primary);
-}
 .run-action-btn {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
+  width: 23px;
+  height: 23px;
+  border-radius: 5px;
   border: none;
-  background: transparent;
+  background: rgba(25, 240, 160, 0.1);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -456,66 +470,87 @@ input, textarea, select, code, pre, .selectable {
   transition: background 0.14s, transform 0.1s;
 }
 .run-action-btn:hover:not(:disabled) {
-  background: var(--green-soft);
+  background: rgba(25, 240, 160, 0.22);
 }
-.run-action-btn.stop:hover:not(:disabled) {
+.run-action-btn.stop {
   background: var(--red-soft);
 }
-.run-action-btn:active:not(:disabled) {
-  transform: scale(0.92);
+.run-action-btn.stop:hover:not(:disabled) {
+  background: rgba(255, 73, 108, 0.26);
 }
-.run-action-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
+.run-action-btn:active:not(:disabled) {
+  transform: scale(0.93);
 }
 
-/* Flagship Command Palette Trigger */
+/* Center Command Search + All-Features Hub Pill */
 .search-trigger {
-  height: 30px;
-  min-width: 220px;
-  max-width: 300px;
+  height: 29px;
+  min-width: 230px;
+  max-width: 320px;
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 9px 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border);
+  padding: 0 8px 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
   background: var(--bg-input);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.25);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: 11.8px;
   cursor: pointer;
-  transition: border-color 0.16s, background 0.16s, color 0.16s, box-shadow 0.16s;
+  transition: border-color 0.16s, color 0.16s, box-shadow 0.16s;
 }
 .search-trigger:hover {
-  border-color: var(--border-strong);
+  border-color: rgba(92, 232, 255, 0.42);
   color: var(--text-primary);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.2), 0 0 0 2px rgba(59, 124, 246, 0.12);
+  box-shadow: 0 0 14px rgba(0, 210, 238, 0.12);
 }
 
-/* Tactile Raised Keycap */
+.cyber-hub-trigger {
+  height: 29px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(92, 232, 255, 0.28);
+  background: linear-gradient(180deg, rgba(0, 210, 238, 0.13) 0%, rgba(0, 210, 238, 0.05) 100%);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s, transform 0.1s;
+}
+.cyber-hub-trigger:hover {
+  border-color: rgba(92, 232, 255, 0.58);
+  background: rgba(0, 210, 238, 0.2);
+  box-shadow: 0 0 16px rgba(0, 210, 238, 0.18);
+}
+.cyber-hub-trigger:active {
+  transform: scale(0.97);
+}
+
+/* Tactile Monospace Keycap */
 .kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 9.8px;
   font-weight: 600;
   font-family: var(--font-mono);
-  background: rgba(255, 255, 255, 0.065);
+  background: rgba(255, 255, 255, 0.055);
   border: 1px solid var(--border-strong);
-  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.28);
   color: var(--text-secondary);
   line-height: 1.35;
 }
 [data-theme="intellij-light"] .kbd {
-  background: #f5f7fc;
-  box-shadow: 0 1px 0 rgba(15, 28, 56, 0.08);
+  background: #f3f6fb;
 }
 
-/* Main Islands Canvas */
+/* ==================== MAIN WORKBENCH & LABELED ACTIVITY DOCKS ==================== */
 .ide-main {
   flex: 1;
   display: flex;
@@ -525,15 +560,14 @@ input, textarea, select, code, pre, .selectable {
   gap: 0;
 }
 
-/* Slim Architectural Tool Rails */
 .ide-rail {
-  width: 40px;
+  width: 52px;
   background: transparent;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 4px 0;
-  gap: 5px;
+  padding: 3px 0;
+  gap: 3px;
   flex-shrink: 0;
 }
 .ide-rail-left {
@@ -543,70 +577,96 @@ input, textarea, select, code, pre, .selectable {
   margin-left: 4px;
 }
 
+.rail-sep {
+  width: 24px;
+  height: 1px;
+  background: var(--border-strong);
+  margin: 3px 0;
+  flex-shrink: 0;
+}
+
 .rail-btn {
-  width: 33px;
-  height: 33px;
-  border-radius: 9px;
+  width: 46px;
+  height: 40px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   cursor: pointer;
   position: relative;
-  transition: background 0.16s var(--ease-out), color 0.16s, border-color 0.16s, transform 0.1s;
+  transition: background 0.15s var(--ease-out), color 0.15s, border-color 0.15s, transform 0.1s;
+}
+.rail-btn .rail-label {
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  opacity: 0.86;
 }
 .rail-btn:hover {
   background: var(--bg-hover);
+  border-color: var(--border);
   color: var(--text-primary);
 }
 .rail-btn:active {
-  transform: scale(0.94);
+  transform: scale(0.95);
 }
 .rail-btn.active {
-  background: var(--bg-active);
-  border-color: rgba(81, 141, 248, 0.34);
+  background: var(--bg-active-soft);
+  border-color: rgba(92, 232, 255, 0.34);
   color: var(--accent-text);
-  box-shadow: 0 3px 10px rgba(32, 86, 200, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(180, 248, 255, 0.08);
+}
+.rail-btn.active .rail-label {
+  font-weight: 600;
+  opacity: 1;
 }
 [data-theme="intellij-light"] .rail-btn.active {
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--accent-soft);
+  border-color: rgba(2, 132, 199, 0.35);
+  color: var(--accent);
 }
 .rail-btn.active::before {
   content: "";
   position: absolute;
-  width: 3px;
-  height: 14px;
-  border-radius: 3px;
+  width: 2.5px;
+  height: 16px;
+  border-radius: 2px;
   background: var(--accent-hover);
+  box-shadow: 0 0 8px var(--accent);
 }
 .ide-rail-left .rail-btn.active::before {
-  left: -5px;
+  left: -3px;
 }
 .ide-rail-right .rail-btn.active::before {
-  right: -5px;
+  right: -3px;
 }
+
 .rail-badge {
   position: absolute;
-  top: 1px;
-  right: 1px;
-  min-width: 15px;
-  height: 15px;
-  border-radius: 8px;
+  top: 2px;
+  right: 3px;
+  min-width: 14px;
+  height: 14px;
+  border-radius: 7px;
   background: var(--accent);
-  color: #fff;
-  font-size: 9px;
-  font-weight: 700;
+  color: #031017;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 0 3px;
-  border: 2px solid var(--bg-canvas);
 }
 
-/* Floating Tactile Islands */
+/* ==================== FLOATING PRECISION ISLANDS ==================== */
 .side-panel {
   background: var(--bg-island);
   border: 1px solid var(--island-border);
@@ -617,21 +677,22 @@ input, textarea, select, code, pre, .selectable {
   min-width: 225px;
   flex-shrink: 0;
   overflow: hidden;
+  position: relative;
 }
 
 .panel-header {
-  height: 36px;
-  padding: 0 10px 0 13px;
+  height: 34px;
+  padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  letter-spacing: 0.04em;
   color: var(--text-primary);
   flex-shrink: 0;
-  background: transparent;
+  background: rgba(255, 255, 255, 0.014);
 }
 
 .panel-body {
@@ -659,6 +720,7 @@ input, textarea, select, code, pre, .selectable {
   border: 1px solid var(--island-border);
   border-radius: var(--radius-island);
   box-shadow: var(--island-shadow);
+  position: relative;
 }
 
 .bottom-panel {
@@ -672,15 +734,60 @@ input, textarea, select, code, pre, .selectable {
   overflow: hidden;
 }
 
-/* Status Bar */
+/* Integrated Bottom Dock Quick-Switch Strip */
+.bottom-dock-bar {
+  height: 30px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.018);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bottom-dock-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+}
+.bottom-dock-tab {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+.bottom-dock-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.bottom-dock-tab.active {
+  background: var(--bg-active-soft);
+  border-color: rgba(92, 232, 255, 0.3);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* ==================== TELEMETRY STATUS BAR ==================== */
 .ide-statusbar {
-  height: 26px;
+  height: 25px;
   background: var(--bg-toolbar);
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 0 10px;
   font-size: 11px;
   color: var(--text-secondary);
   flex-shrink: 0;
@@ -691,7 +798,7 @@ input, textarea, select, code, pre, .selectable {
   align-items: center;
   gap: 5px;
   padding: 1px 7px;
-  border-radius: 5px;
+  border-radius: 4px;
   cursor: pointer;
   transition: background 0.14s, color 0.14s;
 }
@@ -700,31 +807,38 @@ input, textarea, select, code, pre, .selectable {
   color: var(--text-primary);
 }
 
-/* Memory Bar Widget (IntelliJ Signature Indicator) */
 .mem-indicator {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 2px 8px;
-  border-radius: 5px;
-  background: var(--bg-badge);
-  border: 1px solid var(--border);
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: rgba(0, 210, 238, 0.06);
+  border: 1px solid rgba(92, 232, 255, 0.2);
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-secondary);
+  font-size: 10px;
+  color: var(--accent-text);
+}
+[data-theme="intellij-light"] .mem-indicator {
+  background: rgba(2, 132, 199, 0.07);
+  border-color: rgba(2, 132, 199, 0.25);
+  color: var(--accent);
 }
 .mem-bar-track {
   width: 36px;
-  height: 4px;
+  height: 3.5px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.12);
   overflow: hidden;
+}
+[data-theme="intellij-light"] .mem-bar-track {
+  background: rgba(15, 28, 56, 0.14);
 }
 .mem-bar-fill {
   height: 100%;
   border-radius: 99px;
-  background: linear-gradient(90deg, #4d9a5c, #5ec26e);
-  transition: width 0.5s var(--ease-out);
+  background: linear-gradient(90deg, #00d2ee, #19f0a0);
+  transition: width 0.45s var(--ease-out);
 }
 
 /* ==================== CONTROLS & BUTTONS ==================== */
@@ -742,12 +856,11 @@ input, textarea, select, code, pre, .selectable {
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
-  transition: background 0.14s var(--ease-out), border-color 0.14s, color 0.14s, transform 0.1s;
+  transition: background 0.14s var(--ease-out), border-color 0.14s, color 0.14s, box-shadow 0.14s, transform 0.1s;
 }
 .btn:hover:not(:disabled) {
   background: var(--bg-hover);
-  border-color: rgba(255, 255, 255, 0.2);
+  border-color: rgba(92, 232, 255, 0.34);
 }
 .btn:active:not(:disabled) {
   transform: scale(0.975);
@@ -757,39 +870,40 @@ input, textarea, select, code, pre, .selectable {
   cursor: not-allowed;
 }
 .btn-primary {
-  background: linear-gradient(180deg, #4585fa 0%, #3270e6 100%);
-  border-color: rgba(110, 165, 255, 0.45);
+  background: linear-gradient(180deg, #09c6e3 0%, #0295b8 100%);
+  border-color: rgba(124, 243, 255, 0.55);
+  color: #031018;
+  font-weight: 600;
+  box-shadow: 0 2px 12px rgba(0, 210, 238, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+[data-theme="intellij-light"] .btn-primary {
+  background: linear-gradient(180deg, #0284c7 0%, #0369a1 100%);
   color: #ffffff;
-  box-shadow: 0 2px 8px rgba(45, 110, 235, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #5692ff 0%, #3c7af0 100%);
-  border-color: rgba(135, 180, 255, 0.6);
+  background: linear-gradient(180deg, #27dcf7 0%, #05a9cf 100%);
+  border-color: rgba(165, 248, 255, 0.78);
+  box-shadow: 0 4px 16px rgba(0, 210, 238, 0.35);
 }
 .btn-success {
-  background: linear-gradient(180deg, #54a862 0%, #448f52 100%);
-  border-color: rgba(110, 210, 125, 0.4);
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(68, 143, 82, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-}
-.btn-success:hover:not(:disabled) {
-  background: linear-gradient(180deg, #60b86f 0%, #4e9d5c 100%);
+  background: linear-gradient(180deg, #16cf89 0%, #0d9f67 100%);
+  border-color: rgba(110, 250, 190, 0.48);
+  color: #02140d;
+  font-weight: 600;
 }
 .btn-danger {
   background: var(--red-soft);
-  border-color: rgba(236, 91, 103, 0.4);
+  border-color: rgba(255, 73, 108, 0.42);
   color: var(--red);
-  box-shadow: none;
 }
 .btn-danger:hover:not(:disabled) {
-  background: rgba(236, 91, 103, 0.25);
+  background: rgba(255, 73, 108, 0.24);
 }
 .btn-ghost {
   border-color: transparent;
   background: transparent;
   color: var(--text-secondary);
   padding: 4px 6px;
-  box-shadow: none;
 }
 .btn-ghost:hover:not(:disabled) {
   background: var(--bg-hover);
@@ -799,34 +913,34 @@ input, textarea, select, code, pre, .selectable {
 .btn-sm {
   padding: 3px 8px;
   font-size: 11.5px;
-  border-radius: 6px;
+  border-radius: 5px;
 }
 
 .input, .select, .textarea {
   background: var(--bg-input);
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: 6px;
   color: var(--text-primary);
   font-size: 12px;
   padding: 5px 9px;
   outline: none;
   font-family: inherit;
-  transition: border-color 0.16s, box-shadow 0.16s;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
 .input:focus, .select:focus, .textarea:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(59, 124, 246, 0.2);
+  box-shadow: 0 0 0 2px rgba(0, 210, 238, 0.18);
 }
 .mono {
   font-family: var(--font-mono);
 }
 
-/* Segmented Control (Apple / JetBrains Islands Sub-Tabs) */
+/* Segmented Control */
 .segmented {
   display: inline-flex;
   background: var(--bg-input);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 7px;
   padding: 2px;
   gap: 2px;
 }
@@ -835,48 +949,44 @@ input, textarea, select, code, pre, .selectable {
   align-items: center;
   gap: 5px;
   padding: 3px 10px;
-  border-radius: 6px;
+  border-radius: 5px;
   border: none;
   background: transparent;
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.14s var(--ease-out), color 0.14s, box-shadow 0.14s;
+  transition: background 0.14s var(--ease-out), color 0.14s;
   white-space: nowrap;
 }
 .seg-btn:hover {
   color: var(--text-primary);
 }
 .seg-btn.active {
-  background: var(--bg-panel-alt);
-  color: var(--text-primary);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-[data-theme="intellij-light"] .seg-btn.active {
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(15, 28, 56, 0.1);
+  background: var(--bg-active-soft);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px rgba(92, 232, 255, 0.25);
 }
 
 /* ==================== EDITOR TABS & BREADCRUMBS ==================== */
 .tabbar {
-  height: 38px;
-  background: rgba(255, 255, 255, 0.015);
+  height: 36px;
+  background: rgba(255, 255, 255, 0.012);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
-  padding: 0 7px;
+  padding: 0 6px;
   gap: 3px;
   overflow-x: auto;
   flex-shrink: 0;
 }
 .tab-item {
-  height: 29px;
+  height: 28px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 0 9px;
-  border-radius: 7px;
+  border-radius: 6px;
   border: 1px solid transparent;
   font-size: 12px;
   color: var(--text-secondary);
@@ -891,10 +1001,10 @@ input, textarea, select, code, pre, .selectable {
 }
 .tab-item.active {
   background: var(--bg-tab-active);
-  border-color: var(--border-strong);
+  border-color: rgba(92, 232, 255, 0.24);
   color: var(--text-primary);
   font-weight: 500;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2), inset 0 -2px 0 var(--accent);
+  box-shadow: inset 0 2px 0 var(--accent);
 }
 .tab-close {
   opacity: 0;
@@ -915,13 +1025,13 @@ input, textarea, select, code, pre, .selectable {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent-text);
-  box-shadow: 0 0 6px rgba(120, 171, 255, 0.65);
+  background: var(--accent-hover);
+  box-shadow: 0 0 7px var(--accent);
   display: inline-block;
 }
 
 .breadcrumbs {
-  height: 29px;
+  height: 28px;
   padding: 0 12px;
   background: var(--bg-editor);
   border-bottom: 1px solid var(--border);
@@ -939,12 +1049,14 @@ input, textarea, select, code, pre, .selectable {
   gap: 5px;
   overflow: hidden;
   white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
 }
 .breadcrumb-seg {
   color: var(--text-muted);
 }
 .breadcrumb-seg:last-child {
-  color: var(--text-primary);
+  color: var(--accent-text);
   font-weight: 500;
 }
 .editor-action-strip {
@@ -953,7 +1065,7 @@ input, textarea, select, code, pre, .selectable {
   gap: 2px;
   padding: 1px 3px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.025);
+  background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--border);
 }
 
@@ -968,12 +1080,13 @@ input, textarea, select, code, pre, .selectable {
 .resizer-v:hover::after {
   content: "";
   position: absolute;
-  top: 22%;
-  bottom: 22%;
+  top: 20%;
+  bottom: 20%;
   left: 1.5px;
-  width: 3px;
+  width: 2px;
   border-radius: 99px;
-  background: var(--accent);
+  background: var(--accent-hover);
+  box-shadow: 0 0 8px var(--accent);
 }
 .resizer-h {
   height: var(--island-gap);
@@ -985,15 +1098,16 @@ input, textarea, select, code, pre, .selectable {
 .resizer-h:hover::after {
   content: "";
   position: absolute;
-  left: 22%;
-  right: 22%;
+  left: 20%;
+  right: 20%;
   top: 1.5px;
-  height: 3px;
+  height: 2px;
   border-radius: 99px;
-  background: var(--accent);
+  background: var(--accent-hover);
+  box-shadow: 0 0 8px var(--accent);
 }
 
-/* ==================== TREES, BADGES & FROSTED POPOVERS ==================== */
+/* ==================== TREES, BADGES & POPOVERS ==================== */
 .tree-row {
   display: flex;
   align-items: center;
@@ -1001,9 +1115,9 @@ input, textarea, select, code, pre, .selectable {
   height: 26px;
   padding-right: 8px;
   margin: 0 5px;
-  border-radius: 6px;
+  border-radius: 5px;
   cursor: pointer;
-  font-size: 12.5px;
+  font-size: 12.3px;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
@@ -1014,8 +1128,9 @@ input, textarea, select, code, pre, .selectable {
   background: var(--bg-hover);
 }
 .tree-row.selected {
-  background: var(--bg-active-solid);
-  color: #ffffff;
+  background: var(--bg-active);
+  box-shadow: inset 2px 0 0 var(--accent-hover);
+  color: var(--text-primary);
 }
 
 .file-ext-badge {
@@ -1032,46 +1147,45 @@ input, textarea, select, code, pre, .selectable {
   letter-spacing: -0.04em;
 }
 
-/* Pills */
 .pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 10.5px;
-  font-weight: 500;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  font-family: var(--font-mono);
   background: var(--bg-badge);
   color: var(--text-secondary);
 }
 .pill-green { background: var(--green-soft); color: var(--green-bright); }
 .pill-red { background: var(--red-soft); color: var(--red); }
-.pill-orange { background: rgba(224, 145, 77, 0.16); color: var(--orange); }
+.pill-orange { background: rgba(255, 159, 46, 0.15); color: var(--orange); }
 .pill-blue { background: var(--accent-soft); color: var(--accent-text); }
 
-/* Frosted Glass Floating Popover & Context Menu */
 .popover {
   position: fixed;
   z-index: 1200;
   background: var(--bg-popover);
-  backdrop-filter: blur(20px) saturate(160%);
-  border-radius: 11px;
+  backdrop-filter: blur(22px) saturate(160%);
+  border-radius: 9px;
   box-shadow: var(--popover-shadow);
   overflow: hidden;
-  animation: popIn 0.16s var(--ease-out);
+  animation: popIn 0.15s var(--ease-out);
 }
 @keyframes popIn {
-  from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+  from { opacity: 0; transform: translateY(-5px) scale(0.985); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
 .context-menu {
   position: fixed;
   z-index: 1400;
-  min-width: 220px;
+  min-width: 224px;
   background: var(--bg-popover);
-  backdrop-filter: blur(20px) saturate(160%);
-  border-radius: 10px;
+  backdrop-filter: blur(22px) saturate(160%);
+  border-radius: 9px;
   box-shadow: var(--popover-shadow);
   padding: 5px;
   animation: popIn 0.12s var(--ease-out);
@@ -1082,15 +1196,15 @@ input, textarea, select, code, pre, .selectable {
   justify-content: space-between;
   gap: 12px;
   padding: 6px 10px;
-  border-radius: 6px;
+  border-radius: 5px;
   font-size: 12px;
   color: var(--text-primary);
   cursor: pointer;
   transition: background 0.08s;
 }
 .ctx-item:hover {
-  background: var(--accent);
-  color: #ffffff;
+  background: var(--bg-active);
+  color: var(--accent-text);
 }
 .ctx-item.danger {
   color: var(--red);
@@ -1105,55 +1219,72 @@ input, textarea, select, code, pre, .selectable {
   margin: 4px 6px;
 }
 
-/* Modal overlay */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(6, 8, 12, 0.64);
-  backdrop-filter: blur(6px);
+  background: rgba(3, 5, 9, 0.72);
+  backdrop-filter: blur(7px);
   z-index: 1000;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 56px;
+  padding-top: 52px;
 }
-.modal-box {
+.modal-box,
+.modal {
   background: var(--bg-popover);
-  backdrop-filter: blur(22px) saturate(160%);
-  border-radius: 13px;
+  backdrop-filter: blur(24px) saturate(160%);
+  border-radius: 10px;
   box-shadow: var(--popover-shadow);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 108px);
+  max-height: calc(100vh - 100px);
   animation: popIn 0.16s var(--ease-out);
+  position: relative;
+}
+.modal-box::before,
+.modal::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 1px;
+  background: var(--laser-line);
+  pointer-events: none;
+}
+.modal-header {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel-alt);
+  font-size: 13px;
 }
 
-/* Floating macOS / JetBrains Notification Toast Balloon */
 .toast-balloon {
   position: fixed;
   right: 16px;
-  bottom: 36px;
+  bottom: 34px;
   z-index: 1500;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 8px 14px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--bg-popover);
-  backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
   box-shadow: var(--popover-shadow);
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 500;
-  animation: toastSlide 0.2s var(--ease-out);
+  animation: toastSlide 0.18s var(--ease-out);
 }
 @keyframes toastSlide {
-  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  from { opacity: 0; transform: translateY(8px) scale(0.97); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-/* Data table (DataGrip Pro Polish) */
+/* Data Table */
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -1182,7 +1313,7 @@ input, textarea, select, code, pre, .selectable {
   white-space: nowrap;
 }
 .data-table tbody tr:nth-child(even) td {
-  background: rgba(255, 255, 255, 0.014);
+  background: rgba(255, 255, 255, 0.012);
 }
 .data-table tbody tr:hover td {
   background: var(--bg-active-soft);
@@ -1191,24 +1322,23 @@ input, textarea, select, code, pre, .selectable {
 /* AI Chat Prose */
 .ai-msg {
   padding: 11px 13px;
-  border-radius: 10px;
+  border-radius: 8px;
   font-size: 12.5px;
   line-height: 1.58;
   user-select: text;
 }
 .ai-msg-user {
   background: var(--accent-soft);
-  border: 1px solid rgba(59, 124, 246, 0.28);
+  border: 1px solid rgba(92, 232, 255, 0.25);
 }
 .ai-msg-assistant {
   background: var(--bg-panel-alt);
   border: 1px solid var(--border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
 }
 .ai-code-block {
   margin: 9px 0;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: 7px;
   overflow: hidden;
   background: var(--bg-editor);
 }
@@ -1220,6 +1350,7 @@ input, textarea, select, code, pre, .selectable {
   background: var(--bg-panel-alt);
   border-bottom: 1px solid var(--border);
   font-size: 11px;
+  font-family: var(--font-mono);
   color: var(--text-secondary);
 }
 .ai-code-block pre {
@@ -1231,66 +1362,226 @@ input, textarea, select, code, pre, .selectable {
   margin: 0;
 }
 
-/* Flagship Welcome Hero */
+/* ==================== CYBER-MINIMALIST WORKSTATION WELCOME DECK ==================== */
 .welcome-canvas {
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 24px;
-  padding: 36px 28px;
-  background: radial-gradient(ellipse 60% 42% at 50% 24%, rgba(59, 124, 246, 0.065), transparent 72%);
+  gap: 20px;
+  padding: 32px 26px;
+  background:
+    radial-gradient(ellipse 56% 36% at 50% 18%, rgba(0, 210, 238, 0.075), transparent 72%),
+    var(--bg-editor);
   overflow: auto;
+  position: relative;
 }
-.welcome-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(205px, 1fr));
-  gap: 10px;
+
+.cyber-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(92, 232, 255, 0.3);
+  background: rgba(0, 210, 238, 0.09);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.cyber-mini-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  background: rgba(0, 210, 238, 0.12);
+  border: 1px solid rgba(92, 232, 255, 0.25);
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+
+.welcome-command-bar {
   width: 100%;
-  max-width: 520px;
-}
-.welcome-tile {
+  max-width: 560px;
+  height: 38px;
+  padding: 0 12px 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: border-color 0.16s, box-shadow 0.16s, color 0.16s;
+}
+.welcome-command-bar:hover {
+  border-color: rgba(92, 232, 255, 0.48);
+  color: var(--text-primary);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.32), 0 0 18px rgba(0, 210, 238, 0.11);
+}
+
+.welcome-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 560px;
+}
+
+.welcome-tile {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: linear-gradient(180deg, rgba(16, 23, 36, 0.78) 0%, rgba(10, 15, 24, 0.9) 100%);
   color: var(--text-primary);
   cursor: pointer;
   text-align: left;
-  transition: background 0.16s var(--ease-out), border-color 0.16s, transform 0.14s var(--ease-out), box-shadow 0.16s;
+  overflow: hidden;
+  transition: border-color 0.16s var(--ease-out), transform 0.15s var(--ease-out), box-shadow 0.16s, background 0.16s;
+}
+[data-theme="intellij-light"] .welcome-tile {
+  background: #ffffff;
+}
+/* Minimalist HUD Corner Reticle on Hover */
+.welcome-tile::before,
+.welcome-tile::after {
+  content: "";
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  pointer-events: none;
+}
+.welcome-tile::before {
+  top: 4px;
+  left: 4px;
+  border-top: 1.5px solid var(--reticle-color);
+  border-left: 1.5px solid var(--reticle-color);
+}
+.welcome-tile::after {
+  bottom: 4px;
+  right: 4px;
+  border-bottom: 1.5px solid var(--reticle-color);
+  border-right: 1.5px solid var(--reticle-color);
 }
 .welcome-tile:hover {
-  background: var(--bg-panel-alt);
-  border-color: var(--border-strong);
-  transform: translateY(-2px);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  border-color: rgba(92, 232, 255, 0.46);
+  transform: translateY(-1.5px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36), 0 0 18px rgba(0, 210, 238, 0.09);
 }
+.welcome-tile:hover::before,
+.welcome-tile:hover::after {
+  opacity: 1;
+}
+
 .welcome-icon-well {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  background: rgba(0, 210, 238, 0.06);
+}
+
+.cyber-suite-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+  width: 100%;
+  max-width: 560px;
+}
+
+.cyber-suite-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
   border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.03);
-}
-.welcome-shortcuts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 14px;
+  background: var(--bg-panel);
+  color: var(--text-secondary);
   font-size: 11.5px;
-  color: var(--text-muted);
-}
-.welcome-shortcut-item {
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.cyber-suite-btn:hover {
+  border-color: rgba(92, 232, 255, 0.36);
+  background: var(--bg-panel-alt);
+  color: var(--text-primary);
+}
+
+/* Feature Matrix Modal Cards & Filter Chips */
+.cyber-filter-chip {
+  height: 25px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.cyber-filter-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.cyber-filter-chip.active {
+  border-color: rgba(92, 232, 255, 0.48);
+  background: var(--bg-active-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.cyber-feature-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s, transform 0.12s;
+}
+.cyber-feature-card:hover {
+  border-color: rgba(92, 232, 255, 0.44);
+  background: var(--bg-panel-alt);
+  transform: translateY(-1px);
+}
+.cyber-feature-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
 }
