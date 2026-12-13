@@ -19,7 +19,7 @@ import { fmtShortcut } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
   ApplyPlanResult, BookmarkItem, DiagnosticItem, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
-  LiveTemplate, OpenTab, PortProcess, RenameReport, RollbackResult, RunConfig, ScratchFile, SymbolItem, TodoItem, UsageItem, VisualEditPlan
+  LiveTemplate, OpenTab, PortProcess, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
 } from './types';
 
 // Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, Git/Maven/Search/Preview completely out of cold-boot memory!)
@@ -50,6 +50,7 @@ const NewProjectModal = lazy(() => import('./components/modals/NewProjectModal')
 const IntelliJSettingsModal = lazy(() => import('./components/modals/IntelliJSettingsModal').then((m) => ({ default: m.IntelliJSettingsModal })));
 const RunConfigModal = lazy(() => import('./components/modals/RunConfigModal').then((m) => ({ default: m.RunConfigModal })));
 const FeatureMatrixModal = lazy(() => import('./components/modals/FeatureMatrixModal').then((m) => ({ default: m.FeatureMatrixModal })));
+const UpdateCenterModal = lazy(() => import('./components/modals/UpdateCenterModal').then((m) => ({ default: m.UpdateCenterModal })));
 
 type LeftTool = 'project' | 'git' | 'search' | 'structure' | 'bookmarks' | 'scratches' | 'plugins' | null;
 type RightTool = 'ai' | 'toolchain' | null;
@@ -263,6 +264,145 @@ export const App: React.FC = () => {
   };
 
   const [showFeatureMatrix, setShowFeatureMatrix] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const sessionReadyRef = useRef(false);
+  const sessionRestoredOnceRef = useRef(false);
+
+  const buildCurrentSessionSnapshot = (): SessionSnapshot => {
+    const snapTabs: SessionTabSnapshot[] = tabs
+      .filter((t) => t.kind !== 'diff')
+      .map((t) => ({
+        id: t.id,
+        kind: t.kind,
+        title: t.title,
+        path: t.path,
+        relPath: t.relPath,
+        language: t.language,
+        previewMode: t.previewMode,
+        previewUrl: t.previewUrl,
+        dirty: Boolean(t.dirty),
+        // Preserve unsaved draft edits across seamless updates or accidental closes (capped at 512KB per tab)
+        draftContent: t.dirty && t.content && t.content.length <= 512 * 1024 ? t.content : undefined,
+        cursorLine: t.id === activeTabId ? cursor.line : t.jumpLine,
+        cursorCol: t.id === activeTabId ? cursor.col : 1,
+      }));
+    return {
+      activeWorkspace: workspaceRoot,
+      openTabs: snapTabs,
+      activeTabId,
+      splitTabId,
+      leftTool: leftTool || '',
+      rightTool: rightTool || '',
+      leftWidth,
+      rightWidth,
+    };
+  };
+
+  const flushSessionSnapshot = async () => {
+    if (!sessionReadyRef.current) return;
+    try {
+      await api('/api/workspace/session', {
+        method: 'POST',
+        body: JSON.stringify(buildCurrentSessionSnapshot()),
+      });
+    } catch {}
+  };
+
+  // Debounced auto-save of open tabs, active workspace, layout & unsaved drafts + immediate beforeunload flush
+  useEffect(() => {
+    if (!sessionReadyRef.current) return;
+    const timer = setTimeout(() => {
+      flushSessionSnapshot();
+    }, 1100);
+    return () => clearTimeout(timer);
+  }, [workspaceRoot, tabs, activeTabId, splitTabId, leftTool, rightTool, leftWidth, rightWidth]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (!sessionReadyRef.current) return;
+      try {
+        const base = window.jetlite?.apiBase || '';
+        const tok = window.jetlite?.token || '';
+        fetch(`${base}/api/workspace/session`, {
+          method: 'POST',
+          keepalive: true,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { 'X-JetLite-Token': tok } : {}),
+          },
+          body: JSON.stringify(buildCurrentSessionSnapshot()),
+        }).catch(() => {});
+      } catch {}
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  });
+
+  // Automatic 1-hour (3600s) background dual-comparison update check (Version + BuildTimestamp)
+  useEffect(() => {
+    const runSilentUpdateCheck = async () => {
+      try {
+        const st = await api<UpdateStatus>('/api/update/check', {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        if (st) setUpdateStatus(st);
+      } catch {}
+    };
+    // Defer initial check by 7.5s so cold-boot memory & startup latency stay untouched (<96MB)
+    const initTimer = setTimeout(runSilentUpdateCheck, 7500);
+    const hourlyTimer = setInterval(runSilentUpdateCheck, 3600 * 1000);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(hourlyTimer);
+    };
+  }, []);
+
+  const restoreSavedTabs = async (sess: SessionSnapshot) => {
+    if (!sess?.openTabs?.length) return;
+    const restored: OpenTab[] = [];
+    for (const st of sess.openTabs) {
+      if (st.kind === 'file' && st.path) {
+        try {
+          const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(st.path)}`);
+          const prevCap = detectPreviewFlavor(fc.path, fc.language, fc.isBinary);
+          const hasDraft = Boolean(st.dirty && typeof st.draftContent === 'string');
+          restored.push({
+            id: `file:${fc.path}`,
+            kind: 'file',
+            title: fc.name,
+            path: fc.path,
+            relPath: fc.relPath,
+            content: hasDraft ? st.draftContent : (fc.content || ''),
+            savedContent: fc.content || '',
+            language: fc.language || st.language || 'plaintext',
+            eol: fc.eol || 'LF',
+            isBinary: fc.isBinary,
+            dirty: hasDraft && st.draftContent !== (fc.content || ''),
+            previewMode: st.previewMode || prevCap?.defaultMode,
+            jumpLine: st.cursorLine || undefined,
+            jumpNonce: st.cursorLine ? Date.now() : undefined,
+          });
+        } catch {}
+      } else if (st.kind === 'database' || st.kind === 'compare' || st.kind === 'webpreview') {
+        restored.push({
+          id: st.id || `tool:${st.kind}`,
+          kind: st.kind as any,
+          title: st.title,
+          previewUrl: st.previewUrl,
+        });
+      }
+    }
+    if (restored.length > 0) {
+      setTabs(restored);
+      const validActive = restored.find((t) => t.id === sess.activeTabId)?.id || restored[0].id;
+      setActiveTabId(validActive);
+      if (sess.splitTabId && restored.some((t) => t.id === sess.splitTabId)) {
+        setSplitTabId(sess.splitTabId);
+      }
+    }
+  };
 
   const cycleTheme = async () => {
     const order = ['darcula', 'islands-dark', 'intellij-light'];
@@ -277,7 +417,7 @@ export const App: React.FC = () => {
     try {
       await api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ activeTheme: next }) });
     } catch {}
-    showToast(`Theme: ${labels[next] || next}`);
+    showToast(`Theme: ${labels[next || 'darcula'] || next}`);
   };
 
   const refreshToolchains = async () => {
@@ -348,8 +488,21 @@ export const App: React.FC = () => {
       applyThemeToDOM(info.state?.activeTheme || 'darcula', tList);
       setLiveTemplates(tpls || []);
       queueLiveTemplates(tpls || []);
+
+      // Restore previous open tabs & unsaved draft buffers once on startup when an active workspace was restored
+      if (!sessionRestoredOnceRef.current) {
+        sessionRestoredOnceRef.current = true;
+        const sess: SessionSnapshot | undefined = info.state?.session;
+        if (info.root && sess && sess.activeWorkspace === info.root && (sess.openTabs?.length || 0) > 0) {
+          if (sess.leftWidth && sess.leftWidth >= 180) setLeftWidth(sess.leftWidth);
+          if (sess.rightWidth && sess.rightWidth >= 220) setRightWidth(sess.rightWidth);
+          await restoreSavedTabs(sess);
+        }
+        sessionReadyRef.current = true;
+      }
     } catch (e) {
       console.error('Bootstrap failed:', e);
+      sessionReadyRef.current = true;
     }
   };
 
@@ -1265,6 +1418,27 @@ export const App: React.FC = () => {
       case 'open-feature-hub':
         setShowFeatureMatrix(true);
         break;
+      case 'check-updates':
+        setShowUpdateModal(true);
+        break;
+      case 'open-download-portal': {
+        const portal = updateStatus?.portalUrl || 'https://evergreen-8b.vercel.app/masterbrain';
+        if (window.jetlite?.openExternal) window.jetlite.openExternal(portal);
+        else api('/api/system/open-url', { method: 'POST', body: JSON.stringify({ url: portal }) }).catch(() => {});
+        break;
+      }
+      case 'close-project':
+        api('/api/workspace/close', { method: 'POST' })
+          .then(async () => {
+            setTabs([]);
+            setActiveTabId('');
+            setSplitTabId('');
+            await refreshWorkspace();
+            await refreshGit();
+            showToast('已关闭当前工程（历史配置与最近工程均已安全保存）');
+          })
+          .catch(() => {});
+        break;
       case 'command-palette': openEverywhere('actions'); break;
       case 'quick-open-file': openEverywhere('files'); break;
       case 'search-everywhere': openEverywhere('all'); break;
@@ -1549,6 +1723,32 @@ export const App: React.FC = () => {
             <LayoutGrid size={12.5} />
             <span>功能中心</span>
           </button>
+
+          {updateStatus?.hasUpdate && (
+            <button
+              type="button"
+              data-testid="topbar-update-pill"
+              onClick={() => setShowUpdateModal(true)}
+              style={{
+                height: 25,
+                padding: '0 10px',
+                borderRadius: 999,
+                border: '1px solid rgba(25, 240, 160, 0.45)',
+                background: 'rgba(25, 240, 160, 0.12)',
+                color: 'var(--green-bright)',
+                fontSize: 11.2,
+                fontWeight: 700,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                cursor: 'pointer',
+              }}
+              title="检测到新版本或最新构建安装包，点击一键无感更新（100% 保留配置与已打开项目状态）"
+            >
+              <Rocket size={12} />
+              <span>发现新版本 · 无感更新</span>
+            </button>
+          )}
         </div>
 
         {/* Right: Run/Debug Configuration Widget + Theme & Settings */}
@@ -3226,18 +3426,39 @@ export const App: React.FC = () => {
               {activePyEnv.version} ({activePyEnv.kind})
             </span>
           )}
-            <span
-              className="mem-indicator"
-              data-testid="status-mem-indicator"
-              style={{ cursor: 'pointer' }}
-              onClick={trimAllMemory}
-              title="MASTERBRAIN 超轻量内存占用（点击立即释放空闲内存与 GC）"
-            >
-              <span>⚡ Core {metrics.coreMB}M{metrics.electronMB > 0 ? ` · UI ${metrics.electronMB}M` : ''}</span>
-              <span className="mem-bar-track">
-                <span className="mem-bar-fill" style={{ width: `${memPct}%` }} />
-              </span>
+          <span
+            className="status-pill mono"
+            data-testid="status-update-btn"
+            style={{
+              cursor: 'pointer',
+              ...(updateStatus?.hasUpdate
+                ? {
+                    color: 'var(--green-bright)',
+                    background: 'rgba(25, 240, 160, 0.12)',
+                    border: '1px solid rgba(25, 240, 160, 0.36)',
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    fontWeight: 700,
+                  }
+                : {}),
+            }}
+            onClick={() => setShowUpdateModal(true)}
+            title="MASTERBRAIN 无感热更新中心（每 1 小时自动比对版本号 + 构建时间戳，覆盖升级 100% 保留配置与打开项目状态）"
+          >
+            {updateStatus?.hasUpdate ? '⬆ 可无感更新' : `v${updateStatus?.localVersion || '2.0.0'} · 更新`}
+          </span>
+          <span
+            className="mem-indicator"
+            data-testid="status-mem-indicator"
+            style={{ cursor: 'pointer' }}
+            onClick={trimAllMemory}
+            title="MASTERBRAIN 超轻量内存占用（点击立即释放空闲内存与 GC）"
+          >
+            <span>⚡ Core {metrics.coreMB}M{metrics.electronMB > 0 ? ` · UI ${metrics.electronMB}M` : ''}</span>
+            <span className="mem-bar-track">
+              <span className="mem-bar-fill" style={{ width: `${memPct}%` }} />
             </span>
+          </span>
         </div>
       </div>
 
@@ -3517,6 +3738,16 @@ export const App: React.FC = () => {
             open={showFeatureMatrix}
             onClose={() => setShowFeatureMatrix(false)}
             onAction={handleAction}
+          />
+        )}
+
+        {showUpdateModal && (
+          <UpdateCenterModal
+            open={showUpdateModal}
+            initialStatus={updateStatus}
+            onClose={() => setShowUpdateModal(false)}
+            onStatusChange={(st) => setUpdateStatus(st)}
+            onBeforeApplyFlush={flushSessionSnapshot}
           />
         )}
       </Suspense>

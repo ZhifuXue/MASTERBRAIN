@@ -80,41 +80,70 @@ type ImportedSDK struct {
 	Source  string `json:"source"`
 }
 
+type SessionTabSnapshot struct {
+	ID           string `json:"id"`
+	Kind         string `json:"kind"` // "file" | "database" | "compare" | "webpreview"
+	Title        string `json:"title"`
+	Path         string `json:"path,omitempty"`
+	RelPath      string `json:"relPath,omitempty"`
+	Language     string `json:"language,omitempty"`
+	PreviewMode  string `json:"previewMode,omitempty"`
+	PreviewURL   string `json:"previewUrl,omitempty"`
+	Dirty        bool   `json:"dirty,omitempty"`
+	DraftContent string `json:"draftContent,omitempty"`
+	CursorLine   int    `json:"cursorLine,omitempty"`
+	CursorCol    int    `json:"cursorCol,omitempty"`
+}
+
+type SessionSnapshot struct {
+	ActiveWorkspace string               `json:"activeWorkspace,omitempty"`
+	OpenTabs        []SessionTabSnapshot `json:"openTabs,omitempty"`
+	ActiveTabID     string               `json:"activeTabId,omitempty"`
+	SplitTabID      string               `json:"splitTabId,omitempty"`
+	LeftTool        string               `json:"leftTool,omitempty"`
+	RightTool       string               `json:"rightTool,omitempty"`
+	LeftWidth       int                  `json:"leftWidth,omitempty"`
+	RightWidth      int                  `json:"rightWidth,omitempty"`
+	UpdatedAt       int64                `json:"updatedAt,omitempty"`
+}
+
 type AppState struct {
-	RecentWorkspaces  []string          `json:"recentWorkspaces"`
-	Bookmarks         []Bookmark        `json:"bookmarks"`
-	ActiveTheme       string            `json:"activeTheme"`
-	Keymap            string            `json:"keymap"`
-	FontSize          int               `json:"fontSize"`
-	FontFamily        string            `json:"fontFamily,omitempty"`
-	LineHeight        float64           `json:"lineHeight,omitempty"`
-	TabSize           int               `json:"tabSize"`
-	InsertSpaces      *bool             `json:"insertSpaces,omitempty"`
-	WordWrap          string            `json:"wordWrap,omitempty"`     // "off", "on", "bounded"
-	Minimap           *bool             `json:"minimap,omitempty"`
-	FormatOnSave      bool              `json:"formatOnSave,omitempty"`
-	AutoSave          string            `json:"autoSave,omitempty"`     // "off", "afterDelay", "onFocusChange"
-	TrimTrailingWS    bool              `json:"trimTrailingWhitespace,omitempty"`
-	Encoding          string            `json:"encoding,omitempty"`     // "UTF-8", etc.
-	DefaultEOL        string            `json:"defaultEol,omitempty"`   // "LF", "CRLF"
-	TerminalShell     string            `json:"terminalShell,omitempty"`
-	PythonInterpreter string            `json:"pythonInterpreter,omitempty"`
-	JavaHome          string            `json:"javaHome,omitempty"`
-	MavenHome         string            `json:"mavenHome,omitempty"`
-	MavenSettingsPath string            `json:"mavenSettingsPath,omitempty"`
-	MavenLocalRepo    string            `json:"mavenLocalRepo,omitempty"`
-	MavenVMOptions    string            `json:"mavenVmOptions,omitempty"`
-	MavenOffline      bool              `json:"mavenOffline,omitempty"`
-	GradleHome        string            `json:"gradleHome,omitempty"`
-	GradleUserHome    string            `json:"gradleUserHome,omitempty"`
-	GitPath           string            `json:"gitPath,omitempty"`
-	DefaultCloneDir   string            `json:"defaultCloneDir,omitempty"`
-	HTTPProxy         string            `json:"httpProxy,omitempty"`
-	ExcludedGlobs     []string          `json:"excludedGlobs,omitempty"`
-	CustomKeybindings []KeybindingRule  `json:"customKeybindings,omitempty"`
-	ImportedSDKs      []ImportedSDK     `json:"importedSdks,omitempty"`
-	FileAssociations  map[string]string `json:"fileAssociations,omitempty"`
-	LastMigratedFrom  string            `json:"lastMigratedFrom,omitempty"`
+	RecentWorkspaces    []string          `json:"recentWorkspaces"`
+	LastActiveWorkspace string            `json:"lastActiveWorkspace,omitempty"`
+	Session             *SessionSnapshot  `json:"session,omitempty"`
+	Bookmarks           []Bookmark        `json:"bookmarks"`
+	ActiveTheme         string            `json:"activeTheme"`
+	Keymap              string            `json:"keymap"`
+	FontSize            int               `json:"fontSize"`
+	FontFamily          string            `json:"fontFamily,omitempty"`
+	LineHeight          float64           `json:"lineHeight,omitempty"`
+	TabSize             int               `json:"tabSize"`
+	InsertSpaces        *bool             `json:"insertSpaces,omitempty"`
+	WordWrap            string            `json:"wordWrap,omitempty"`     // "off", "on", "bounded"
+	Minimap             *bool             `json:"minimap,omitempty"`
+	FormatOnSave        bool              `json:"formatOnSave,omitempty"`
+	AutoSave            string            `json:"autoSave,omitempty"`     // "off", "afterDelay", "onFocusChange"
+	TrimTrailingWS      bool              `json:"trimTrailingWhitespace,omitempty"`
+	Encoding            string            `json:"encoding,omitempty"`     // "UTF-8", etc.
+	DefaultEOL          string            `json:"defaultEol,omitempty"`   // "LF", "CRLF"
+	TerminalShell       string            `json:"terminalShell,omitempty"`
+	PythonInterpreter   string            `json:"pythonInterpreter,omitempty"`
+	JavaHome            string            `json:"javaHome,omitempty"`
+	MavenHome           string            `json:"mavenHome,omitempty"`
+	MavenSettingsPath   string            `json:"mavenSettingsPath,omitempty"`
+	MavenLocalRepo      string            `json:"mavenLocalRepo,omitempty"`
+	MavenVMOptions      string            `json:"mavenVmOptions,omitempty"`
+	MavenOffline        bool              `json:"mavenOffline,omitempty"`
+	GradleHome          string            `json:"gradleHome,omitempty"`
+	GradleUserHome      string            `json:"gradleUserHome,omitempty"`
+	GitPath             string            `json:"gitPath,omitempty"`
+	DefaultCloneDir     string            `json:"defaultCloneDir,omitempty"`
+	HTTPProxy           string            `json:"httpProxy,omitempty"`
+	ExcludedGlobs       []string          `json:"excludedGlobs,omitempty"`
+	CustomKeybindings   []KeybindingRule  `json:"customKeybindings,omitempty"`
+	ImportedSDKs        []ImportedSDK     `json:"importedSdks,omitempty"`
+	FileAssociations    map[string]string `json:"fileAssociations,omitempty"`
+	LastMigratedFrom    string            `json:"lastMigratedFrom,omitempty"`
 }
 
 type Manager struct {
@@ -153,8 +182,12 @@ func NewManager(initialRoot string) *Manager {
 	if initialRoot != "" {
 		if abs, err := filepath.Abs(initialRoot); err == nil {
 			if st, err := os.Stat(abs); err == nil && st.IsDir() {
-				m.SetRoot(abs)
+				_ = m.SetRoot(abs)
 			}
+		}
+	} else if os.Getenv("MASTERBRAIN_E2E_CLEAN_BOOT") != "1" && strings.TrimSpace(m.state.LastActiveWorkspace) != "" {
+		if st, err := os.Stat(m.state.LastActiveWorkspace); err == nil && st.IsDir() {
+			m.root = m.state.LastActiveWorkspace
 		}
 	}
 	return m
@@ -184,6 +217,7 @@ func (m *Manager) SetRoot(dir string) error {
 	}
 	m.mu.Lock()
 	m.root = abs
+	m.state.LastActiveWorkspace = abs
 	// Move to front of recent workspaces
 	filtered := []string{abs}
 	for _, r := range m.state.RecentWorkspaces {
@@ -198,6 +232,40 @@ func (m *Manager) SetRoot(dir string) error {
 	m.mu.Unlock()
 	m.saveState()
 	return nil
+}
+
+func (m *Manager) CloseRoot() {
+	m.mu.Lock()
+	m.root = ""
+	m.state.LastActiveWorkspace = ""
+	if m.state.Session != nil {
+		m.state.Session.ActiveWorkspace = ""
+		m.state.Session.OpenTabs = nil
+		m.state.Session.ActiveTabID = ""
+		m.state.Session.SplitTabID = ""
+	}
+	m.mu.Unlock()
+	m.saveState()
+}
+
+func (m *Manager) SaveSession(snap SessionSnapshot) SessionSnapshot {
+	snap.UpdatedAt = time.Now().UTC().Unix()
+	m.mu.Lock()
+	if snap.ActiveWorkspace == "" && m.root != "" {
+		snap.ActiveWorkspace = m.root
+	}
+	cp := snap
+	m.state.Session = &cp
+	if snap.ActiveWorkspace != "" {
+		m.state.LastActiveWorkspace = snap.ActiveWorkspace
+	}
+	m.mu.Unlock()
+	m.saveState()
+	return snap
+}
+
+func (m *Manager) FlushState() {
+	m.saveState()
 }
 
 func (m *Manager) State() AppState {
@@ -216,11 +284,14 @@ func (m *Manager) UpdateState(fn func(s *AppState)) AppState {
 }
 
 func (m *Manager) loadState() {
-	data, err := os.ReadFile(filepath.Join(m.configDir, "state.json"))
-	if err != nil {
-		return
+	primary := filepath.Join(m.configDir, "state.json")
+	backup := filepath.Join(m.configDir, "state.json.bak")
+	data, err := os.ReadFile(primary)
+	if err != nil || json.Unmarshal(data, &m.state) != nil {
+		if bakData, berr := os.ReadFile(backup); berr == nil {
+			_ = json.Unmarshal(bakData, &m.state)
+		}
 	}
-	_ = json.Unmarshal(data, &m.state)
 	if m.state.ActiveTheme == "" {
 		m.state.ActiveTheme = "darcula"
 	}
@@ -236,9 +307,19 @@ func (m *Manager) saveState() {
 	m.mu.RLock()
 	data, err := json.MarshalIndent(m.state, "", "  ")
 	m.mu.RUnlock()
-	if err == nil {
-		_ = os.WriteFile(filepath.Join(m.configDir, "state.json"), data, 0644)
+	if err != nil {
+		return
 	}
+	primary := filepath.Join(m.configDir, "state.json")
+	tmp := filepath.Join(m.configDir, "state.json.tmp")
+	backup := filepath.Join(m.configDir, "state.json.bak")
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return
+	}
+	if prev, perr := os.ReadFile(primary); perr == nil && len(prev) > 2 {
+		_ = os.WriteFile(backup, prev, 0644)
+	}
+	_ = os.Rename(tmp, primary)
 }
 
 func DefaultProjectsDir() string {

@@ -45,14 +45,18 @@
 
 ---
 
-## 一、如何下载与安装 (Download & Install)
+## 一、如何下载、安装与无感热更新 (Download, Install & Seamless Auto-Update)
 
-你可以直接下载预编译好的开箱即用安装包（来自 [**Releases 页面**](https://github.com/ZhifuXue/MASTERBRAIN/releases) 或同步发行盘），也可以按照下方第二节从源码 1 分钟编译。
+你可以直接访问 **[MASTERBRAIN 官方安装包门户 (`https://evergreen-8b.vercel.app/masterbrain`)](https://evergreen-8b.vercel.app/masterbrain)**（自动识别当前操作系统一键下载）、[**Releases 页面**](https://github.com/ZhifuXue/MASTERBRAIN/releases) 或同步云盘目录获取预编译好的开箱即用安装包，也可以按照下方第二节从源码 1 分钟编译。
+
+> **🛡️ 无感热更新与 100% 配置/工程状态保护**：
+> - **程序内每小时双校验自动巡检**：客户端内置后台每 `60 分钟` 自动拉取远端 `manifest.json`，对 **「语义版本号 + 构建时间戳 (`buildTimestamp`)」** 执行双重比对（即使版本号未变、仅重新打包上传也能自动识别最新构建包），也可随时点击底部状态栏 `v2.0.0 · 更新` 或菜单 `Help → 检查更新与一键无感升级...` 一键拉取并自动重启升级。
+> - **覆盖安装零数据丢失**：无论在程序内一键无感升级，还是下载新版 `.exe` / `.zip` 安装包直接覆盖安装，你的全部 IDE 设置、Maven `settings.xml`、AI 服务商密钥、数据库连接、已迁移插件，以及**当前打开的工程、编辑标签页、光标行号与未保存代码草稿**（独立持久化于 `~/.jetlite` 并带 `.bak` 原子防损备份）均 **100% 自动保留并原样恢复**。
 
 ### 1. Windows 10 / 11 (64-bit)
-- **方式 A：向导安装版（推荐）**
+- **方式 A：向导安装版（推荐 · 支持静默无损覆盖升级）**
   1. 下载 `MASTERBRAIN-Setup-2.0.0-win-x64.exe`。
-  2. 双击运行安装向导，可自由选择安装路径（无需管理员权限，默认安装至 `%LOCALAPPDATA%\Programs\MASTERBRAIN`）。
+  2. 双击运行安装向导，可自由选择安装路径（无需管理员权限，默认安装至 `%LOCALAPPDATA%\Programs\MASTERBRAIN`；升级时直接运行新安装包即可自动平滑替换二进制并保留一切配置与打开的项目）。
   3. 安装完成后会自动创建桌面与开始菜单 `MASTERBRAIN` 快捷方式，双击即可启动。
 - **方式 B：免安装绿色便携版 & ~18MB UltraLite 极速模式**
   1. 下载并解压 `MASTERBRAIN-2.0.0-win-x64.zip` 到任意目录。
@@ -64,10 +68,10 @@
   - Apple Silicon（M1 / M2 / M3 / M4 芯片）：下载 `MASTERBRAIN-2.0.0-mac-arm64.zip`
   - Intel 芯片 Mac：下载 `MASTERBRAIN-2.0.0-mac-x64.zip`
   - 同时下载一键安装脚本 `Install-macOS.command`（源码 `scripts/Install-macOS.command` 中亦自带）。
-- **第 2 步：一键自动安装（自动处理 macOS 未签名隔离拦截）**
+- **第 2 步：一键自动安装 / 无损覆盖升级（自动处理 macOS 未签名隔离拦截）**
   1. 将下载的 `.zip` 压缩包与 `Install-macOS.command` 放在同一个文件夹（例如 `~/Downloads`）。
   2. 双击 `Install-macOS.command`（或在终端执行 `bash ~/Downloads/Install-macOS.command`）。
-  3. 脚本会自动解压并将 `MASTERBRAIN.app` 安装至 `/Applications`，自动清除 macOS Gatekeeper `quarantine` 属性并完成本地 Ad-hoc 签名后直接启动。
+  3. 脚本会先优雅通知运行中的旧版保存当前会话标签，随后原子替换 `/Applications/MASTERBRAIN.app`、自动清除 macOS Gatekeeper `quarantine` 属性并完成本地 Ad-hoc 签名后直接重开恢复现场。
 - **手动安装方式（不使用脚本时）**
   解压得到 `MASTERBRAIN.app` 并拖入 `/Applications`（应用程序）目录后，首次打开前在终端运行一次以下命令即可消除 macOS「无法验证开发者 / 已损坏」提示：
   ```bash

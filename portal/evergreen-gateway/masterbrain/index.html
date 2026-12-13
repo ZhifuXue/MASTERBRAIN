@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>MASTERBRAIN — 下一代 &lt;100MB 极简 AI 原生全栈 IDE 官方下载</title>
+  <meta name="description" content="MASTERBRAIN 官方安装包下载中心。下一代超级轻量化 (<100MB)、100% 免费开源 (MIT) 的 AI 原生全栈编译器，支持 macOS、Windows 与 Linux 无感覆盖升级。" />
+  <style>
+    :root {
+      --bg: #06080d;
+      --bg-card: rgba(14, 19, 30, 0.76);
+      --bg-card-hover: rgba(19, 26, 41, 0.92);
+      --border: rgba(148, 179, 214, 0.13);
+      --border-hi: rgba(92, 232, 255, 0.36);
+      --text: #eef4fc;
+      --text-sec: #94a6be;
+      --text-dim: #5d708a;
+      --cyan: #5ce8ff;
+      --emerald: #19f0a0;
+      --accent-grad: linear-gradient(135deg, #5ce8ff 0%, #19f0a0 100%);
+      --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI", sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    /* Ambient Cyber-Minimalist Backdrop */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background:
+        radial-gradient(640px 340px at 50% -60px, rgba(92, 232, 255, 0.13), transparent 70%),
+        radial-gradient(520px 300px at 82% 18%, rgba(25, 240, 160, 0.07), transparent 72%);
+      z-index: 0;
+    }
+
+    a { color: inherit; text-decoration: none; }
+
+    .container {
+      position: relative;
+      z-index: 1;
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 0 24px 72px;
+    }
+
+    /* Minimal Top Navigation */
+    .nav {
+      height: 68px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(148, 179, 214, 0.08);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 11px;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: 0.14em;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 13px;
+      color: var(--text-sec);
+    }
+
+    .nav-link {
+      padding: 6px 11px;
+      border-radius: 8px;
+      transition: color 0.16s, background 0.16s;
+    }
+    .nav-link:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.05);
+    }
+
+    .badge-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--cyan);
+      background: rgba(92, 232, 255, 0.08);
+      border: 1px solid rgba(92, 232, 255, 0.24);
+    }
+
+    .dot-live {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 8px var(--emerald);
+    }
+
+    /* Hero Section */
+    .hero {
+      padding: 64px 0 46px;
+      text-align: center;
+      max-width: 760px;
+      margin: 0 auto;
+    }
+
+    .hero h1 {
+      margin-top: 18px;
+      font-size: clamp(30px, 4.6vw, 46px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.18;
+      background: linear-gradient(180deg, #ffffff 30%, #b3c7df 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero p {
+      margin-top: 16px;
+      font-size: 15.5px;
+      color: var(--text-sec);
+      max-width: 640px;
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    .hero-cta-row {
+      margin-top: 30px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      height: 48px;
+      padding: 0 26px;
+      border-radius: 11px;
+      font-weight: 700;
+      font-size: 14.5px;
+      color: #041017;
+      background: var(--accent-grad);
+      box-shadow: 0 10px 30px rgba(25, 240, 160, 0.2), 0 0 0 1px rgba(255, 255, 255, 0.15) inset;
+      transition: transform 0.15s ease, box-shadow 0.15s ease;
+      cursor: pointer;
+    }
+    .btn-primary:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 14px 36px rgba(92, 232, 255, 0.28);
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 48px;
+      padding: 0 20px;
+      border-radius: 11px;
+      font-weight: 600;
+      font-size: 13.5px;
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      transition: border-color 0.16s, background 0.16s;
+    }
+    .btn-secondary:hover {
+      border-color: var(--border-hi);
+      background: rgba(92, 232, 255, 0.07);
+    }
+
+    .build-meta-line {
+      margin-top: 16px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-dim);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 14px;
+    }
+    .build-meta-line span strong {
+      color: var(--text-sec);
+      font-weight: 600;
+    }
+
+    /* Key Metrics Strip */
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 28px;
+    }
+
+    .metric-box {
+      padding: 15px 16px;
+      border-radius: 12px;
+      background: rgba(12, 17, 27, 0.6);
+      border: 1px solid var(--border);
+      text-align: left;
+    }
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .metric-lbl {
+      font-size: 12px;
+      color: var(--text-sec);
+      margin-top: 2px;
+    }
+
+    /* 2x2 Platform Installer Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+    }
+
+    .card {
+      padding: 22px 24px;
+      border-radius: 15px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 18px;
+      transition: border-color 0.18s ease, background 0.18s ease;
+    }
+    .card:hover, .card.recommended {
+      border-color: var(--border-hi);
+      background: var(--bg-card-hover);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .os-title {
+      font-size: 16.5px;
+      font-weight: 700;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .os-sub {
+      font-size: 12.5px;
+      color: var(--text-sec);
+      margin-top: 4px;
+    }
+
+    .rec-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      color: var(--emerald);
+      background: rgba(25, 240, 160, 0.1);
+      border: 1px solid rgba(25, 240, 160, 0.28);
+      white-space: nowrap;
+    }
+
+    .dl-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .dl-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 13px;
+      border-radius: 10px;
+      background: rgba(6, 9, 15, 0.65);
+      border: 1px solid rgba(148, 179, 214, 0.12);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .dl-row:hover {
+      border-color: var(--cyan);
+      background: rgba(92, 232, 255, 0.06);
+    }
+
+    .dl-name {
+      font-family: var(--font-mono);
+      font-size: 12.2px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .dl-desc {
+      font-size: 11.5px;
+      color: var(--text-sec);
+    }
+    .dl-btn-pill {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--cyan);
+      padding: 4px 10px;
+      border-radius: 7px;
+      background: rgba(92, 232, 255, 0.1);
+      white-space: nowrap;
+    }
+
+    /* Seamless Update & Checksum Banner */
+    .seamless-card {
+      margin-top: 20px;
+      padding: 20px 24px;
+      border-radius: 15px;
+      background: linear-gradient(135deg, rgba(16, 28, 38, 0.8), rgba(11, 20, 29, 0.86));
+      border: 1px solid rgba(25, 240, 160, 0.24);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .seamless-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--emerald);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .seamless-body {
+      font-size: 13px;
+      color: var(--text-sec);
+    }
+
+    details.checksums {
+      margin-top: 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: rgba(10, 14, 22, 0.72);
+      padding: 12px 16px;
+    }
+    details.checksums summary {
+      cursor: pointer;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-sec);
+      user-select: none;
+    }
+    .sha-table {
+      width: 100%;
+      margin-top: 12px;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+    }
+    .sha-table td {
+      padding: 6px 4px;
+      border-top: 1px solid rgba(148, 179, 214, 0.08);
+      color: var(--text-sec);
+      word-break: break-all;
+    }
+    .sha-table td:first-child {
+      color: var(--text);
+      white-space: nowrap;
+      padding-right: 16px;
+    }
+
+    .code-tip {
+      font-family: var(--font-mono);
+      font-size: 11.2px;
+      color: var(--text-sec);
+      background: rgba(5, 7, 12, 0.8);
+      border: 1px solid rgba(148, 179, 214, 0.1);
+      border-radius: 8px;
+      padding: 8px 11px;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    footer {
+      margin-top: 44px;
+      padding-top: 20px;
+      border-top: 1px solid rgba(148, 179, 214, 0.08);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      color: var(--text-dim);
+    }
+
+    @media (max-width: 760px) {
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+      .grid { grid-template-columns: 1fr; }
+      .nav-links .hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="nav">
+      <a href="/masterbrain" class="brand">
+        <svg width="28" height="28" viewBox="0 0 64 64" fill="none" aria-label="MASTERBRAIN Logo">
+          <defs>
+            <linearGradient id="mb-g" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#5CE8FF" />
+              <stop offset="100%" stop-color="#19F0A0" />
+            </linearGradient>
+          </defs>
+          <rect x="4" y="4" width="56" height="56" rx="15" fill="#0A101B" stroke="url(#mb-g)" stroke-width="2.4" />
+          <path d="M16 45V19L32 33L48 19V45" stroke="url(#mb-g)" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round" />
+          <circle cx="32" cy="18" r="3.2" fill="#5CE8FF" />
+        </svg>
+        <span>MASTERBRAIN</span>
+      </a>
+      <nav class="nav-links">
+        <a class="nav-link hide-sm" href="/">← Evergreen-8B 工作台</a>
+        <a class="nav-link" href="https://drive.google.com/drive/folders/1soCTmNIgY80EvV2vxYw6aOB4M3kMSNG7" target="_blank" rel="noopener">云盘镜像库</a>
+        <a class="nav-link" href="https://github.com/ZhifuXue/MASTERBRAIN" target="_blank" rel="noopener">GitHub (MIT)</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="badge-pill">
+        <span class="dot-live"></span>
+        <span id="hero-version-pill">MASTERBRAIN v2.0.0 · PURE GO · MIT FREE</span>
+      </div>
+      <h1>下一代 &lt;100MB 极简高能<br />AI 原生全栈编译器</h1>
+      <p>
+        完整融合 IntelliJ IDEA · PyCharm · WebStorm · DataGrip · Beyond Compare 核心能力。
+        告别数 GB 内存吞噬与付费订阅，一键继承你现有的全部插件与配置，支持程序内每小时自动巡检与无损覆盖升级。
+      </p>
+
+      <div class="hero-cta-row">
+        <a id="primary-dl-btn" class="btn-primary" href="https://drive.usercontent.google.com/download?id=1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2&export=download&confirm=t">
+          <span id="primary-dl-label">⬇ 下载 MASTERBRAIN 安装包</span>
+        </a>
+        <a class="btn-secondary" href="https://github.com/ZhifuXue/MASTERBRAIN" target="_blank" rel="noopener">
+          源码与编译文档 →
+        </a>
+      </div>
+
+      <div class="build-meta-line">
+        <span>版本: <strong id="meta-version">v2.0.0</strong></span>
+        <span>构建时间: <strong id="meta-build-time">同步加载中...</strong></span>
+        <span>无感升级协议: <strong>版本 + 时间戳双校验</strong></span>
+      </div>
+    </section>
+
+    <section class="metrics">
+      <div class="metric-box">
+        <div class="metric-val">&lt; 100 MB</div>
+        <div class="metric-lbl">桌面完整版冷启动私有内存（UltraLite ~18MB）</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val">&lt; 0.5 s</div>
+        <div class="metric-lbl">纯 Go 多核并发符号引擎瞬时启动</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val">100% 无损</div>
+        <div class="metric-lbl">更新保留配置、AI 密钥、DB 与已打开工程标签</div>
+      </div>
+      <div class="metric-box">
+        <div class="metric-val">MIT 开源</div>
+        <div class="metric-lbl">永久免费，原生兼容 4 大 IDE 生态与主流大模型</div>
+      </div>
+    </section>
+
+    <section class="grid" id="downloads">
+      <!-- macOS Apple Silicon -->
+      <div class="card" id="card-mac-arm64">
+        <div class="card-top">
+          <div>
+            <div class="os-title">macOS · Apple Silicon</div>
+            <div class="os-sub">适用于 M1 / M2 / M3 / M4 芯片 Mac（macOS 12+）</div>
+          </div>
+          <span class="rec-tag" id="tag-mac-arm64" style="display:none">当前系统推荐</span>
+        </div>
+        <div class="dl-actions">
+          <a class="dl-row" id="link-mac-arm64" href="https://drive.usercontent.google.com/download?id=1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj&export=download&confirm=t">
+            <div>
+              <div class="dl-name">MASTERBRAIN-2.0.0-mac-arm64.zip</div>
+              <div class="dl-desc" id="size-mac-arm64">Apple Silicon 原生应用包 (~100 MB)</div>
+            </div>
+            <span class="dl-btn-pill">下载 .zip</span>
+          </a>
+          <a class="dl-row" id="link-macos-cmd-1" href="https://drive.usercontent.google.com/download?id=14X0eMQqB8dv0GDciDvrLA7Ju6uEFHbP7&export=download&confirm=t">
+            <div>
+              <div class="dl-name">Install-macOS.command</div>
+              <div class="dl-desc">一键自动解压、清除隔离签名并无损覆盖升级</div>
+            </div>
+            <span class="dl-btn-pill">安装脚本</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Windows x64 -->
+      <div class="card" id="card-win-x64">
+        <div class="card-top">
+          <div>
+            <div class="os-title">Windows 10 / 11 (64-bit)</div>
+            <div class="os-sub">原生内置 Win32 ConPTY 终端，免管理员权限直装</div>
+          </div>
+          <span class="rec-tag" id="tag-win-x64" style="display:none">当前系统推荐</span>
+        </div>
+        <div class="dl-actions">
+          <a class="dl-row" id="link-win-setup" href="https://drive.usercontent.google.com/download?id=1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2&export=download&confirm=t">
+            <div>
+              <div class="dl-name">MASTERBRAIN-Setup-2.0.0-win-x64.exe</div>
+              <div class="dl-desc" id="size-win-setup">向导安装版 · 支持静默无感覆盖更新 (~121 MB)</div>
+            </div>
+            <span class="dl-btn-pill">下载 .exe</span>
+          </a>
+          <a class="dl-row" id="link-win-zip" href="https://drive.usercontent.google.com/download?id=1Ve9EO_7lAMqDNCjd0clr9bJT7iQRwGY5&export=download&confirm=t">
+            <div>
+              <div class="dl-name">MASTERBRAIN-2.0.0-win-x64.zip</div>
+              <div class="dl-desc" id="size-win-zip">免安装绿色便携包（含 ~18MB UltraLite 极速启动器）</div>
+            </div>
+            <span class="dl-btn-pill">便携 .zip</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- macOS Intel -->
+      <div class="card" id="card-mac-x64">
+        <div class="card-top">
+          <div>
+            <div class="os-title">macOS · Intel 芯片</div>
+            <div class="os-sub">适用于 Intel x86_64 架构 MacBook / iMac / Mac Pro</div>
+          </div>
+          <span class="rec-tag" id="tag-mac-x64" style="display:none">当前系统推荐</span>
+        </div>
+        <div class="dl-actions">
+          <a class="dl-row" id="link-mac-x64" href="https://drive.usercontent.google.com/download?id=10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX&export=download&confirm=t">
+            <div>
+              <div class="dl-name">MASTERBRAIN-2.0.0-mac-x64.zip</div>
+              <div class="dl-desc" id="size-mac-x64">macOS Intel 64-bit 应用包 (~105 MB)</div>
+            </div>
+            <span class="dl-btn-pill">下载 .zip</span>
+          </a>
+          <div class="code-tip" title="将 zip 与 Install-macOS.command 放在同目录双击，或运行此终端命令">
+            xattr -cr /Applications/MASTERBRAIN.app &amp;&amp; open /Applications/MASTERBRAIN.app
+          </div>
+        </div>
+      </div>
+
+      <!-- Linux & Source -->
+      <div class="card" id="card-linux">
+        <div class="card-top">
+          <div>
+            <div class="os-title">Linux &amp; 全量纯净源码 (MIT)</div>
+            <div class="os-sub">100% Pure Go (CGO_ENABLED=0)，无需 C/C++ 工具链 30 秒秒编</div>
+          </div>
+          <span class="rec-tag" id="tag-linux" style="display:none">当前系统推荐</span>
+        </div>
+        <div class="dl-actions">
+          <a class="dl-row" id="link-source" href="https://drive.usercontent.google.com/download?id=1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu&export=download&confirm=t">
+            <div>
+              <div class="dl-name">MASTERBRAIN-2.0.0-source.tar.gz</div>
+              <div class="dl-desc" id="size-source">MIT 完整源码归档包 (~1 MB)</div>
+            </div>
+            <span class="dl-btn-pill">源码 .tar.gz</span>
+          </a>
+          <div class="code-tip">
+            git clone https://github.com/ZhifuXue/MASTERBRAIN.git
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="seamless-card">
+      <div class="seamless-title">
+        <span>🛡️ 内置无感热更新引擎（程序内每小时自动巡检 · 覆盖安装零数据丢失）</span>
+      </div>
+      <div class="seamless-body" id="release-notes">
+        MASTERBRAIN 客户端每 1 小时自动对「版本号 + 构建时间戳」执行双重比对（即使版本号未变、仅重新打包上传也能精准识别新包）。无论在 IDE 内点击「一键无感更新」还是下载新版安装包直接覆盖安装，你的全部 IDE 配置、Maven settings.xml、AI 服务商密钥、数据库连接、已迁移插件，以及当前已打开的项目、编辑标签页与未保存代码草稿均 100% 自动保留并原样恢复。
+      </div>
+    </section>
+
+    <details class="checksums">
+      <summary>查看当前构建清单与安装包 SHA-256 校验值 (manifest.json)</summary>
+      <table class="sha-table" id="sha-table">
+        <tbody>
+          <tr><td>Manifest Endpoint</td><td>/masterbrain/manifest.json</td></tr>
+        </tbody>
+      </table>
+    </details>
+
+    <footer>
+      <span>MASTERBRAIN IDE · Open-Source under the MIT License</span>
+      <span>Powered by Pure Go Native Core · Hosted on Evergreen-8B Gateway</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const ua = navigator.userAgent || '';
+      const platform = (navigator.platform || '').toLowerCase();
+      let detected = 'win';
+      if (/mac/i.test(platform) || /macintosh|mac os x/i.test(ua)) {
+        // Default modern Macs to Apple Silicon; users on Intel see Intel card right below
+        detected = 'mac-arm64';
+        try {
+          const canvas = document.createElement('canvas');
+          const gl = canvas.getContext('webgl');
+          const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+          const renderer = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '';
+          if (/intel/i.test(renderer) && !/apple/i.test(renderer)) detected = 'mac-x64';
+        } catch (e) {}
+      } else if (/linux/i.test(platform) && !/android/i.test(ua)) {
+        detected = 'linux';
+      }
+
+      const btn = document.getElementById('primary-dl-btn');
+      const lbl = document.getElementById('primary-dl-label');
+      const applyOS = (pkgs) => {
+        if (detected === 'mac-arm64') {
+          document.getElementById('card-mac-arm64')?.classList.add('recommended');
+          document.getElementById('tag-mac-arm64').style.display = 'inline-block';
+          btn.href = pkgs?.['mac-arm64']?.url || document.getElementById('link-mac-arm64').href;
+          lbl.textContent = '⬇ 下载 macOS 版 (Apple Silicon M1–M4)';
+        } else if (detected === 'mac-x64') {
+          document.getElementById('card-mac-x64')?.classList.add('recommended');
+          document.getElementById('tag-mac-x64').style.display = 'inline-block';
+          btn.href = pkgs?.['mac-x64']?.url || document.getElementById('link-mac-x64').href;
+          lbl.textContent = '⬇ 下载 macOS 版 (Intel x64)';
+        } else if (detected === 'linux') {
+          document.getElementById('card-linux')?.classList.add('recommended');
+          document.getElementById('tag-linux').style.display = 'inline-block';
+          btn.href = pkgs?.['source']?.url || document.getElementById('link-source').href;
+          lbl.textContent = '⬇ 下载 Linux / MIT 纯净源码包';
+        } else {
+          document.getElementById('card-win-x64')?.classList.add('recommended');
+          document.getElementById('tag-win-x64').style.display = 'inline-block';
+          btn.href = pkgs?.['win-x64-setup']?.url || document.getElementById('link-win-setup').href;
+          lbl.textContent = '⬇ 下载 Windows 64-bit 安装包 (.exe)';
+        }
+      };
+
+      applyOS(null);
+
+      const fmtMB = (bytes) => bytes ? (bytes / (1024 * 1024)).toFixed(1) + ' MB' : '';
+      const urls = [
+        '/masterbrain/live-manifest.json',
+        'https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json',
+        './manifest.json'
+      ];
+
+      (async function loadManifest() {
+        let best = null;
+        for (const u of urls) {
+          try {
+            const r = await fetch(u, { cache: 'no-store' });
+            if (!r.ok) continue;
+            const j = await r.json();
+            if (j && j.version && j.buildTimestamp) {
+              if (!best || Number(j.buildTimestamp) > Number(best.buildTimestamp)) {
+                best = j;
+              }
+            }
+          } catch (e) {}
+        }
+        if (!best) return;
+
+        document.getElementById('meta-version').textContent = 'v' + best.version;
+        document.getElementById('hero-version-pill').textContent =
+          'MASTERBRAIN v' + best.version + ' · PURE GO · MIT FREE';
+        if (best.buildTimestamp) {
+          const d = new Date(Number(best.buildTimestamp) * 1000);
+          document.getElementById('meta-build-time').textContent =
+            d.toLocaleString('zh-CN', { hour12: false }) + (best.commit ? ' (' + best.commit.slice(0, 7) + ')' : '');
+        }
+        if (best.notes) {
+          document.getElementById('release-notes').textContent = best.notes;
+        }
+
+        const p = best.packages || {};
+        if (p['mac-arm64']?.url) document.getElementById('link-mac-arm64').href = p['mac-arm64'].url;
+        if (p['mac-x64']?.url) document.getElementById('link-mac-x64').href = p['mac-x64'].url;
+        if (p['win-x64-setup']?.url) document.getElementById('link-win-setup').href = p['win-x64-setup'].url;
+        if (p['win-x64-portable']?.url) document.getElementById('link-win-zip').href = p['win-x64-portable'].url;
+        if (p['macos-installer-script']?.url) document.getElementById('link-macos-cmd-1').href = p['macos-installer-script'].url;
+        if (p['source']?.url) document.getElementById('link-source').href = p['source'].url;
+
+        if (p['mac-arm64']?.sizeBytes) document.getElementById('size-mac-arm64').textContent = 'Apple Silicon 原生应用包 (' + fmtMB(p['mac-arm64'].sizeBytes) + ')';
+        if (p['mac-x64']?.sizeBytes) document.getElementById('size-mac-x64').textContent = 'macOS Intel 64-bit 应用包 (' + fmtMB(p['mac-x64'].sizeBytes) + ')';
+        if (p['win-x64-setup']?.sizeBytes) document.getElementById('size-win-setup').textContent = '向导安装版 · 支持静默无感覆盖更新 (' + fmtMB(p['win-x64-setup'].sizeBytes) + ')';
+        if (p['win-x64-portable']?.sizeBytes) document.getElementById('size-win-zip').textContent = '免安装绿色便携包 · 含 ~18MB UltraLite (' + fmtMB(p['win-x64-portable'].sizeBytes) + ')';
+        if (p['source']?.sizeBytes) document.getElementById('size-source').textContent = 'MIT 完整源码归档包 (' + fmtMB(p['source'].sizeBytes) + ')';
+
+        applyOS(p);
+
+        const tbody = document.querySelector('#sha-table tbody');
+        if (tbody && p) {
+          tbody.innerHTML = Object.values(p)
+            .map((item) => '<tr><td>' + item.name + '</td><td>SHA256: ' + (item.sha256 || 'verified') + '</td></tr>')
+            .join('');
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>

@@ -438,6 +438,42 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await waitForSelector('[data-testid="webstorm-live-preview"]', 5000);
     });
 
+    // TC-094: Seamless Auto-Update Center (Dual Version+Timestamp Check, Portal Redirect & Non-Destructive Session Snapshot)
+    await step('TC-094', 'Seamless Auto-Update Center Modal, Portal Link & Open-Tabs Session Snapshot Preservation', async () => {
+      await waitForSelector('[data-testid="status-update-btn"]');
+      await evalInPage(`document.querySelector('[data-testid="status-update-btn"]').click()`);
+      await waitForSelector('[data-testid="update-center-modal"]', 6000);
+      await waitForSelector('[data-testid="update-reason-badge"]');
+      await waitForSelector('[data-testid="update-preserve-guarantee"]');
+
+      const modalText = await evalInPage(`document.querySelector('[data-testid="update-center-modal"]').innerText`);
+      if (!modalText.includes('双重比对') || !modalText.includes('100% 无感升级与配置状态保护')) {
+        throw new Error(`UpdateCenterModal missing dual-comparison or zero-data-loss guarantee text: ${modalText}`);
+      }
+
+      // Click Evergreen-8B /masterbrain official download portal button (intercepted safely by E2E shell handler)
+      await waitForSelector('[data-testid="update-open-portal-btn"]');
+      await evalInPage(`document.querySelector('[data-testid="update-open-portal-btn"]').click()`);
+      await sleep(150);
+
+      if (process.env.MASTERBRAIN_CAPTURE_DIR) {
+        const shotUpd = await mainWindow.webContents.capturePage();
+        fs.writeFileSync(path.join(process.env.MASTERBRAIN_CAPTURE_DIR, '05-seamless-update-center.png'), shotUpd.toPNG());
+      }
+
+      // Verify open tabs & active project were automatically persisted to /api/workspace/session
+      await sleep(1250);
+      const savedSession = await evalInPage(
+        `fetch('/api/workspace/session', { headers: { 'X-JetLite-Token': window.jetlite?.token || '' } }).then(r => r.json())`
+      );
+      if (!savedSession?.activeWorkspace || !Array.isArray(savedSession?.openTabs) || savedSession.openTabs.length < 2) {
+        throw new Error(`Expected open tabs & activeWorkspace persisted in /api/workspace/session, got ${JSON.stringify(savedSession)}`);
+      }
+
+      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await sleep(150);
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

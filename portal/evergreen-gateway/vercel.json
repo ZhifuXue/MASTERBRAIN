@@ -1,0 +1,54 @@
+{
+  "cleanUrls": true,
+  "headers": [
+    {
+      "source": "/masterbrain/(.*)\\.json",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Cache-Control", "value": "public, max-age=60, must-revalidate" }
+      ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/masterbrain/download/win-setup",
+      "destination": "https://drive.usercontent.google.com/download?id=1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2&export=download&confirm=t",
+      "permanent": false
+    },
+    {
+      "source": "/masterbrain/download/win-zip",
+      "destination": "https://drive.usercontent.google.com/download?id=1Ve9EO_7lAMqDNCjd0clr9bJT7iQRwGY5&export=download&confirm=t",
+      "permanent": false
+    },
+    {
+      "source": "/masterbrain/download/mac-arm64",
+      "destination": "https://drive.usercontent.google.com/download?id=1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj&export=download&confirm=t",
+      "permanent": false
+    },
+    {
+      "source": "/masterbrain/download/mac-x64",
+      "destination": "https://drive.usercontent.google.com/download?id=10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX&export=download&confirm=t",
+      "permanent": false
+    },
+    {
+      "source": "/masterbrain/download/macos-installer",
+      "destination": "https://drive.usercontent.google.com/download?id=14X0eMQqB8dv0GDciDvrLA7Ju6uEFHbP7&export=download&confirm=t",
+      "permanent": false
+    },
+    {
+      "source": "/masterbrain/download/source",
+      "destination": "https://drive.usercontent.google.com/download?id=1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu&export=download&confirm=t",
+      "permanent": false
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/masterbrain/live-manifest.json",
+      "destination": "https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json"
+    },
+    {
+      "source": "/((?!masterbrain(?:/|$)).*)",
+      "destination": "https://evergreen-8b.jueshixiaotiancai.workers.dev/$1"
+    }
+  ]
+}

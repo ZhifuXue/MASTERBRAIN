@@ -8,6 +8,7 @@ export interface JetLiteDesktopBridge {
   openAuthWindow?: (url: string, title?: string) => Promise<void>;
   getMemoryInfo: () => Promise<{ electronMB: number; privateMB?: number; rendererHeapMB?: number }>;
   trimMemory?: () => Promise<{ electronMB: number }>;
+  quitForUpdate?: () => Promise<{ ok: boolean }>;
   setNativeTheme?: (opts: { dark: boolean; bgColor: string; symbolColor: string }) => Promise<void>;
   windowControl?: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
   onMenuAction: (cb: (action: string) => void) => () => void;

@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('jetlite', {
   openAuthWindow: (url, title) => ipcRenderer.invoke('ai:openAuthWindow', { url, title }),
   getMemoryInfo: () => ipcRenderer.invoke('metrics:memory'),
   trimMemory: () => ipcRenderer.invoke('metrics:trim'),
+  quitForUpdate: () => ipcRenderer.invoke('update:quitAndInstall'),
   setNativeTheme: (opts) => ipcRenderer.invoke('theme:set', opts),
   windowControl: (action) => ipcRenderer.invoke('window:control', action),
   onMenuAction: (cb) => {

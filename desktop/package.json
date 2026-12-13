@@ -26,9 +26,14 @@
     "files": [
       "main.js",
       "preload.js",
+      "build-meta.json",
       "assets/**/*"
     ],
     "extraResources": [
+      {
+        "from": "build-meta.json",
+        "to": "build-meta.json"
+      },
       {
         "from": "bin/${os}-${arch}",
         "to": "bin",

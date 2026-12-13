@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# MASTERBRAIN Unified GitHub + Google Drive Dual-Sync Script
+# MASTERBRAIN Unified GitHub + Google Drive (+ Optional Vercel Portal) Dual-Sync Script
 # Usage:
 #   bash scripts/sync-all.sh "feat: summary of changes"              # Full rebuild + GitHub push + Google Drive 8-file sync
 #   bash scripts/sync-all.sh --docs-only "docs: update README guide" # Fast doc/source-tarball refresh + GitHub push + Drive sync
@@ -15,13 +15,15 @@ if [ "${1:-}" = "--docs-only" ]; then
 fi
 
 COMMIT_MSG="${1:-chore: sync MASTERBRAIN updates to GitHub and Google Drive}"
+BUILD_TS="$(date -u +%s)"
+export MASTERBRAIN_BUILD_TIMESTAMP="$BUILD_TS"
 
 if [ "$DOCS_ONLY" -eq 0 ]; then
   echo "==> [1/4] Running MASTERBRAIN 5-Stage Regression Gate..."
   bash "$ROOT/scripts/run-regression-suite.sh"
 
-  echo "==> [2/4] Rebuilding all cross-platform installers & source archive..."
-  bash "$ROOT/scripts/package-all.sh"
+  echo "==> [2/4] Rebuilding all cross-platform installers & SHA-256 release manifest..."
+  MASTERBRAIN_BUILD_TIMESTAMP="$BUILD_TS" bash "$ROOT/scripts/package-all.sh"
 else
   echo "==> [1/4] Refreshing release docs & clean MIT source archive (--docs-only)..."
   mkdir -p "$ROOT/dist/release"
@@ -51,6 +53,14 @@ tar --exclude='./frontend/node_modules' \
     --exclude='./.git' \
     --transform='s,^\.,MASTERBRAIN,' \
     -czf "$ROOT/dist/release/MASTERBRAIN-2.0.0-source.tar.gz" .
+
+# If source.tar.gz size/hash updated, sync manifest commit & hash once more cleanly
+MASTERBRAIN_BUILD_TIMESTAMP="$BUILD_TS" python3 "$ROOT/scripts/generate-manifest.py"
+git add release-manifest.json portal/evergreen-gateway/masterbrain/manifest.json desktop/build-meta.json
+if ! git diff --cached --quiet; then
+  git commit -m "chore(release): update release-manifest.json (buildTimestamp=$BUILD_TS)"
+  git push origin main
+fi
 
 echo "==> [4/4] Syncing deliverables to dedicated Google Drive folder..."
 if [ -f "$HOME/.masterbrain-gdrive.env" ]; then
@@ -84,4 +94,8 @@ if [ -x "$GDRIVE" ] && [ -n "${GDRIVE_ID_README:-}" ]; then
   echo "==> Dual-Sync Complete (GitHub main + Google Drive MASTERBRAIN folder)!"
 else
   echo "WARN: gdrive CLI or ~/.masterbrain-gdrive.env not configured; GitHub push succeeded, skipped Google Drive upload."
+fi
+
+if [ -n "${VERCEL_TOKEN:-}" ]; then
+  bash "$ROOT/scripts/deploy-evergreen-portal.sh"
 fi

@@ -26,6 +26,7 @@ import (
 	"jetlite-core/internal/git"
 	"jetlite-core/internal/jetbrains"
 	"jetlite-core/internal/toolchain"
+	"jetlite-core/internal/updater"
 	"jetlite-core/internal/workspace"
 )
 
@@ -34,12 +35,13 @@ type Server struct {
 	StartTime time.Time
 	StaticDir string
 
-	WS  *workspace.Manager
-	Git *git.Engine
-	DB  *db.Manager
-	JB  *jetbrains.Manager
-	Run *toolchain.RunnerManager
-	AI  *ai.Manager
+	WS      *workspace.Manager
+	Git     *git.Engine
+	DB      *db.Manager
+	JB      *jetbrains.Manager
+	Run     *toolchain.RunnerManager
+	AI      *ai.Manager
+	Updater *updater.Manager
 
 	upgrader websocket.Upgrader
 }
@@ -70,6 +72,10 @@ func New(initialWorkspace, token, staticDir string) *Server {
 	if gp := strings.TrimSpace(wsMgr.State().GitPath); gp != "" {
 		gitEng.GitBin = gp
 	}
+	updMgr := updater.NewManager(cfgDir)
+	if os.Getenv("MASTERBRAIN_DISABLE_AUTO_UPDATE_POLL") != "1" && os.Getenv("MASTERBRAIN_E2E_CLEAN_BOOT") != "1" {
+		updMgr.StartHourlyAutoCheck(time.Hour)
+	}
 	return &Server{
 		Token:     token,
 		StartTime: time.Now(),
@@ -80,6 +86,7 @@ func New(initialWorkspace, token, staticDir string) *Server {
 		JB:        jetbrains.NewManager(cfgDir),
 		Run:       toolchain.NewRunnerManager(cfgDir),
 		AI:        ai.NewManager(cfgDir),
+		Updater:   updMgr,
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
@@ -93,9 +100,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/metrics", s.handleMetrics)
 
-	// Workspace, files, tree, search, symbols, bookmarks, state
+	// Workspace, files, tree, search, symbols, bookmarks, state, seamless session snapshot
 	mux.HandleFunc("/api/workspace/info", s.handleWorkspaceInfo)
 	mux.HandleFunc("/api/workspace/open", s.handleWorkspaceOpen)
+	mux.HandleFunc("/api/workspace/close", s.handleWorkspaceClose)
+	mux.HandleFunc("/api/workspace/session", s.handleWorkspaceSession)
 	mux.HandleFunc("/api/workspace/create-project", s.handleWorkspaceCreateProject)
 	mux.HandleFunc("/api/workspace/state", s.handleWorkspaceState)
 	mux.HandleFunc("/api/workspace/drives", s.handleWorkspaceDrives)
@@ -217,6 +226,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ai/apply-plan", s.handleAIApplyPlan)
 	mux.HandleFunc("/api/ai/checkpoints", s.handleAICheckpoints)
 	mux.HandleFunc("/api/ai/rollback", s.handleAIRollback)
+
+	// Seamless Dual-Check Auto-Updater (1-Hour Poll + Version & BuildTimestamp Comparison)
+	mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
+	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
+	mux.HandleFunc("/api/update/download", s.handleUpdateDownload)
+	mux.HandleFunc("/api/update/apply", s.handleUpdateApply)
 
 	// WebStorm & Markdown Built-in Workspace Live Preview Server
 	mux.HandleFunc("/api/preview/raw", s.handlePreviewRaw)
@@ -2516,6 +2531,73 @@ func (s *Server) handleWorkspacePreview(w http.ResponseWriter, r *http.Request) 
 	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
+// ==================== SEAMLESS SESSION SNAPSHOT & DUAL-CHECK AUTO-UPDATER ====================
 
+func (s *Server) handleWorkspaceClose(w http.ResponseWriter, r *http.Request) {
+	s.WS.CloseRoot()
+	s.handleWorkspaceInfo(w, r)
+}
 
+func (s *Server) handleWorkspaceSession(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		st := s.WS.State()
+		if st.Session != nil {
+			writeJSON(w, st.Session)
+			return
+		}
+		writeJSON(w, workspace.SessionSnapshot{ActiveWorkspace: s.WS.Root()})
+		return
+	}
+	var snap workspace.SessionSnapshot
+	if err := decodeJSON(r, &snap); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	saved := s.WS.SaveSession(snap)
+	writeJSON(w, saved)
+}
 
+func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.Updater.Status())
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ManifestURL string `json:"manifestUrl"`
+	}
+	_ = decodeJSON(r, &body)
+	st, err := s.Updater.CheckNow(body.ManifestURL)
+	if err != nil && st.LatestManifest == nil {
+		// Return 200 with structured checkError so offline IDEs degrade gracefully without console errors
+		writeJSON(w, st)
+		return
+	}
+	writeJSON(w, st)
+}
+
+func (s *Server) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PackageKey string `json:"packageKey"`
+		Sync       bool   `json:"sync"`
+	}
+	_ = decodeJSON(r, &body)
+	st, err := s.Updater.DownloadPackage(body.PackageKey, body.Sync)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, st)
+}
+
+func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		DryRun bool `json:"dryRun"`
+	}
+	_ = decodeJSON(r, &body)
+	res, err := s.Updater.Apply(body.DryRun, s.WS.FlushState)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}

@@ -126,6 +126,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         { type: 'sep' },
         { id: 'save-file', label: '保存当前文件 (Save File)', shortcut: fmtShortcut('⌘S') },
         { id: 'close-tab', label: '关闭当前标签页 (Close Tab)', shortcut: fmtShortcut('⌘W') },
+        ...(workspaceRoot
+          ? [{ id: 'close-project', label: '关闭当前工程 (Close Project · 返回欢迎页)' }]
+          : []),
+        { type: 'sep' },
+        {
+          id: 'check-updates',
+          label: '检查更新与无感升级 (Check for Updates...)',
+          accent: true,
+          icon: <Rocket size={13} color="var(--green-bright)" />,
+        },
       ],
     },
     {
@@ -290,6 +300,33 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         { id: 'font-increase', label: '放大编辑器字号 (Increase Font Size)' },
         { id: 'font-decrease', label: '缩小编辑器字号 (Decrease Font Size)' },
         { id: 'font-reset', label: '恢复默认字号 (Reset Font Size · 13px)' },
+      ],
+    },
+    {
+      key: 'help',
+      label: 'Help',
+      items: [
+        {
+          id: 'check-updates',
+          label: '检查更新与一键无感升级 (版本 + 构建时间戳双校验)...',
+          accent: true,
+          icon: <Rocket size={13} color="var(--green-bright)" />,
+        },
+        {
+          id: 'open-download-portal',
+          label: '官方安装包下载门户 (evergreen-8b.vercel.app/masterbrain)',
+          icon: <DownloadCloud size={13} color="var(--accent-text)" />,
+        },
+        { type: 'sep' },
+        {
+          id: 'open-feature-hub',
+          label: 'MASTERBRAIN 全景功能矩阵 (All 30+ Modules)',
+          icon: <Sparkles size={13} color="var(--accent-text)" />,
+        },
+        {
+          id: 'open-doctor',
+          label: '开发环境体检与生态诊断 (Environment Doctor)',
+        },
       ],
     },
   ];

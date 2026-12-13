@@ -2,6 +2,8 @@ package server_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -519,5 +521,165 @@ func TestMasterbrainFullRegressionSuite(t *testing.T) {
 			t.Fatalf("expected image/svg+xml content-type, got %q", ct)
 		}
 	})
+
+	// ==================== TC-079: Dual-Check Auto-Updater (Version + Timestamp) & Seamless Session Preservation ====================
+	t.Run("TC079_SeamlessSessionSnapshotAndDualCheckAutoUpdater", func(t *testing.T) {
+		wsRoot := srv.WS.Root()
+		customSettingsXML := filepath.Join(t.TempDir(), "custom-settings.xml")
+		_ = reqJSON(t, h, http.MethodPost, "/api/workspace/state", map[string]interface{}{
+			"mavenSettingsPath": customSettingsXML,
+			"activeTheme":       "darcula",
+		}, tok)
+
+		// 1. Save active project session snapshot including open tabs & unsaved dirty draft code
+		sessRR := reqJSON(t, h, http.MethodPost, "/api/workspace/session", map[string]interface{}{
+			"activeWorkspace": wsRoot,
+			"activeTabId":     "file:" + filepath.Join(wsRoot, "pom.xml"),
+			"openTabs": []map[string]interface{}{
+				{
+					"id":           "file:" + filepath.Join(wsRoot, "pom.xml"),
+					"kind":         "file",
+					"title":        "pom.xml",
+					"path":         filepath.Join(wsRoot, "pom.xml"),
+					"dirty":        true,
+					"draftContent": "<!-- unsaved user draft preserved across seamless update -->",
+					"cursorLine":   12,
+					"cursorCol":    4,
+				},
+			},
+		}, tok)
+		if sessRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/workspace/session failed (%d): %s", sessRR.Code, sessRR.Body.String())
+		}
+
+		// 2. Serve mock release-manifest.json & installer binary to test BOTH version & buildTimestamp comparisons
+		pkgPayload := []byte("MASTERBRAIN-MOCK-INSTALLER-BINARY-PAYLOAD-V2")
+		sum := sha256.Sum256(pkgPayload)
+		pkgSHA := hex.EncodeToString(sum[:])
+
+		curRemoteVer := "2.0.0"
+		curRemoteTS := int64(1700000010)
+
+		var mockPortal *httptest.Server
+		mockPortal = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/masterbrain/pkg.bin" {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(pkgPayload)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"app":              "MASTERBRAIN",
+				"version":          curRemoteVer,
+				"buildTimestamp":   curRemoteTS,
+				"buildTimeISO":     "2026-12-13T19:50:00Z",
+				"portalUrl":        "https://evergreen-8b.vercel.app/masterbrain",
+				"preserveUserData": true,
+				"notes":            "Seamless upgrade test",
+				"packages": map[string]interface{}{
+					"test-pkg": map[string]interface{}{
+						"name":      "MASTERBRAIN-test-update.bin",
+						"url":       mockPortal.URL + "/masterbrain/pkg.bin",
+						"sizeBytes": len(pkgPayload),
+						"sha256":    pkgSHA,
+					},
+				},
+			})
+		}))
+		defer mockPortal.Close()
+
+		srv.Updater.SetLocalIdentityForTest("2.0.0", 1700000000)
+
+		// Case A: Same version (2.0.0) & same build timestamp window -> up_to_date
+		chkA := reqJSON(t, h, http.MethodPost, "/api/update/check", map[string]interface{}{
+			"manifestUrl": mockPortal.URL + "/masterbrain/manifest.json",
+		}, tok)
+		var stA struct {
+			HasUpdate bool   `json:"hasUpdate"`
+			Reason    string `json:"reason"`
+		}
+		_ = json.Unmarshal(chkA.Body.Bytes(), &stA)
+		if stA.HasUpdate || stA.Reason != "up_to_date" {
+			t.Fatalf("expected up_to_date when version & timestamp match, got %+v", stA)
+		}
+
+		// Case B: Same version ("2.0.0" NOT bumped!), newer buildTimestamp -> MUST detect update ("newer_build_timestamp")!
+		curRemoteTS = 1700003600
+		chkB := reqJSON(t, h, http.MethodPost, "/api/update/check", map[string]interface{}{
+			"manifestUrl": mockPortal.URL + "/masterbrain/manifest.json",
+		}, tok)
+		var stB struct {
+			HasUpdate bool   `json:"hasUpdate"`
+			Reason    string `json:"reason"`
+		}
+		_ = json.Unmarshal(chkB.Body.Bytes(), &stB)
+		if !stB.HasUpdate || stB.Reason != "newer_build_timestamp" {
+			t.Fatalf("expected newer_build_timestamp when version unchanged (2.0.0) but timestamp newer, got %+v", stB)
+		}
+
+		// Case C: Bumped semantic version ("2.1.0") -> MUST detect update ("new_version")!
+		curRemoteVer = "2.1.0"
+		chkC := reqJSON(t, h, http.MethodPost, "/api/update/check", map[string]interface{}{
+			"manifestUrl": mockPortal.URL + "/masterbrain/manifest.json",
+		}, tok)
+		var stC struct {
+			HasUpdate bool   `json:"hasUpdate"`
+			Reason    string `json:"reason"`
+		}
+		_ = json.Unmarshal(chkC.Body.Bytes(), &stC)
+		if !stC.HasUpdate || stC.Reason != "new_version" {
+			t.Fatalf("expected new_version when remote version is 2.1.0, got %+v", stC)
+		}
+
+		// 3. Download package with SHA-256 verification + dryRun seamless apply, and verify 100% of user settings & open tabs survive
+		dlRR := reqJSON(t, h, http.MethodPost, "/api/update/download", map[string]interface{}{
+			"packageKey": "test-pkg",
+			"sync":       true,
+		}, tok)
+		if dlRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/update/download failed (%d): %s", dlRR.Code, dlRR.Body.String())
+		}
+		var dlSt struct {
+			DownloadState  string `json:"downloadState"`
+			VerifiedSHA256 bool   `json:"verifiedSha256"`
+			DownloadedPath string `json:"downloadedPath"`
+		}
+		_ = json.Unmarshal(dlRR.Body.Bytes(), &dlSt)
+		if dlSt.DownloadState != "ready" || !dlSt.VerifiedSHA256 || dlSt.DownloadedPath == "" {
+			t.Fatalf("expected verified ready package, got %+v", dlSt)
+		}
+
+		applyRR := reqJSON(t, h, http.MethodPost, "/api/update/apply", map[string]interface{}{
+			"dryRun": true,
+		}, tok)
+		if applyRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/update/apply failed (%d): %s", applyRR.Code, applyRR.Body.String())
+		}
+
+		// Verify user's Maven settings, active project, open tabs & unsaved draft were 100% preserved!
+		infoRR := reqJSON(t, h, http.MethodGet, "/api/workspace/info", nil, tok)
+		var info struct {
+			Root  string `json:"root"`
+			State struct {
+				MavenSettingsPath   string `json:"mavenSettingsPath"`
+				LastActiveWorkspace string `json:"lastActiveWorkspace"`
+				Session             struct {
+					ActiveWorkspace string `json:"activeWorkspace"`
+					OpenTabs        []struct {
+						DraftContent string `json:"draftContent"`
+						CursorLine   int    `json:"cursorLine"`
+					} `json:"openTabs"`
+				} `json:"session"`
+			} `json:"state"`
+		}
+		_ = json.Unmarshal(infoRR.Body.Bytes(), &info)
+		if info.State.MavenSettingsPath != customSettingsXML ||
+			info.State.Session.ActiveWorkspace != wsRoot ||
+			len(info.State.Session.OpenTabs) != 1 ||
+			!strings.Contains(info.State.Session.OpenTabs[0].DraftContent, "unsaved user draft preserved") {
+			t.Fatalf("user config or open session draft was lost during update lifecycle: %+v", info.State)
+		}
+	})
 }
+
 

@@ -431,10 +431,22 @@ function createWindow() {
           autoHideMenuBar: true,
         };
 
+  const boundsFile = path.join(app.getPath('userData'), 'window-bounds.json');
+  let savedBounds = null;
+  if (!process.env.MASTERBRAIN_E2E_SCRIPT && fs.existsSync(boundsFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(boundsFile, 'utf8'));
+      if (parsed && parsed.width >= 900 && parsed.height >= 580) {
+        savedBounds = parsed;
+      }
+    } catch {}
+  }
+
   const winIcon64 = path.join(__dirname, 'assets', 'icon-64.png');
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: savedBounds?.width || 1280,
+    height: savedBounds?.height || 800,
+    ...(typeof savedBounds?.x === 'number' && typeof savedBounds?.y === 'number' ? { x: savedBounds.x, y: savedBounds.y } : {}),
     minWidth: 960,
     minHeight: 620,
     title: 'MASTERBRAIN',
@@ -452,6 +464,10 @@ function createWindow() {
       additionalArguments: [`--jetlite-port=${corePort}`, `--jetlite-token=${sessionToken}`],
     },
   });
+
+  if (savedBounds?.isMaximized && !process.env.MASTERBRAIN_E2E_SCRIPT) {
+    mainWindow.maximize();
+  }
 
   if (!isMac) {
     mainWindow.setMenuBarVisibility(false);
@@ -501,6 +517,15 @@ function createWindow() {
         }
       }
     }, 850);
+  });
+
+  mainWindow.on('close', () => {
+    if (!mainWindow || mainWindow.isDestroyed() || process.env.MASTERBRAIN_E2E_SCRIPT) return;
+    try {
+      const isMaximized = mainWindow.isMaximized();
+      const b = mainWindow.getNormalBounds();
+      fs.writeFileSync(boundsFile, JSON.stringify({ ...b, isMaximized }), 'utf8');
+    } catch {}
   });
 
   mainWindow.on('closed', () => {
@@ -642,6 +667,13 @@ ipcMain.handle('metrics:trim', async () => {
     }
   } catch {}
   return computePrivateMemoryMB();
+});
+
+ipcMain.handle('update:quitAndInstall', () => {
+  if (!process.env.MASTERBRAIN_E2E_SCRIPT) {
+    setTimeout(() => app.quit(), 120);
+  }
+  return { ok: true };
 });
 
 app.on('open-file', (event, filePath) => {

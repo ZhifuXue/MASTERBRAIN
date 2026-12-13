@@ -382,3 +382,90 @@ export interface GitCloneResult {
   isGitRepo?: boolean;
   errorMessage?: string;
 }
+
+export interface SessionTabSnapshot {
+  id: string;
+  kind: string;
+  title: string;
+  path?: string;
+  relPath?: string;
+  language?: string;
+  previewMode?: FilePreviewMode;
+  previewUrl?: string;
+  dirty?: boolean;
+  draftContent?: string;
+  cursorLine?: number;
+  cursorCol?: number;
+}
+
+export interface SessionSnapshot {
+  activeWorkspace?: string;
+  openTabs?: SessionTabSnapshot[];
+  activeTabId?: string;
+  splitTabId?: string;
+  leftTool?: string;
+  rightTool?: string;
+  leftWidth?: number;
+  rightWidth?: number;
+  updatedAt?: number;
+}
+
+export interface UpdatePackageAsset {
+  name: string;
+  fileId?: string;
+  url: string;
+  portalDownloadUrl?: string;
+  driveViewUrl?: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface ReleaseManifest {
+  app: string;
+  version: string;
+  buildTimestamp: number;
+  buildTimeISO: string;
+  commit?: string;
+  portalUrl: string;
+  githubUrl?: string;
+  driveFolderUrl?: string;
+  preserveUserData: boolean;
+  notes: string;
+  packages: Record<string, UpdatePackageAsset>;
+}
+
+export interface UpdateStatus {
+  localVersion: string;
+  localBuildTimestamp: number;
+  localBuildTimeISO: string;
+  portalUrl: string;
+  pollIntervalSeconds: number;
+  hasUpdate: boolean;
+  reason: 'up_to_date' | 'new_version' | 'newer_build_timestamp' | string;
+  recommendedKey: string;
+  latestManifest?: ReleaseManifest;
+  manifestSourceUrl?: string;
+  lastCheckedAt?: string;
+  checkError?: string;
+  downloadState: 'idle' | 'downloading' | 'ready' | 'error' | string;
+  downloadKey?: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  progressPct: number;
+  downloadedPath?: string;
+  verifiedSha256: boolean;
+  downloadError?: string;
+  preservedDir: string;
+}
+
+export interface UpdateApplyResult {
+  ok: boolean;
+  dryRun: boolean;
+  relaunching: boolean;
+  strategy: string;
+  installer: string;
+  scriptPath?: string;
+  preservedDir: string;
+  message: string;
+}
+

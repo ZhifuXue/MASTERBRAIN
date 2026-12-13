@@ -120,6 +120,8 @@ export const FeatureMatrixModal: React.FC<FeatureMatrixModalProps> = ({
           { id: 'open-marketplace', title: '插件市场与离线包安装', subtitle: '在线搜索 Open VSX / JetBrains 插件，或导入 .vsix / .jar / .epf', icon: <Puzzle size={15} color="var(--accent-text)" /> },
           { id: 'open-http-client', title: '内置 .http / REST 接口调试器', subtitle: '兼容 IntelliJ .http 语法，直接在编辑器内发送请求查看响应', icon: <Send size={15} color="var(--cyan)" /> },
           { id: 'open-doctor', title: '开发环境全方位体检 (Doctor)', subtitle: '一键检测本机 JDK、Maven、Python、Git、Node、Go 与 AI CLI 状态', icon: <ShieldCheck size={15} color="var(--green-bright)" /> },
+          { id: 'check-updates', title: '无感热更新中心 (Auto-Update)', subtitle: '每小时比对版本号+构建时间，覆盖升级 100% 保留配置与已打开工程状态', badge: 'Seamless', icon: <Rocket size={15} color="var(--green-bright)" /> },
+          { id: 'open-download-portal', title: '官方安装包下载门户 (Portal)', subtitle: '打开 evergreen-8b.vercel.app/masterbrain 获取 macOS / Windows 安装包', icon: <DownloadCloud size={15} color="var(--accent-text)" /> },
         ],
       },
     ],

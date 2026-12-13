@@ -2,7 +2,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-echo "==> [1/4] Cross-compiling MASTERBRAIN Go native core (CGO_ENABLED=0)..."
+BUILD_TS="${MASTERBRAIN_BUILD_TIMESTAMP:-$(date -u +%s)}"
+export MASTERBRAIN_BUILD_TIMESTAMP="$BUILD_TS"
+
+echo "==> [1/4] Cross-compiling MASTERBRAIN Go native core (CGO_ENABLED=0, buildTimestamp=$BUILD_TS)..."
 mkdir -p "$ROOT/desktop/bin/mac-arm64" \
          "$ROOT/desktop/bin/mac-x64" \
          "$ROOT/desktop/bin/win-x64" \
@@ -10,8 +13,10 @@ mkdir -p "$ROOT/desktop/bin/mac-arm64" \
 rm -rf "$ROOT/dist/release"
 mkdir -p "$ROOT/dist/release"
 
+python3 "$ROOT/scripts/generate-manifest.py"
+
 cd "$ROOT/backend"
-LDFLAGS="-s -w"
+LDFLAGS="-s -w -X jetlite-core/internal/updater.Version=2.0.0 -X jetlite-core/internal/updater.BuildTimestampStr=$BUILD_TS"
 CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o "$ROOT/desktop/bin/mac-arm64/jetlite-core" .
 CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$ROOT/desktop/bin/mac-x64/jetlite-core" .
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$ROOT/desktop/bin/win-x64/jetlite-core.exe" .
@@ -50,7 +55,7 @@ if [ -x "$NSIS_CACHE/linux/makensis" ]; then
   NSISDIR="$NSIS_CACHE" "$NSIS_CACHE/linux/makensis" "$ROOT/scripts/windows-installer.nsi"
 fi
 
-echo "==> [4/4] Assembling final MASTERBRAIN release artifacts & clean MIT source archive..."
+echo "==> [4/4] Assembling final MASTERBRAIN release artifacts, clean MIT source archive & SHA-256 manifest..."
 cp "$ROOT/scripts/Install-macOS.command" "$ROOT/dist/release/Install-macOS.command"
 chmod +x "$ROOT/dist/release/Install-macOS.command"
 cp "$ROOT/README.md" "$ROOT/dist/release/README.md"
@@ -69,6 +74,9 @@ tar --exclude='./frontend/node_modules' \
     --exclude='./.git' \
     --transform='s,^\.,MASTERBRAIN,' \
     -czf "$ROOT/dist/release/MASTERBRAIN-2.0.0-source.tar.gz" .
+
+# Refresh release-manifest.json & portal manifest with exact SHA-256 hashes & byte sizes of the built packages
+MASTERBRAIN_BUILD_TIMESTAMP="$BUILD_TS" python3 "$ROOT/scripts/generate-manifest.py"
 
 echo "==> MASTERBRAIN Release files ready in $ROOT/dist/release:"
 ls -lh "$ROOT/dist/release"

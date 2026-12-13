@@ -26,6 +26,15 @@ SetCompressor /SOLID zlib
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Section "MASTERBRAIN" SecMain
+  ; Gracefully ask any running MASTERBRAIN window to flush session state & exit before replacing EXEs
+  nsExec::ExecToLog 'taskkill /IM MASTERBRAIN.exe'
+  Sleep 800
+  nsExec::ExecToLog 'taskkill /F /IM jetlite-core.exe /T'
+  nsExec::ExecToLog 'taskkill /F /IM MASTERBRAIN.exe /T'
+  Sleep 350
+
+  ; Overwrite ONLY program binaries in $INSTDIR; NEVER touch %USERPROFILE%\.jetlite or %APPDATA%\MASTERBRAIN
+  SetOverwrite on
   SetOutPath "$INSTDIR"
   File /r "../dist/installers/win-unpacked\*.*"
 
@@ -44,7 +53,14 @@ Section "MASTERBRAIN" SecMain
   WriteUninstaller "$INSTDIR\Uninstall MASTERBRAIN.exe"
 SectionEnd
 
+Function .onInstSuccess
+  ; When invoked silently by MASTERBRAIN in-app 1-click updater (/S), automatically relaunch into preserved session!
+  IfSilent 0 +2
+    Exec '"$INSTDIR\MASTERBRAIN.exe"'
+FunctionEnd
+
 Section "Uninstall"
+  ; Note: User workspaces, ~/.jetlite settings, AI keys, DB connections, and plugins are intentionally preserved!
   Delete "$DESKTOP\MASTERBRAIN.lnk"
   RMDir /r "$SMPROGRAMS\MASTERBRAIN"
   RMDir /r "$INSTDIR"
