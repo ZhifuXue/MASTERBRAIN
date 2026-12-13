@@ -224,7 +224,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                     cursor: 'pointer',
                     textAlign: 'left',
                     background: active ? 'var(--bg-active)' : 'transparent',
-                    color: active ? '#fff' : 'var(--text-primary)',
+                    color: active ? 'var(--accent-text)' : 'var(--text-primary)',
+                    boxShadow: active ? 'inset 2px 0 0 var(--accent)' : 'none',
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, fontWeight: active ? 600 : 500 }}>
@@ -236,8 +237,8 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
                       fontSize: 9.5,
                       padding: '1px 5px',
                       borderRadius: 4,
-                      background: active ? 'rgba(255,255,255,0.18)' : 'var(--bg-elevated)',
-                      color: active ? '#fff' : 'var(--text-muted)',
+                      background: active ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                      color: active ? 'var(--accent-text)' : 'var(--text-muted)',
                     }}
                   >
                     {g.badge}

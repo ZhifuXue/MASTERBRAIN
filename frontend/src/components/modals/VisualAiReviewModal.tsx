@@ -343,8 +343,8 @@ export const VisualAiReviewModal: React.FC<VisualAiReviewModalProps> = ({
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                         {c.action === 'create'
-                          ? <FilePlus2 size={12.5} color={isSel ? '#fff' : 'var(--green-bright)'} style={{ flexShrink: 0 }} />
-                          : <FileCode2 size={12.5} color={isSel ? '#fff' : 'var(--accent-text)'} style={{ flexShrink: 0 }} />}
+                          ? <FilePlus2 size={12.5} color="var(--green-bright)" style={{ flexShrink: 0 }} />
+                          : <FileCode2 size={12.5} color="var(--accent-text)" style={{ flexShrink: 0 }} />}
                         <span style={{ fontWeight: 600, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis' }}>{fileName}</span>
                         <span className={`pill ${c.action === 'create' ? 'pill-green' : 'pill-blue'}`} style={{ fontSize: 9, padding: '0 4px', marginLeft: 'auto' }}>
                           {c.action === 'create' ? 'NEW' : 'MOD'}
@@ -356,8 +356,8 @@ export const VisualAiReviewModal: React.FC<VisualAiReviewModalProps> = ({
                         </div>
                       )}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                        <span className="mono" style={{ fontSize: 10.5, color: isSel ? '#c7f9cc' : 'var(--green-bright)' }}>+{c.additions}</span>
-                        <span className="mono" style={{ fontSize: 10.5, color: isSel ? '#ffd1d6' : 'var(--red)' }}>-{c.deletions}</span>
+                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--green-bright)' }}>+{c.additions}</span>
+                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--red)' }}>-{c.deletions}</span>
                         <div style={{ flex: 1, height: 4, borderRadius: 99, background: 'rgba(229,83,96,0.45)', overflow: 'hidden' }}>
                           <div style={{ width: `${addPct}%`, height: '100%', background: 'var(--green-bright)' }} />
                         </div>

@@ -42,6 +42,7 @@ func reqJSON(t *testing.T, h http.Handler, method, path string, body interface{}
 }
 
 func TestMasterbrainFullRegressionSuite(t *testing.T) {
+	t.Setenv("MASTERBRAIN_CONFIG_DIR", t.TempDir())
 	ws := t.TempDir()
 	tok := "mb-regression-token"
 	srv := server.New(ws, tok, "")
@@ -678,6 +679,56 @@ func TestMasterbrainFullRegressionSuite(t *testing.T) {
 			len(info.State.Session.OpenTabs) != 1 ||
 			!strings.Contains(info.State.Session.OpenTabs[0].DraftContent, "unsaved user draft preserved") {
 			t.Fatalf("user config or open session draft was lost during update lifecycle: %+v", info.State)
+		}
+	})
+
+	// ==================== TC-079b: Dead-Directory Pruning & Explicit Removal of Recent Workspaces ====================
+	t.Run("TC079b_RecentWorkspacesDeadPathPruningAndDelete", func(t *testing.T) {
+		dirKeep := filepath.Join(t.TempDir(), "keep-proj")
+		dirRemove := filepath.Join(t.TempDir(), "remove-proj")
+		dirDeleted := filepath.Join(t.TempDir(), "deleted-on-disk")
+		for _, d := range []string{dirKeep, dirRemove, dirDeleted} {
+			if err := os.MkdirAll(d, 0755); err != nil {
+				t.Fatalf("mkdir %s: %v", d, err)
+			}
+			rr := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": d}, tok)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("open %s failed: %d", d, rr.Code)
+			}
+		}
+		// Switch back to dirKeep, then delete dirDeleted from disk -> recentWorkspaces MUST auto-prune dirDeleted!
+		_ = reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": dirKeep}, tok)
+		if err := os.RemoveAll(dirDeleted); err != nil {
+			t.Fatalf("remove dirDeleted: %v", err)
+		}
+
+		recRR := reqJSON(t, h, http.MethodGet, "/api/workspace/recent", nil, tok)
+		if recRR.Code != http.StatusOK {
+			t.Fatalf("GET /api/workspace/recent = %d", recRR.Code)
+		}
+		var rec struct {
+			RecentWorkspaces []string `json:"recentWorkspaces"`
+		}
+		_ = json.Unmarshal(recRR.Body.Bytes(), &rec)
+		for _, p := range rec.RecentWorkspaces {
+			if p == dirDeleted {
+				t.Fatalf("expected deleted directory %s to be auto-pruned from recentWorkspaces, got %v", dirDeleted, rec.RecentWorkspaces)
+			}
+		}
+
+		// Explicitly remove dirRemove via DELETE /api/workspace/recent?path=...
+		delRR := reqJSON(t, h, http.MethodDelete, "/api/workspace/recent?path="+dirRemove, nil, tok)
+		if delRR.Code != http.StatusOK {
+			t.Fatalf("DELETE /api/workspace/recent = %d: %s", delRR.Code, delRR.Body.String())
+		}
+		var afterDel struct {
+			RecentWorkspaces []string `json:"recentWorkspaces"`
+		}
+		_ = json.Unmarshal(delRR.Body.Bytes(), &afterDel)
+		for _, p := range afterDel.RecentWorkspaces {
+			if p == dirRemove {
+				t.Fatalf("expected %s removed via DELETE /api/workspace/recent, still present in %v", dirRemove, afterDel.RecentWorkspaces)
+			}
 		}
 	})
 }

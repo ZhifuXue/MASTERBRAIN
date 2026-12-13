@@ -451,6 +451,21 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
         throw new Error(`UpdateCenterModal missing dual-comparison or zero-data-loss guarantee text: ${modalText}`);
       }
 
+      // Verify .modal-header flexbox keeps title and close button strictly on the same horizontal row (zero wrap)
+      const headerAlign = await evalInPage(`(() => {
+        const hdr = document.querySelector('[data-testid="update-center-modal"] .modal-header');
+        const kids = hdr ? Array.from(hdr.children) : [];
+        if (kids.length < 2) return { ok: false, deltaY: 999 };
+        const r0 = kids[0].getBoundingClientRect();
+        const r1 = kids[kids.length - 1].getBoundingClientRect();
+        const c0 = r0.top + r0.height / 2;
+        const c1 = r1.top + r1.height / 2;
+        return { ok: Math.abs(c0 - c1) <= 10, deltaY: Math.round(Math.abs(c0 - c1)) };
+      })()`);
+      if (!headerAlign.ok) {
+        throw new Error(`Modal header close button wrapped onto a second line (center deltaY=${headerAlign.deltaY}px)`);
+      }
+
       // Click Evergreen-8B /masterbrain official download portal button (intercepted safely by E2E shell handler)
       await waitForSelector('[data-testid="update-open-portal-btn"]');
       await evalInPage(`document.querySelector('[data-testid="update-open-portal-btn"]').click()`);
@@ -470,7 +485,65 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
         throw new Error(`Expected open tabs & activeWorkspace persisted in /api/workspace/session, got ${JSON.stringify(savedSession)}`);
       }
 
-      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      // Dismiss UpdateCenterModal using universal Escape key shortcut!
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await sleep(180);
+      const stillOpen = await evalInPage(`Boolean(document.querySelector('[data-testid="update-center-modal"]'))`);
+      if (stillOpen) {
+        throw new Error('Pressing Escape failed to close UpdateCenterModal');
+      }
+    });
+
+    // TC-095: 3-Theme Ergonomics & Polar Light Selected-Row Contrast Verification
+    await step('TC-095', 'Polar Light / Tactical Onyx / Cyber Carbon Theme Contrast & Selected Row Readability', async () => {
+      // Switch back to an open code/markdown file tab and cycle to Polar Light theme (darcula -> islands-dark -> intellij-light)
+      await evalInPage(`(() => {
+        const firstTab = document.querySelector('.tabbar .tab-item');
+        if (firstTab) firstTab.click();
+      })()`);
+      await sleep(120);
+      const themeBtnSel = '[data-testid="topbar-theme-btn"]';
+      await waitForSelector(themeBtnSel);
+      await evalInPage(`document.querySelector(${JSON.stringify(themeBtnSel)}).click()`);
+      await sleep(160);
+      await evalInPage(`document.querySelector(${JSON.stringify(themeBtnSel)}).click()`);
+      // Flush software compositor paint frames under headless Xvfb
+      await evalInPage(`new Promise((resolve) => {
+        document.body.offsetHeight;
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 180)));
+      })`);
+      await sleep(250);
+
+      const lightCheck = await evalInPage(`(() => {
+        const attr = document.documentElement.getAttribute('data-theme');
+        const topbarBg = getComputedStyle(document.querySelector('.ide-topbar')).backgroundColor;
+        const bgNums = (topbarBg.match(/\\d+/g) || [0, 0, 0]).slice(0, 3).map(Number);
+        const selRowSpan = document.querySelector('.side-panel .tree-row.selected span:nth-child(3)') || document.querySelector('.side-panel .tree-row span:nth-child(3)');
+        const fg = selRowSpan ? getComputedStyle(selRowSpan).color : 'rgb(0,0,0)';
+        const nums = (fg.match(/\\d+/g) || [0, 0, 0]).slice(0, 3).map(Number);
+        return {
+          attr,
+          topbarBg,
+          bgAvg: Math.round((bgNums[0] + bgNums[1] + bgNums[2]) / 3),
+          fg,
+          avgChannel: Math.round((nums[0] + nums[1] + nums[2]) / 3),
+        };
+      })()`);
+      if (lightCheck.attr !== 'intellij-light' || lightCheck.bgAvg < 220) {
+        throw new Error(`Expected Polar Light theme active with bright topbar, got ${JSON.stringify(lightCheck)}`);
+      }
+      // In Polar Light theme, selected row text MUST NEVER be white (rgb(255,255,255) -> avg 255); must be crisp dark/ocean cyan (avg < 150)
+      if (lightCheck.avgChannel > 160) {
+        throw new Error(`Selected tree item text in Polar Light theme has low contrast (${lightCheck.fg})`);
+      }
+
+      if (process.env.MASTERBRAIN_CAPTURE_DIR) {
+        const shotLight = await mainWindow.webContents.capturePage();
+        fs.writeFileSync(path.join(process.env.MASTERBRAIN_CAPTURE_DIR, '06-polar-light-theme.png'), shotLight.toPNG());
+      }
+
+      // Restore default Cyber Carbon (darcula) theme
+      await evalInPage(`document.querySelector(${JSON.stringify(themeBtnSel)}).click()`);
       await sleep(150);
     });
 

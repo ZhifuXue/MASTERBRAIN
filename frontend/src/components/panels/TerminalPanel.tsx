@@ -16,9 +16,27 @@ interface SingleTerminalProps {
   tab: TermTab;
   workspaceRoot: string;
   active: boolean;
+  theme?: string;
 }
 
-const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, active }) => {
+function xtermPalette(theme?: string) {
+  if (theme === 'intellij-light') {
+    return {
+      background: '#f7fafe',
+      foreground: '#0f1724',
+      cursor: '#0284c7',
+      selectionBackground: 'rgba(2, 132, 199, 0.22)',
+    };
+  }
+  return {
+    background: '#0a0e16',
+    foreground: '#eaf2f8',
+    cursor: '#5ce8ff',
+    selectionBackground: 'rgba(0, 210, 238, 0.26)',
+  };
+}
+
+const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, active, theme }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -32,12 +50,7 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
       scrollback: 1500,
       cursorBlink: true,
       macOptionIsMeta: true,
-      theme: {
-        background: '#15171c',
-        foreground: '#e8ebf0',
-        cursor: '#e4e8f0',
-        selectionBackground: '#264780',
-      },
+      theme: xtermPalette(theme),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -112,6 +125,12 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
   }, [tab.id]);
 
   useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.theme = xtermPalette(theme);
+    }
+  }, [theme]);
+
+  useEffect(() => {
     if (tab.clearNonce && tab.clearNonce > 0 && termRef.current) {
       termRef.current.clear();
       termRef.current.focus();
@@ -129,6 +148,7 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
     }
   }, [active]);
 
+  const pal = xtermPalette(theme);
   return (
     <div
       ref={hostRef}
@@ -143,7 +163,7 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
         width: '100%',
         height: '100%',
         padding: '4px 6px',
-        background: '#15171c',
+        background: pal.background,
       }}
     />
   );
@@ -151,6 +171,7 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
 
 interface TerminalPanelProps {
   workspaceRoot: string;
+  theme?: string;
   externalLaunch?: { id: string; title: string; cmd: string } | null;
   onExternalHandled?: () => void;
   onClosePanel?: () => void;
@@ -158,6 +179,7 @@ interface TerminalPanelProps {
 
 export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   workspaceRoot,
+  theme,
   externalLaunch,
   onExternalHandled,
   onClosePanel,
@@ -236,9 +258,10 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
                 padding: '2px 8px',
                 borderRadius: 5,
                 fontSize: 11.5,
+                fontWeight: activeId === t.id ? 600 : 400,
                 cursor: 'pointer',
                 background: activeId === t.id ? 'var(--bg-active)' : 'transparent',
-                color: activeId === t.id ? '#fff' : 'var(--text-secondary)',
+                color: activeId === t.id ? 'var(--accent-text)' : 'var(--text-secondary)',
               }}
             >
               <Terminal size={11} />
@@ -309,7 +332,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       </div>
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         {tabs.map((t) => (
-          <SingleTerminal key={t.id} tab={t} workspaceRoot={workspaceRoot} active={t.id === activeId} />
+          <SingleTerminal key={t.id} tab={t} workspaceRoot={workspaceRoot} active={t.id === activeId} theme={theme} />
         ))}
       </div>
     </div>

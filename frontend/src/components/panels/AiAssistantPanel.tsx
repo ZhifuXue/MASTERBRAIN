@@ -913,8 +913,9 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                         border: 'none',
                         cursor: 'pointer',
                         fontSize: 11.5,
+                        fontWeight: isSel ? 600 : 400,
                         background: isSel ? 'var(--bg-active)' : 'transparent',
-                        color: isSel ? '#fff' : 'var(--text-primary)',
+                        color: isSel ? 'var(--accent-text)' : 'var(--text-primary)',
                       }}
                     >
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m}</span>

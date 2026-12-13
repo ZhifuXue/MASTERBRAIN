@@ -291,7 +291,8 @@ export const RunConfigModal: React.FC<RunConfigModalProps> = ({
                       textAlign: 'left',
                       fontSize: 12,
                       background: active ? 'var(--bg-active)' : 'transparent',
-                      color: active ? '#fff' : 'var(--text-primary)',
+                      color: active ? 'var(--accent-text)' : 'var(--text-primary)',
+                      boxShadow: active ? 'inset 2px 0 0 var(--accent)' : 'none',
                     }}
                   >
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: active ? 600 : 400 }}>

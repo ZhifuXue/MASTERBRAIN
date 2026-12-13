@@ -852,7 +852,7 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                     {idx === 0 && <circle cx={10 + lane * 10} cy="13.5" r="7.5" fill={color} opacity="0.22" />}
                     <circle cx={10 + lane * 10} cy="13.5" r={idx === 0 ? '4.5' : '3.8'} fill={color} stroke="var(--bg-panel)" strokeWidth="1.6" />
                   </svg>
-                  <span className="mono" style={{ fontSize: 11, color: selectedCommit?.hash === c.hash ? '#fff' : 'var(--cyan)', width: 60, flexShrink: 0 }}>{c.shortHash}</span>
+                  <span className="mono" style={{ fontSize: 11, color: selectedCommit?.hash === c.hash ? 'var(--accent-text)' : 'var(--cyan)', width: 60, flexShrink: 0 }}>{c.shortHash}</span>
                   {c.refs?.slice(0, 2).map((r) => (
                     <span key={r} className={`pill ${r.includes('HEAD') ? 'pill-green' : 'pill-blue'}`} style={{ fontSize: 10 }}>{r}</span>
                   ))}
@@ -861,8 +861,8 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                     width: 18, height: 18, borderRadius: '50%', background: 'var(--bg-badge)',
                     fontSize: 9, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
                   }}>{initials(c.author)}</span>
-                  <span style={{ color: selectedCommit?.hash === c.hash ? 'rgba(255,255,255,0.85)' : 'var(--text-secondary)', fontSize: 11, flexShrink: 0 }}>{c.author}</span>
-                  <span style={{ color: selectedCommit?.hash === c.hash ? 'rgba(255,255,255,0.72)' : 'var(--text-muted)', fontSize: 11, width: 86, textAlign: 'right', flexShrink: 0 }}>{c.relDate}</span>
+                  <span style={{ color: 'var(--text-secondary)', fontSize: 11, flexShrink: 0 }}>{c.author}</span>
+                  <span style={{ color: 'var(--text-muted)', fontSize: 11, width: 86, textAlign: 'right', flexShrink: 0 }}>{c.relDate}</span>
                 </div>
               );
             })}

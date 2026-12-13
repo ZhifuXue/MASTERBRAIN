@@ -110,16 +110,16 @@ export const FileStructureModal: React.FC<FileStructureModalProps> = ({
                 <span className={`pill ${b.cls}`} style={{ fontSize: 9.5, width: 32, justifyContent: 'center' }}>{b.label}</span>
                 <span style={{ fontWeight: 600 }}>{s.name}</span>
                 {s.detail && (
-                  <span className="mono" style={{ fontSize: 11, color: i === selIdx ? 'rgba(255,255,255,0.8)' : 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 200 }}>
+                  <span className="mono" style={{ fontSize: 11, color: i === selIdx ? 'var(--accent-text)' : 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 200 }}>
                     {s.detail}
                   </span>
                 )}
                 {s.container && (
-                  <span style={{ fontSize: 11, color: i === selIdx ? 'rgba(255,255,255,0.72)' : 'var(--text-muted)' }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                     in {s.container}
                   </span>
                 )}
-                <span className="mono" style={{ marginLeft: 'auto', fontSize: 11, color: i === selIdx ? '#fff' : 'var(--text-muted)' }}>
+                <span className="mono" style={{ marginLeft: 'auto', fontSize: 11, color: i === selIdx ? 'var(--accent-text)' : 'var(--text-muted)' }}>
                   :{s.line}
                 </span>
               </div>
@@ -213,7 +213,7 @@ export const SymbolPickerModal: React.FC<SymbolPickerModalProps> = ({
                   <span className={`pill ${b.cls}`} style={{ fontSize: 9.5, width: 32, justifyContent: 'center' }}>{b.label}</span>
                   <span style={{ fontWeight: 600 }}>{s.name}</span>
                   {s.container && <span style={{ fontSize: 11, opacity: 0.78 }}>({s.container})</span>}
-                  <span className="mono" style={{ marginLeft: 'auto', fontSize: 11, color: i === selIdx ? '#fff' : 'var(--cyan)' }}>
+                  <span className="mono" style={{ marginLeft: 'auto', fontSize: 11, color: i === selIdx ? 'var(--accent-text)' : 'var(--cyan)' }}>
                     {s.relPath}:{s.line}
                   </span>
                 </div>
@@ -380,7 +380,7 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
                 <span style={{ flex: 1, fontWeight: it.danger ? 700 : 500, color: it.danger && idx !== selIdx ? 'var(--red)' : undefined }}>
                   {it.label}
                 </span>
-                <span style={{ fontSize: 11, color: idx === selIdx ? 'rgba(255,255,255,0.8)' : 'var(--text-muted)' }}>
+                <span style={{ fontSize: 11, color: idx === selIdx ? 'var(--accent-text)' : 'var(--text-muted)' }}>
                   {it.hint}
                 </span>
               </div>

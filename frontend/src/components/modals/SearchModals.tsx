@@ -15,6 +15,14 @@ interface SearchEverywhereModalProps {
 }
 
 const IDE_ACTIONS = [
+  { id: 'new-project', name: '新建项目向导 (New Project Wizard: Java / Spring Boot / Python / Go / Web)', detail: 'File · New Project' },
+  { id: 'open-feature-hub', name: '打开全景功能矩阵 (All 30+ Features & Command Hub)', detail: 'View · Feature Hub' },
+  { id: 'toggle-web-preview', name: 'WebStorm 内置网页与响应式实时预览 (Live Browser Preview)', detail: 'WebStorm Preview' },
+  { id: 'toggle-file-preview', name: '切换 Markdown / Mermaid / HTML / CSV / OpenAPI 分屏预览', detail: 'Editor · Live Preview' },
+  { id: 'edit-run-configs', name: '运行与调试配置管理 (Edit Run/Debug Configurations...)', detail: 'Run · Configurations' },
+  { id: 'open-maven-settings', name: 'Maven 路径、settings.xml 与本地仓库配置', detail: 'Settings · Maven' },
+  { id: 'check-updates', name: '检查更新与一键无感热升级 (Check for Updates · 100% 保留配置状态)', detail: 'Help · Seamless Update' },
+  { id: 'open-download-portal', name: '官方安装包下载门户 (evergreen-8b.vercel.app/masterbrain)', detail: 'Help · Portal' },
   { id: 'git-clone', name: '从 Git 克隆 / 拉取工程 (Get from Version Control...)', detail: 'File / Git' },
   { id: 'new-file', name: '新建文件 (New File...)', detail: 'File' },
   { id: 'new-folder', name: '新建文件夹 / 包 (New Directory...)', detail: 'File' },
@@ -34,7 +42,7 @@ const IDE_ACTIONS = [
   { id: 'new-scratch-http', name: 'New HTTP Request Scratch File', detail: 'Scratch · REST Client' },
   { id: 'new-scratch-py', name: 'New Python Scratch File', detail: 'Scratch · PyCharm' },
   { id: 'db-autodiscover', name: 'Database: Auto-Discover from Project Configs', detail: 'DataGrip Fusion' },
-  { id: 'toggle-db', name: 'Database Explorer & SQL Console', detail: 'DataGrip Tool' },
+  { id: 'toggle-db', name: 'Database Explorer & SQL Console (MySQL / PG / SQLite)', detail: 'DataGrip Tool' },
   { id: 'toggle-compare', name: 'Beyond Compare: Folder / Text / Hex Diff', detail: 'Compare Tool' },
   { id: 'show-ports', name: 'Local Listening Ports & Kill Process', detail: 'Dev Services' },
   { id: 'toggle-git', name: 'Git Commit & Local Changes (⌘K)', detail: 'VCS Tool' },
@@ -45,7 +53,9 @@ const IDE_ACTIONS = [
   { id: 'global-search', name: 'Find & Replace in Files (⌘⇧F)', detail: 'Search' },
   { id: 'toggle-split', name: 'Toggle Split Editor Right (⌘\\)', detail: 'Editor' },
   { id: 'toggle-blame', name: 'Toggle Git Blame (Annotate)', detail: 'Git' },
-  { id: 'open-settings', name: 'Settings & Keymap (IntelliJ / VS Code / Eclipse)', detail: 'Preferences' },
+  { id: 'cycle-theme', name: '切换界面外观主题 (Cyber Carbon / Tactical Onyx / Polar Light)', detail: 'View · Theme' },
+  { id: 'trim-memory', name: '立即释放空闲内存与 GC 回收 (<100MB Memory Trim)', detail: 'System · Performance' },
+  { id: 'open-settings', name: 'Settings & Keymap (Ctrl+Alt+S · IntelliJ / VS Code / Eclipse)', detail: 'Preferences' },
 ];
 
 export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
@@ -84,7 +94,7 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
       try {
         const items = await api<any[]>(`/api/search/everywhere?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`);
         const filtered = items || [];
-        const combined = scope === 'all' ? [...filtered, ...matchedActions.slice(0, 6)] : filtered;
+        const combined = scope === 'all' ? [...filtered, ...matchedActions.slice(0, 8)] : filtered;
         setResults(combined);
         setSelIdx(0);
       } catch {
@@ -135,7 +145,7 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
               scope === 'classes' ? 'Go to Class / Interface / Struct (CamelCase supported, e.g. GHP)...'
                 : scope === 'files' ? 'Go to File (supports file:line syntax, e.g. App.tsx:120)...'
                   : scope === 'symbols' ? 'Go to Symbol (class, method, function, field)...'
-                    : scope === 'actions' ? 'Find Action (e.g. Git, Merge, Migrate, Theme)...'
+                    : scope === 'actions' ? 'Find Action (e.g. Git, Merge, Migrate, Theme, Preview, Update)...'
                       : 'Search Everywhere: file:line, CamelCase class/method, or IDE action...'
             }
             value={query}
@@ -164,7 +174,7 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
               {r.kind?.startsWith('symbol:') && (
                 <span className="pill" style={{ fontSize: 9.5 }}>{r.kind.replace('symbol:', '')}</span>
               )}
-              <span style={{ color: i === selIdx ? 'rgba(255,255,255,0.78)' : 'var(--text-secondary)', fontSize: 11.5, marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 320 }}>
+              <span style={{ color: i === selIdx ? 'var(--accent-text)' : 'var(--text-secondary)', fontSize: 11.5, marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 320 }}>
                 {r.detail}{r.line && !String(r.detail || '').endsWith(`:${r.line}`) ? `:${r.line}` : ''}
               </span>
             </div>

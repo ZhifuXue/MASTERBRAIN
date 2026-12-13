@@ -154,9 +154,36 @@ type Manager struct {
 	History   *HistoryManager
 }
 
+func filterExistingDirs(paths []string) []string {
+	seen := make(map[string]bool, len(paths))
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			continue
+		}
+		if st, err := os.Stat(clean); err == nil && st.IsDir() {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
 func NewManager(initialRoot string) *Manager {
 	home, _ := os.UserHomeDir()
 	cfgDir := filepath.Join(home, ".jetlite")
+	if envCfg := strings.TrimSpace(os.Getenv("MASTERBRAIN_CONFIG_DIR")); envCfg != "" {
+		if absCfg, err := filepath.Abs(envCfg); err == nil {
+			cfgDir = absCfg
+		} else {
+			cfgDir = envCfg
+		}
+	}
 	_ = os.MkdirAll(cfgDir, 0755)
 	_ = os.MkdirAll(filepath.Join(cfgDir, "plugins"), 0755)
 	_ = os.MkdirAll(filepath.Join(cfgDir, "themes"), 0755)
@@ -218,9 +245,9 @@ func (m *Manager) SetRoot(dir string) error {
 	m.mu.Lock()
 	m.root = abs
 	m.state.LastActiveWorkspace = abs
-	// Move to front of recent workspaces
+	// Move to front of recent workspaces and prune any deleted paths
 	filtered := []string{abs}
-	for _, r := range m.state.RecentWorkspaces {
+	for _, r := range filterExistingDirs(m.state.RecentWorkspaces) {
 		if r != abs {
 			filtered = append(filtered, r)
 		}
@@ -234,6 +261,35 @@ func (m *Manager) SetRoot(dir string) error {
 	return nil
 }
 
+func (m *Manager) RemoveRecentWorkspace(target string) AppState {
+	cleanTarget := filepath.Clean(strings.TrimSpace(target))
+	m.mu.Lock()
+	next := make([]string, 0, len(m.state.RecentWorkspaces))
+	for _, r := range filterExistingDirs(m.state.RecentWorkspaces) {
+		if r != cleanTarget && r != target {
+			next = append(next, r)
+		}
+	}
+	m.state.RecentWorkspaces = next
+	cp := m.state
+	m.mu.Unlock()
+	m.saveState()
+	return cp
+}
+
+func (m *Manager) ClearRecentWorkspaces() AppState {
+	m.mu.Lock()
+	if m.root != "" {
+		m.state.RecentWorkspaces = []string{m.root}
+	} else {
+		m.state.RecentWorkspaces = []string{}
+	}
+	cp := m.state
+	m.mu.Unlock()
+	m.saveState()
+	return cp
+}
+
 func (m *Manager) CloseRoot() {
 	m.mu.Lock()
 	m.root = ""
@@ -244,6 +300,7 @@ func (m *Manager) CloseRoot() {
 		m.state.Session.ActiveTabID = ""
 		m.state.Session.SplitTabID = ""
 	}
+	m.state.RecentWorkspaces = filterExistingDirs(m.state.RecentWorkspaces)
 	m.mu.Unlock()
 	m.saveState()
 }
@@ -270,13 +327,16 @@ func (m *Manager) FlushState() {
 
 func (m *Manager) State() AppState {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.state
+	cp := m.state
+	m.mu.RUnlock()
+	cp.RecentWorkspaces = filterExistingDirs(cp.RecentWorkspaces)
+	return cp
 }
 
 func (m *Manager) UpdateState(fn func(s *AppState)) AppState {
 	m.mu.Lock()
 	fn(&m.state)
+	m.state.RecentWorkspaces = filterExistingDirs(m.state.RecentWorkspaces)
 	cp := m.state
 	m.mu.Unlock()
 	m.saveState()
@@ -300,6 +360,18 @@ func (m *Manager) loadState() {
 	}
 	if m.state.TabSize == 0 {
 		m.state.TabSize = 4
+	}
+	pruned := filterExistingDirs(m.state.RecentWorkspaces)
+	dirty := len(pruned) != len(m.state.RecentWorkspaces)
+	m.state.RecentWorkspaces = pruned
+	if m.state.LastActiveWorkspace != "" {
+		if st, err := os.Stat(m.state.LastActiveWorkspace); err != nil || !st.IsDir() {
+			m.state.LastActiveWorkspace = ""
+			dirty = true
+		}
+	}
+	if dirty {
+		m.saveState()
 	}
 }
 

@@ -28,6 +28,7 @@
   --island-shadow: 0 10px 30px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(180, 246, 255, 0.055);
   --popover-shadow: 0 24px 60px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(92, 232, 255, 0.16), inset 0 1px 0 rgba(200, 250, 255, 0.08);
 
+  --text-bright: #f5fbff;
   --text-primary: #eaf2f8;
   --text-secondary: #8b9bb0;
   --text-muted: #536276;
@@ -108,6 +109,7 @@
   --island-shadow: 0 3px 12px rgba(15, 28, 54, 0.06), 0 1px 2px rgba(15, 28, 54, 0.04);
   --popover-shadow: 0 20px 44px rgba(15, 28, 54, 0.16), 0 0 0 1px #c7d3e4;
 
+  --text-bright: #09111f;
   --text-primary: #0f1724;
   --text-secondary: #4b586e;
   --text-muted: #7d8ba1;
@@ -917,7 +919,7 @@ input, textarea, select, code, pre, .selectable {
 }
 
 .input, .select, .textarea {
-  background: var(--bg-input);
+  background-color: var(--bg-input);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   color: var(--text-primary);
@@ -926,6 +928,22 @@ input, textarea, select, code, pre, .selectable {
   outline: none;
   font-family: inherit;
   transition: border-color 0.15s, box-shadow 0.15s;
+}
+.select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 26px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b9bb0' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 12px 12px;
+}
+[data-theme="intellij-light"] .select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%234b586e' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
 }
 .input:focus, .select:focus, .textarea:focus {
   border-color: var(--accent);
@@ -1031,8 +1049,8 @@ input, textarea, select, code, pre, .selectable {
 }
 
 .breadcrumbs {
-  height: 28px;
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 10px 0 12px;
   background: var(--bg-editor);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -1047,6 +1065,8 @@ input, textarea, select, code, pre, .selectable {
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 110px;
+  flex: 1 1 auto;
   overflow: hidden;
   white-space: nowrap;
   font-family: var(--font-mono);
@@ -1054,10 +1074,24 @@ input, textarea, select, code, pre, .selectable {
 }
 .breadcrumb-seg {
   color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .breadcrumb-seg:last-child {
   color: var(--accent-text);
-  font-weight: 500;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.breadcrumbs-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 1;
+}
+.breadcrumbs-actions::-webkit-scrollbar {
+  display: none;
 }
 .editor-action-strip {
   display: inline-flex;
@@ -1067,6 +1101,7 @@ input, textarea, select, code, pre, .selectable {
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.02);
   border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 /* ==================== RESIZE HANDLES ==================== */
@@ -1132,6 +1167,29 @@ input, textarea, select, code, pre, .selectable {
   box-shadow: inset 2px 0 0 var(--accent-hover);
   color: var(--text-primary);
 }
+.recent-ws-remove {
+  opacity: 0;
+  padding: 2px 4px;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.tree-row:hover .recent-ws-remove,
+.recent-ws-remove:focus-visible {
+  opacity: 0.85;
+}
+.recent-ws-remove:hover {
+  opacity: 1 !important;
+  background: var(--red-soft);
+  color: var(--red);
+}
 
 .file-ext-badge {
   width: 16px;
@@ -1147,7 +1205,8 @@ input, textarea, select, code, pre, .selectable {
   letter-spacing: -0.04em;
 }
 
-.pill {
+.pill,
+.badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -1159,10 +1218,14 @@ input, textarea, select, code, pre, .selectable {
   background: var(--bg-badge);
   color: var(--text-secondary);
 }
-.pill-green { background: var(--green-soft); color: var(--green-bright); }
-.pill-red { background: var(--red-soft); color: var(--red); }
-.pill-orange { background: rgba(255, 159, 46, 0.15); color: var(--orange); }
-.pill-blue { background: var(--accent-soft); color: var(--accent-text); }
+.pill-green,
+.badge-green { background: var(--green-soft); color: var(--green-bright); }
+.pill-red,
+.badge-red { background: var(--red-soft); color: var(--red); }
+.pill-orange,
+.badge-yellow { background: rgba(255, 159, 46, 0.15); color: var(--orange); }
+.pill-blue,
+.badge-blue { background: var(--accent-soft); color: var(--accent-text); }
 
 .popover {
   position: fixed;
@@ -1228,7 +1291,10 @@ input, textarea, select, code, pre, .selectable {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 52px;
+  padding-top: 48px;
+}
+[data-theme="intellij-light"] .modal-backdrop {
+  background: rgba(15, 23, 42, 0.36);
 }
 .modal-box,
 .modal {
@@ -1239,7 +1305,7 @@ input, textarea, select, code, pre, .selectable {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 100px);
+  max-height: calc(100vh - 96px);
   animation: popIn 0.16s var(--ease-out);
   position: relative;
 }
@@ -1255,10 +1321,30 @@ input, textarea, select, code, pre, .selectable {
   pointer-events: none;
 }
 .modal-header {
-  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-panel-alt);
   font-size: 13px;
+  flex-shrink: 0;
+}
+.modal-body {
+  padding: 14px 16px;
+  overflow-y: auto;
+  min-height: 0;
+}
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-panel-alt);
+  flex-shrink: 0;
 }
 
 .toast-balloon {

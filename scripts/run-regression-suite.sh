@@ -56,6 +56,9 @@ if [ ! -f "$ROOT/desktop/node_modules/electron/path.txt" ] && [ -f "$ROOT/deskto
   (cd "$ROOT/desktop/node_modules/electron" && node install.js)
 fi
 if command -v xvfb-run >/dev/null 2>&1; then
+  E2E_CFG_DIR="$(mktemp -d)"
+  trap 'rm -rf "$E2E_CFG_DIR"' EXIT
+  MASTERBRAIN_CONFIG_DIR="$E2E_CFG_DIR" \
   MASTERBRAIN_E2E_CLEAN_BOOT=1 \
   MASTERBRAIN_E2E_SCRIPT="$ROOT/tests/e2e_electron_runner.js" \
     xvfb-run -a --server-args="-screen 0 1360x860x24" \

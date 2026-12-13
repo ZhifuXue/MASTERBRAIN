@@ -302,7 +302,8 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
                             fontSize: 12,
                             fontWeight: active ? 600 : 400,
                             background: active ? 'var(--bg-active)' : 'transparent',
-                            color: active ? '#fff' : 'var(--text-primary)',
+                            color: active ? 'var(--accent-text)' : 'var(--text-primary)',
+                            boxShadow: active ? 'inset 2px 0 0 var(--accent)' : 'none',
                           }}
                         >
                           {item.icon}
@@ -553,6 +554,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
                     <select className="select" value={draft.autoSave || 'off'} onChange={(e) => setDraft({ ...draft, autoSave: e.target.value })}>
                       <option value="off">手动保存 ({fmtShortcut('⌘S')})</option>
                       <option value="afterDelay">编辑停止后自动保存 (IntelliJ 风格)</option>
+                      <option value="onFocusChange">切换窗口失焦时自动保存 (On Focus Change)</option>
                     </select>
                   </label>
                 </div>

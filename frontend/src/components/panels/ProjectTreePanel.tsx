@@ -275,11 +275,11 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                 {node.isDir ? (isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : null}
               </span>
               {fileIcon(node)}
-              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', color: isSelected ? '#fff' : color }}>
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', color: isSelected ? 'var(--accent-text)' : color, fontWeight: isSelected ? 600 : 400 }}>
                 {node.name}
               </span>
               {gst && (
-                <span style={{ fontSize: 10, fontWeight: 700, color: isSelected ? '#fff' : color, paddingRight: 3 }}>
+                <span style={{ fontSize: 10, fontWeight: 700, color: isSelected ? 'var(--accent-text)' : color, paddingRight: 3 }}>
                   {gst.status === 'untracked' ? 'U' : gst.status[0].toUpperCase()}
                 </span>
               )}

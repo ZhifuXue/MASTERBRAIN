@@ -104,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/workspace/info", s.handleWorkspaceInfo)
 	mux.HandleFunc("/api/workspace/open", s.handleWorkspaceOpen)
 	mux.HandleFunc("/api/workspace/close", s.handleWorkspaceClose)
+	mux.HandleFunc("/api/workspace/recent", s.handleWorkspaceRecent)
 	mux.HandleFunc("/api/workspace/session", s.handleWorkspaceSession)
 	mux.HandleFunc("/api/workspace/create-project", s.handleWorkspaceCreateProject)
 	mux.HandleFunc("/api/workspace/state", s.handleWorkspaceState)
@@ -417,6 +418,31 @@ func (s *Server) handleWorkspaceCreateProject(w http.ResponseWriter, r *http.Req
 		})
 	}
 	writeJSON(w, res)
+}
+
+func (s *Server) handleWorkspaceRecent(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, map[string]interface{}{
+			"recentWorkspaces": s.WS.State().RecentWorkspaces,
+		})
+		return
+	}
+	if r.Method == http.MethodDelete {
+		if r.URL.Query().Get("all") == "true" {
+			st := s.WS.ClearRecentWorkspaces()
+			writeJSON(w, st)
+			return
+		}
+		target := strings.TrimSpace(r.URL.Query().Get("path"))
+		if target == "" {
+			writeError(w, 400, "path or all=true is required")
+			return
+		}
+		st := s.WS.RemoveRecentWorkspace(target)
+		writeJSON(w, st)
+		return
+	}
+	writeError(w, http.StatusMethodNotAllowed, "method not allowed")
 }
 
 func (s *Server) handleWorkspaceState(w http.ResponseWriter, r *http.Request) {

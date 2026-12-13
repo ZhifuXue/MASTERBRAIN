@@ -257,6 +257,7 @@ export const App: React.FC = () => {
     } else {
       root.setAttribute('data-theme', themeId);
     }
+    root.style.colorScheme = isDark ? 'dark' : 'light';
     // Sync Electron native window frame & Windows 10/11 titleBarOverlay colors!
     const bgColor = !isDark ? '#f3f6fb' : themeId === 'islands-dark' ? '#0a0c10' : '#070a10';
     const symbolColor = !isDark ? '#0f1724' : '#d8e6f3';
@@ -1020,6 +1021,53 @@ export const App: React.FC = () => {
     }
   };
 
+  // IntelliJ-style Auto Save (afterDelay / onFocusChange) when enabled in Settings
+  useEffect(() => {
+    const mode = appState?.autoSave;
+    if (!mode || mode === 'off') return;
+    const dirtyFileTabs = tabs.filter((t) => t.kind === 'file' && t.dirty && t.path && !t.isBinary);
+    if (dirtyFileTabs.length === 0) return;
+
+    if (mode === 'afterDelay') {
+      const timer = setTimeout(() => {
+        dirtyFileTabs.forEach((t) => {
+          saveTab(t.id);
+        });
+      }, 1200);
+      return () => clearTimeout(timer);
+    }
+
+    if (mode === 'onFocusChange') {
+      const onBlur = () => {
+        dirtyFileTabs.forEach((t) => {
+          saveTab(t.id);
+        });
+      };
+      window.addEventListener('blur', onBlur);
+      return () => window.removeEventListener('blur', onBlur);
+    }
+  }, [appState?.autoSave, tabs]);
+
+  const removeRecentWorkspace = async (targetPath: string) => {
+    try {
+      const nextState = await api<any>(`/api/workspace/recent?path=${encodeURIComponent(targetPath)}`, {
+        method: 'DELETE',
+      });
+      setRecentWorkspaces(nextState?.recentWorkspaces || []);
+      showToast('已从最近工程列表中移除');
+    } catch {}
+  };
+
+  const clearRecentWorkspaces = async () => {
+    try {
+      const nextState = await api<any>('/api/workspace/recent?all=true', {
+        method: 'DELETE',
+      });
+      setRecentWorkspaces(nextState?.recentWorkspaces || []);
+      showToast('已清空最近工程记录');
+    } catch {}
+  };
+
   const formatActiveFile = async () => {
     if (!activeTab || activeTab.kind !== 'file' || !activeTab.path) return;
     try {
@@ -1453,6 +1501,26 @@ export const App: React.FC = () => {
   useEffect(() => {
     const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (openPopover) { e.preventDefault(); setOpenPopover(null); return; }
+        if (showUpdateModal) { e.preventDefault(); setShowUpdateModal(false); return; }
+        if (showFeatureMatrix) { e.preventDefault(); setShowFeatureMatrix(false); return; }
+        if (visualAiReview.open) { e.preventDefault(); setVisualAiReview((p) => ({ ...p, open: false })); return; }
+        if (compareBranchTarget) { e.preventDefault(); setCompareBranchTarget(''); return; }
+        if (conflictModal.open) { e.preventDefault(); setConflictModal({ open: false }); return; }
+        if (showMigrate) { e.preventDefault(); setShowMigrate(false); return; }
+        if (showHistory) { e.preventDefault(); setShowHistory(false); return; }
+        if (runConfigModal.open) { e.preventDefault(); setRunConfigModal({ open: false }); return; }
+        if (showSettings) { e.preventDefault(); setShowSettings(false); return; }
+        if (showGitClone) { e.preventDefault(); setShowGitClone(false); return; }
+        if (showNewProject) { e.preventDefault(); setShowNewProject(false); return; }
+        if (showVcsPopup) { e.preventDefault(); setShowVcsPopup(false); return; }
+        if (symbolPicker.open) { e.preventDefault(); setSymbolPicker((p) => ({ ...p, open: false })); return; }
+        if (showFileStructure) { e.preventDefault(); setShowFileStructure(false); return; }
+        if (renameTarget !== null) { e.preventDefault(); setRenameTarget(null); return; }
+        if (showRecentFiles) { e.preventDefault(); setShowRecentFiles(false); return; }
+        if (showEverywhere) { e.preventDefault(); setShowEverywhere(false); return; }
+      }
       if (e.key === 'Shift' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) {
         const now = Date.now();
         if (now - lastShiftRef.current < 360) {
@@ -1472,6 +1540,13 @@ export const App: React.FC = () => {
         e.preventDefault();
         setSettingsSection(undefined);
         setShowSettings(true);
+        return;
+      }
+
+      // Toggle AI Hub: Cmd+Shift+I / Ctrl+Shift+I
+      if (mod && e.shiftKey && !e.altKey && k === 'i') {
+        e.preventDefault();
+        setRightTool((c) => (c === 'ai' ? null : 'ai'));
         return;
       }
 
@@ -1514,14 +1589,17 @@ export const App: React.FC = () => {
 
       // IntelliJ Navigation Shortcuts:
       // - Cmd+Shift+A: Find Action (all keymaps!)
-      // - Cmd+O (IntelliJ Mac) / Ctrl+N (IntelliJ Win): Go to Class
+      // - Cmd+O (IntelliJ Mac) / Ctrl+N (IntelliJ Win): Go to Class (or Open Folder on Welcome Screen!)
       // - Cmd+Shift+O (IntelliJ Mac) / Ctrl+Shift+N (IntelliJ Win): Go to File
       // - Cmd+Alt+O (IntelliJ Mac) / Ctrl+Alt+Shift+N (IntelliJ Win): Go to Symbol
       if (mod && e.shiftKey && !e.altKey && k === 'a') { e.preventDefault(); openEverywhere('actions'); }
       else if (mod && e.altKey && !e.shiftKey && k === 'o') { e.preventDefault(); openEverywhere('symbols'); }
       else if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); openEverywhere('files'); }
-      else if (mod && !e.shiftKey && !e.altKey && k === 'o' && (keymap === 'intellij-mac' || keymap === 'intellij-win')) {
-        e.preventDefault(); openEverywhere('classes');
+      else if (mod && !e.shiftKey && !e.altKey && k === 'o') {
+        e.preventDefault();
+        if (!workspaceRoot) openWorkspaceFolder();
+        else if (keymap === 'intellij-mac' || keymap === 'intellij-win') openEverywhere('classes');
+        else openWorkspaceFolder();
       }
       else if (mod && e.altKey && e.shiftKey && k === 'n') { e.preventDefault(); openEverywhere('symbols'); }
       else if (mod && !e.shiftKey && !e.altKey && k === 'n' && keymap === 'intellij-win') {
@@ -1556,12 +1634,19 @@ export const App: React.FC = () => {
       else if (mod && e.key === '`') { e.preventDefault(); setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); }
       else if (mod && e.key === '\\') { e.preventDefault(); handleAction('toggle-split'); }
       else if (e.altKey && e.key === '1') { e.preventDefault(); setLeftTool((c) => (c === 'project' ? null : 'project')); }
+      else if (e.altKey && e.key === '4') { e.preventDefault(); setRightTool((c) => (c === 'toolchain' ? null : 'toolchain')); }
       else if (e.altKey && e.key === '6') { e.preventDefault(); setBottomTool((c) => (c === 'problems' ? null : 'problems')); }
+      else if (e.altKey && e.key === '7') { e.preventDefault(); setLeftTool((c) => (c === 'structure' ? null : 'structure')); }
       else if (e.altKey && e.key === '9') { e.preventDefault(); setBottomTool((c) => (c === 'gitlog' ? null : 'gitlog')); }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTabId, splitTabId, navIdx, navHistory, keymap, activeTab?.content, lastEditLoc]);
+  }, [
+    activeTabId, splitTabId, navIdx, navHistory, keymap, activeTab?.content, lastEditLoc, workspaceRoot,
+    openPopover, showUpdateModal, showFeatureMatrix, visualAiReview.open, compareBranchTarget, conflictModal.open,
+    showMigrate, showHistory, runConfigModal.open, showSettings, showGitClone, showNewProject, showVcsPopup,
+    symbolPicker.open, showFileStructure, renameTarget, showRecentFiles, showEverywhere,
+  ]);
 
   useEffect(() => {
     if (!window.jetlite?.onMenuAction) return;
@@ -1830,6 +1915,7 @@ export const App: React.FC = () => {
           <div className="toolbar-capsule">
             <button
               className="jb-widget"
+              data-testid="topbar-theme-btn"
               onClick={cycleTheme}
               title={`切换外观主题 (当前: ${theme === 'intellij-light' ? 'Polar Cyber-Lab' : theme === 'islands-dark' ? 'Tactical Onyx' : 'Cyber Carbon'})`}
             >
@@ -1960,9 +2046,27 @@ export const App: React.FC = () => {
                     <div style={{ fontWeight: 500, fontSize: 12, lineHeight: 1.2 }}>{name}</div>
                     <div className="mono" style={{ fontSize: 10, opacity: 0.7, overflow: 'hidden', textOverflow: 'ellipsis' }}>{w}</div>
                   </div>
+                  {w !== workspaceRoot && (
+                    <button
+                      type="button"
+                      className="recent-ws-remove"
+                      title="从最近工程列表中移除"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeRecentWorkspace(w);
+                      }}
+                    >
+                      <X size={11.5} />
+                    </button>
+                  )}
                 </div>
               );
             })}
+            {recentWorkspaces.length === 0 && (
+              <div style={{ padding: '12px 10px', fontSize: 11.5, color: 'var(--text-muted)', textAlign: 'center' }}>
+                暂无最近打开的本地工程记录
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2421,15 +2525,15 @@ export const App: React.FC = () => {
             {/* IntelliJ Breadcrumbs + Inline Contextual File Actions */}
             {activeTab?.kind === 'file' && (
               <div className="breadcrumbs">
-                <div className="breadcrumb-trail">
+                <div className="breadcrumb-trail" title={activeTab.relPath || activeTab.title}>
                   {(activeTab.relPath || activeTab.title).replace(/\\/g, '/').split('/').map((seg, idx, arr) => (
                     <React.Fragment key={idx}>
                       <span className="breadcrumb-seg">{seg}</span>
-                      {idx < arr.length - 1 && <ChevronRight size={11} color="var(--text-muted)" />}
+                      {idx < arr.length - 1 && <ChevronRight size={11} color="var(--text-muted)" style={{ flexShrink: 0 }} />}
                     </React.Fragment>
                   ))}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div className="breadcrumbs-actions">
                   <div className="editor-action-strip">
                     {activeTab.path?.endsWith('.py') && activePython && (
                       <button
@@ -2660,6 +2764,7 @@ export const App: React.FC = () => {
 
                   {recentWorkspaces.length > 0 && (
                     <div
+                      data-testid="welcome-recent-workspaces"
                       style={{
                         width: '100%',
                         maxWidth: 560,
@@ -2671,19 +2776,37 @@ export const App: React.FC = () => {
                     >
                       <div
                         style={{
-                          fontSize: 10,
-                          fontWeight: 700,
-                          fontFamily: 'var(--font-mono)',
-                          color: 'var(--text-muted)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
                           marginBottom: 4,
-                          paddingLeft: 8,
-                          textTransform: 'uppercase',
-                          letterSpacing: '0.08em',
+                          padding: '0 6px 0 8px',
                         }}
                       >
-                        RECENT WORKSPACES // 最近工程
+                        <span
+                          style={{
+                            fontSize: 10,
+                            fontWeight: 700,
+                            fontFamily: 'var(--font-mono)',
+                            color: 'var(--text-muted)',
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.08em',
+                          }}
+                        >
+                          RECENT WORKSPACES // 最近工程
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          data-testid="welcome-clear-recent-btn"
+                          style={{ height: 19, padding: '0 6px', fontSize: 10.5, color: 'var(--text-muted)' }}
+                          onClick={() => clearRecentWorkspaces()}
+                          title="清空最近打开的工程记录（不会删除磁盘上的任何项目文件）"
+                        >
+                          清空记录
+                        </button>
                       </div>
-                      {recentWorkspaces.slice(0, 4).map((w) => {
+                      {recentWorkspaces.slice(0, 5).map((w) => {
                         const rName = w.split(/[\\/]/).pop() || w;
                         return (
                           <div key={w} className="tree-row" style={{ height: 30, paddingLeft: 8 }} onClick={() => openWorkspaceFolder(w)}>
@@ -2691,9 +2814,21 @@ export const App: React.FC = () => {
                               {rName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'PR'}
                             </span>
                             <span style={{ fontWeight: 500, fontSize: 12 }}>{rName}</span>
-                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '58%' }}>
+                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)', marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '52%' }}>
                               {w}
                             </span>
+                            <button
+                              type="button"
+                              className="recent-ws-remove"
+                              data-testid="recent-workspace-remove-btn"
+                              title="从最近工程列表中移除（不删除本地文件）"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                removeRecentWorkspace(w);
+                              }}
+                            >
+                              <X size={11.5} />
+                            </button>
                           </div>
                         );
                       })}
@@ -2977,6 +3112,7 @@ export const App: React.FC = () => {
                       <Suspense fallback={<div style={{ padding: 12, color: 'var(--text-muted)', fontSize: 12 }}>Starting Terminal…</div>}>
                         <TerminalPanel
                           workspaceRoot={workspaceRoot}
+                          theme={theme}
                           externalLaunch={termLaunch}
                           onExternalHandled={() => setTermLaunch(null)}
                           onClosePanel={() => setBottomTool(null)}

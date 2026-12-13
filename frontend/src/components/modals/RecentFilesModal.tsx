@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   FolderOpen, GitCommit, GitBranch, Terminal, Database, GitCompare,
-  Sparkles, Hammer, ListTree, Bookmark, FileCode, Clock
+  Sparkles, Hammer, ListTree, Bookmark, FileCode, Clock, Globe, Settings, LayoutGrid,
 } from 'lucide-react';
 
 interface RecentFilesModalProps {
@@ -20,7 +20,10 @@ const TOOL_WINDOWS = [
   { id: 'toggle-maven', label: 'Maven / Python / Run', key: 'Alt+4', icon: Hammer },
   { id: 'toggle-db', label: 'Database Explorer', key: 'DB', icon: Database },
   { id: 'toggle-compare', label: 'Beyond Compare', key: 'BC', icon: GitCompare },
-  { id: 'toggle-ai', label: 'AI Hub (Claude/Codex/agy)', key: '⌘⇧A', icon: Sparkles },
+  { id: 'toggle-web-preview', label: 'WebStorm Live Preview', key: 'Web', icon: Globe },
+  { id: 'toggle-ai', label: 'AI Hub (Claude/Codex/agy)', key: '⌘⇧I', icon: Sparkles },
+  { id: 'open-feature-hub', label: 'All Features Hub', key: 'Hub', icon: LayoutGrid },
+  { id: 'open-settings', label: 'Settings (Maven/JDK)', key: '⌃⌥S', icon: Settings },
   { id: 'toggle-structure', label: 'Structure', key: 'Alt+7', icon: ListTree },
   { id: 'toggle-bookmarks', label: 'Bookmarks', key: 'F11', icon: Bookmark },
 ];
@@ -123,7 +126,7 @@ export const RecentFilesModal: React.FC<RecentFilesModalProps> = ({
               >
                 <FileCode size={13} color="var(--accent-text)" />
                 <span style={{ fontWeight: 500 }}>{f.title}</span>
-                <span style={{ marginLeft: 'auto', fontSize: 11, color: idx === selIdx ? 'rgba(255,255,255,0.75)' : 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 210 }}>
+                <span style={{ marginLeft: 'auto', fontSize: 11, color: idx === selIdx ? 'var(--accent-text)' : 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 210 }}>
                   {f.relPath}
                 </span>
               </div>
