@@ -563,23 +563,36 @@
           </a>
           <div class="mac-cmd-box">
             <div class="mac-cmd-head">
-              <span>💻 下载后终端粘贴回车（一键安装 + 解除「已损坏/无法验证」）</span>
+              <span>💻 下载到任意目录后终端粘贴回车（自动定位安装包 + 免签放行启动）</span>
               <button type="button" class="mac-cmd-copy">复制命令</button>
             </div>
             <pre class="mac-cmd-pre">sudo bash -c '
 U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
-ZIP=$(ls -t "$H"/Downloads/MASTERBRAIN-*mac*.zip 2>/dev/null | head -n 1)
-if [ -d "$H/Downloads/MASTERBRAIN.app" ]; then
-  rm -rf /Applications/MASTERBRAIN.app
-  ditto "$H/Downloads/MASTERBRAIN.app" /Applications/MASTERBRAIN.app
-  rm -rf "$H/Downloads/MASTERBRAIN.app"
-elif [ -n "$ZIP" ] &amp;&amp; { [ ! -d /Applications/MASTERBRAIN.app ] || [ "$ZIP" -nt /Applications/MASTERBRAIN.app ]; }; then
-  rm -rf /Applications/MASTERBRAIN.app
-  ditto -x -k "$ZIP" /Applications
+pick() {
+  R=$(mdfind "kMDItemFSName == \"$1\"c" 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
+  [ -n "$R" ] || R=$(find "$PWD" "$H/Downloads" "$H/Desktop" "$H/Documents" "$H" -maxdepth 4 \
+    \( -name Library -o -name .Trash -o -name ".[!.]*" -o -name node_modules \) -prune \
+    -o -iname "$1" -print 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
+  printf "%s\n" "$R" | sort -u | while IFS= read -r f; do
+    [ -n "$f" ] &amp;&amp; [ -e "$f" ] &amp;&amp; stat -f "%m %N" "$f"
+  done | sort -rn | head -n 1 | cut -d" " -f2-
+}
+APP=$(pick "MASTERBRAIN*.app")
+ZIP=$(pick "MASTERBRAIN*mac*.zip")
+if [ -n "$APP" ] &amp;&amp; { [ -z "$ZIP" ] || [ "$(dirname "$APP")" = "$(dirname "$ZIP")" ] || [ "$APP" -nt "$ZIP" ]; }; then
+  echo "Found app: $APP"
+  rm -rf /Applications/MASTERBRAIN.app &amp;&amp; ditto "$APP" /Applications/MASTERBRAIN.app &amp;&amp; rm -rf "$APP"
+elif [ -n "$ZIP" ]; then
+  echo "Found package: $ZIP"
+  rm -rf /Applications/MASTERBRAIN.app &amp;&amp; ditto -x -k "$ZIP" /Applications
+elif [ ! -d /Applications/MASTERBRAIN.app ]; then
+  ARCH=$([ "$(uname -m)" = "arm64" ] &amp;&amp; echo mac-arm64 || echo mac-x64)
+  ZIP="$H/Downloads/MASTERBRAIN-2.0.0-$ARCH.zip"
+  curl -fL "https://evergreen-8b.vercel.app/masterbrain/download/$ARCH" -o "$ZIP" &amp;&amp; ditto -x -k "$ZIP" /Applications
 fi
 chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
 xattr -cr /Applications/MASTERBRAIN.app
-xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app "$H"/Downloads/MASTERBRAIN*.app 2>/dev/null || true
+xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app 2>/dev/null || true
 chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
 codesign --force --deep --sign - /Applications/MASTERBRAIN.app
 ' &amp;&amp; open /Applications/MASTERBRAIN.app</pre>
@@ -640,23 +653,36 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
           </a>
           <div class="mac-cmd-box">
             <div class="mac-cmd-head">
-              <span>💻 下载后终端粘贴回车（一键安装 + 解除「已损坏/无法验证」）</span>
+              <span>💻 下载到任意目录后终端粘贴回车（自动定位安装包 + 免签放行启动）</span>
               <button type="button" class="mac-cmd-copy">复制命令</button>
             </div>
             <pre class="mac-cmd-pre">sudo bash -c '
 U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
-ZIP=$(ls -t "$H"/Downloads/MASTERBRAIN-*mac*.zip 2>/dev/null | head -n 1)
-if [ -d "$H/Downloads/MASTERBRAIN.app" ]; then
-  rm -rf /Applications/MASTERBRAIN.app
-  ditto "$H/Downloads/MASTERBRAIN.app" /Applications/MASTERBRAIN.app
-  rm -rf "$H/Downloads/MASTERBRAIN.app"
-elif [ -n "$ZIP" ] &amp;&amp; { [ ! -d /Applications/MASTERBRAIN.app ] || [ "$ZIP" -nt /Applications/MASTERBRAIN.app ]; }; then
-  rm -rf /Applications/MASTERBRAIN.app
-  ditto -x -k "$ZIP" /Applications
+pick() {
+  R=$(mdfind "kMDItemFSName == \"$1\"c" 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
+  [ -n "$R" ] || R=$(find "$PWD" "$H/Downloads" "$H/Desktop" "$H/Documents" "$H" -maxdepth 4 \
+    \( -name Library -o -name .Trash -o -name ".[!.]*" -o -name node_modules \) -prune \
+    -o -iname "$1" -print 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
+  printf "%s\n" "$R" | sort -u | while IFS= read -r f; do
+    [ -n "$f" ] &amp;&amp; [ -e "$f" ] &amp;&amp; stat -f "%m %N" "$f"
+  done | sort -rn | head -n 1 | cut -d" " -f2-
+}
+APP=$(pick "MASTERBRAIN*.app")
+ZIP=$(pick "MASTERBRAIN*mac*.zip")
+if [ -n "$APP" ] &amp;&amp; { [ -z "$ZIP" ] || [ "$(dirname "$APP")" = "$(dirname "$ZIP")" ] || [ "$APP" -nt "$ZIP" ]; }; then
+  echo "Found app: $APP"
+  rm -rf /Applications/MASTERBRAIN.app &amp;&amp; ditto "$APP" /Applications/MASTERBRAIN.app &amp;&amp; rm -rf "$APP"
+elif [ -n "$ZIP" ]; then
+  echo "Found package: $ZIP"
+  rm -rf /Applications/MASTERBRAIN.app &amp;&amp; ditto -x -k "$ZIP" /Applications
+elif [ ! -d /Applications/MASTERBRAIN.app ]; then
+  ARCH=$([ "$(uname -m)" = "arm64" ] &amp;&amp; echo mac-arm64 || echo mac-x64)
+  ZIP="$H/Downloads/MASTERBRAIN-2.0.0-$ARCH.zip"
+  curl -fL "https://evergreen-8b.vercel.app/masterbrain/download/$ARCH" -o "$ZIP" &amp;&amp; ditto -x -k "$ZIP" /Applications
 fi
 chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
 xattr -cr /Applications/MASTERBRAIN.app
-xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app "$H"/Downloads/MASTERBRAIN*.app 2>/dev/null || true
+xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app 2>/dev/null || true
 chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
 codesign --force --deep --sign - /Applications/MASTERBRAIN.app
 ' &amp;&amp; open /Applications/MASTERBRAIN.app</pre>

@@ -6,7 +6,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORTAL_DIR="$ROOT/portal/evergreen-gateway"
 
-python3 "$ROOT/scripts/generate-manifest.py"
+if [ ! -f "$PORTAL_DIR/masterbrain/manifest.json" ]; then
+  python3 "$ROOT/scripts/generate-manifest.py"
+fi
 
 if [ -z "${VERCEL_TOKEN:-}" ] && [ -f "$HOME/.masterbrain-vercel.env" ]; then
   # shellcheck disable=SC1090

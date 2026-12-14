@@ -35,7 +35,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Auto-extract matching zip if MASTERBRAIN.app is not yet unzipped
+pick_anywhere() {
+  local pat="$1"
+  local r
+  r="$(mdfind "kMDItemFSName == \"$pat\"c" 2>/dev/null | grep -vE '^/Applications/MASTERBRAIN\.app$|/\.Trash/' || true)"
+  if [ -z "$r" ]; then
+    r="$(find "$SCRIPT_DIR" "$PWD" "$HOME/Downloads" "$HOME/Desktop" "$HOME/Documents" "$HOME" -maxdepth 4 \
+      \( -name Library -o -name .Trash -o -name '.[!.]*' -o -name node_modules \) -prune \
+      -o -iname "$pat" -print 2>/dev/null | grep -vE '^/Applications/MASTERBRAIN\.app$|/\.Trash/' || true)"
+  fi
+  printf '%s\n' "$r" | sort -u | while IFS= read -r f; do
+    [ -n "$f" ] && [ -e "$f" ] && stat -f '%m %N' "$f"
+  done | sort -rn | head -n 1 | cut -d' ' -f2-
+}
+
+# Auto-extract matching zip or locate MASTERBRAIN.app in any folder if not next to script
 if [ -n "$CUSTOM_ZIP" ] && [ -f "$CUSTOM_ZIP" ]; then
   STAGE_DIR="$(mktemp -d /tmp/masterbrain-macos-upgrade.XXXXXX)"
   echo "0) Extracting $(basename "$CUSTOM_ZIP")..."
@@ -44,15 +58,24 @@ if [ -n "$CUSTOM_ZIP" ] && [ -f "$CUSTOM_ZIP" ]; then
 elif [ ! -d "$APP_SRC" ]; then
   ARCH="$(uname -m)"
   if [ "$ARCH" = "arm64" ]; then
-    CAND_ZIP="$(ls "$SCRIPT_DIR"/MASTERBRAIN-*-mac-arm64.zip "$SCRIPT_DIR"/*mac-arm64*.zip 2>/dev/null | head -n 1 || true)"
+    CAND_ZIP="$(ls -t "$SCRIPT_DIR"/MASTERBRAIN-*-mac-arm64*.zip "$SCRIPT_DIR"/*mac-arm64*.zip 2>/dev/null | head -n 1 || true)"
+    [ -n "$CAND_ZIP" ] || CAND_ZIP="$(pick_anywhere 'MASTERBRAIN*mac-arm64*.zip')"
   else
-    CAND_ZIP="$(ls "$SCRIPT_DIR"/MASTERBRAIN-*-mac-x64.zip "$SCRIPT_DIR"/*mac-x64*.zip 2>/dev/null | head -n 1 || true)"
+    CAND_ZIP="$(ls -t "$SCRIPT_DIR"/MASTERBRAIN-*-mac-x64*.zip "$SCRIPT_DIR"/*mac-x64*.zip 2>/dev/null | head -n 1 || true)"
+    [ -n "$CAND_ZIP" ] || CAND_ZIP="$(pick_anywhere 'MASTERBRAIN*mac-x64*.zip')"
   fi
-  if [ -n "${CAND_ZIP:-}" ] && [ -f "$CAND_ZIP" ]; then
+  [ -n "${CAND_ZIP:-}" ] || CAND_ZIP="$(pick_anywhere 'MASTERBRAIN*mac*.zip')"
+  FOUND_APP="$(pick_anywhere 'MASTERBRAIN*.app')"
+  if [ -n "${FOUND_APP:-}" ] && [ -d "$FOUND_APP" ] && { [ -z "${CAND_ZIP:-}" ] || [ "$FOUND_APP" -nt "$CAND_ZIP" ]; }; then
+    echo "0) Found extracted app at: $FOUND_APP"
+    APP_SRC="$FOUND_APP"
+  elif [ -n "${CAND_ZIP:-}" ] && [ -f "$CAND_ZIP" ]; then
     STAGE_DIR="$(mktemp -d /tmp/masterbrain-macos-upgrade.XXXXXX)"
-    echo "0) Extracting $(basename "$CAND_ZIP")..."
+    echo "0) Found package at: $CAND_ZIP — extracting..."
     ditto -x -k "$CAND_ZIP" "$STAGE_DIR"
     APP_SRC="$STAGE_DIR/MASTERBRAIN.app"
+  elif [ -d "$APP_DST" ]; then
+    APP_SRC="$APP_DST"
   fi
 fi
 

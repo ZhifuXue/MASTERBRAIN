@@ -72,23 +72,36 @@
   1. 将下载的 `.zip` 压缩包与 `Install-macOS.command` 放在同一个文件夹（例如 `~/Downloads`）。
   2. 双击 `Install-macOS.command`（或在终端执行 `bash ~/Downloads/Install-macOS.command`）。
   3. 脚本会先优雅通知运行中的旧版保存当前会话标签，随后原子替换 `/Applications/MASTERBRAIN.app`、自动清除 macOS Gatekeeper `quarantine` 属性并完成本地 Ad-hoc 签名后直接重开恢复现场。
-- **终端一段式自动安装 & 解除「已损坏 / 无法验证开发者」提示（推荐）**
-  下载上方 `.zip` 安装包后（无论尚未解压、已解压在 `~/Downloads`，还是已拖入 `/Applications`），打开 Mac **终端 (`Terminal`)** 整段粘贴回车并输入一次开机密码，即可自动装入「应用程序」、彻底清除 Chrome 隔离标记并完成本地签名后直接打开：
+- **终端一段式自动定位安装 & 解除「已损坏 / 无法验证开发者」提示（推荐）**
+  无论你把安装包保存在 `Downloads`、桌面还是任意自定义文件夹（未解压、已解压或已拖入 `/Applications` 均可），打开 Mac **终端 (`Terminal`)** 整段粘贴回车并输入一次开机密码，脚本会先通过 Spotlight 与目录搜索自动定位安装包位置，装入「应用程序」并清除隔离标记与签名后直接打开：
   ```bash
   sudo bash -c '
   U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
-  ZIP=$(ls -t "$H"/Downloads/MASTERBRAIN-*mac*.zip 2>/dev/null | head -n 1)
-  if [ -d "$H/Downloads/MASTERBRAIN.app" ]; then
-    rm -rf /Applications/MASTERBRAIN.app
-    ditto "$H/Downloads/MASTERBRAIN.app" /Applications/MASTERBRAIN.app
-    rm -rf "$H/Downloads/MASTERBRAIN.app"
-  elif [ -n "$ZIP" ] && { [ ! -d /Applications/MASTERBRAIN.app ] || [ "$ZIP" -nt /Applications/MASTERBRAIN.app ]; }; then
-    rm -rf /Applications/MASTERBRAIN.app
-    ditto -x -k "$ZIP" /Applications
+  pick() {
+    R=$(mdfind "kMDItemFSName == \"$1\"c" 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
+    [ -n "$R" ] || R=$(find "$PWD" "$H/Downloads" "$H/Desktop" "$H/Documents" "$H" -maxdepth 4 \
+      \( -name Library -o -name .Trash -o -name ".[!.]*" -o -name node_modules \) -prune \
+      -o -iname "$1" -print 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
+    printf "%s\n" "$R" | sort -u | while IFS= read -r f; do
+      [ -n "$f" ] && [ -e "$f" ] && stat -f "%m %N" "$f"
+    done | sort -rn | head -n 1 | cut -d" " -f2-
+  }
+  APP=$(pick "MASTERBRAIN*.app")
+  ZIP=$(pick "MASTERBRAIN*mac*.zip")
+  if [ -n "$APP" ] && { [ -z "$ZIP" ] || [ "$(dirname "$APP")" = "$(dirname "$ZIP")" ] || [ "$APP" -nt "$ZIP" ]; }; then
+    echo "Found app: $APP"
+    rm -rf /Applications/MASTERBRAIN.app && ditto "$APP" /Applications/MASTERBRAIN.app && rm -rf "$APP"
+  elif [ -n "$ZIP" ]; then
+    echo "Found package: $ZIP"
+    rm -rf /Applications/MASTERBRAIN.app && ditto -x -k "$ZIP" /Applications
+  elif [ ! -d /Applications/MASTERBRAIN.app ]; then
+    ARCH=$([ "$(uname -m)" = "arm64" ] && echo mac-arm64 || echo mac-x64)
+    ZIP="$H/Downloads/MASTERBRAIN-2.0.0-$ARCH.zip"
+    curl -fL "https://evergreen-8b.vercel.app/masterbrain/download/$ARCH" -o "$ZIP" && ditto -x -k "$ZIP" /Applications
   fi
   chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
   xattr -cr /Applications/MASTERBRAIN.app
-  xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app "$H"/Downloads/MASTERBRAIN*.app 2>/dev/null || true
+  xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app 2>/dev/null || true
   chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
   codesign --force --deep --sign - /Applications/MASTERBRAIN.app
   ' && open /Applications/MASTERBRAIN.app
