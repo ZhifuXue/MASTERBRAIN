@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  FolderOpen, GitBranch, Search, Sparkles, Database, GitCompare, Terminal as TermIcon,
+  FolderOpen, FolderGit2, GitBranch, Search, Sparkles, Database, GitCompare, Terminal as TermIcon,
   Play, Square, Settings, Columns2, ListTree, Bookmark, Puzzle, GitCommit, Hammer,
   X, Check, FileCode, Eye, ChevronDown, ChevronRight, Download, DownloadCloud, Upload, RefreshCw,
   Plus, GitMerge, Zap, Clock, AlertCircle, AlertTriangle, History, Wand2, ListChecks,
@@ -18,8 +18,8 @@ import { useDialog } from './components/modals/DialogContext';
 import { fmtShortcut } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
-  ApplyPlanResult, BookmarkItem, DiagnosticItem, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
-  LiveTemplate, OpenTab, PortProcess, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
+  ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
+  LiveTemplate, OpenTab, PortProcess, ProjectModel, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
 } from './types';
 
 // Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, Git/Maven/Search/Preview completely out of cold-boot memory!)
@@ -179,7 +179,10 @@ export const App: React.FC = () => {
   const [branchFilter, setBranchFilter] = useState('');
   const [newBranchInput, setNewBranchInput] = useState('');
 
-  // Maven & Python & Top Run Widget
+  // Maven & Python & Project Model & Top Run Widget
+  const [projectModel, setProjectModel] = useState<ProjectModel | null>(null);
+  const [compileStatus, setCompileStatus] = useState<{ busy: boolean; ok?: boolean; summary?: string; errorCount?: number } | null>(null);
+  const autoCompileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [mavenProjects, setMavenProjects] = useState<any[]>([]);
   const [pythonInfo, setPythonInfo] = useState<any>(null);
   const [activePython, setActivePython] = useState('');
@@ -451,7 +454,96 @@ export const App: React.FC = () => {
     }
   };
 
-  const refreshWorkspace = async () => {
+  const selectGitRepo = async (repoRoot: string) => {
+    if (!repoRoot) return;
+    try {
+      const st = await api<GitStatusReport>('/api/git/select-repo', {
+        method: 'POST',
+        body: JSON.stringify({ repo: repoRoot }),
+      });
+      setGitStatus(st);
+      if (st?.isRepo) {
+        const br = await api<any[]>('/api/git/branches');
+        setGitBranches(br || []);
+      }
+      const shortName = repoRoot.split(/[\\/]/).pop() || repoRoot;
+      showToast(`已切换当前 Git 仓库：${shortName}${st?.branch ? ` (${st.branch})` : ''}`);
+    } catch (e: any) {
+      showToast(`切换 Git 仓库失败: ${e.message}`);
+    }
+  };
+
+  const initGitInDir = async (dirPath?: string) => {
+    try {
+      const q = dirPath ? `?dir=${encodeURIComponent(dirPath)}` : '';
+      await api(`/api/git/init${q}`, { method: 'POST' });
+      await refreshGit();
+      showToast(`已初始化 Git 仓库${dirPath ? ` (${dirPath.split(/[\\/]/).pop()})` : ''}`);
+    } catch (e: any) {
+      showToast(`初始化 Git 失败: ${e.message}`);
+    }
+  };
+
+  const triggerProjectCompile = async (moduleRelPath?: string, silent = false) => {
+    setCompileStatus({
+      busy: true,
+      summary: moduleRelPath ? `正在编译模块 ${moduleRelPath}...` : '正在自动编译识别工程...',
+    });
+    try {
+      const res = await api<CompileResult>('/api/project/compile', {
+        method: 'POST',
+        body: JSON.stringify({ module: moduleRelPath || '' }),
+      });
+      setCompileStatus({
+        busy: false,
+        ok: res.ok,
+        summary: res.summary,
+        errorCount: res.errorCount,
+      });
+      if (res.diagnostics && res.diagnostics.length > 0) {
+        setDiagnostics(res.diagnostics);
+      }
+      if (!silent) {
+        const cmdLine = res.command ? `$ ${res.command}\n\n` : '';
+        setRunLog({
+          title: `Build · ${moduleRelPath || workspaceName || 'Project'}`,
+          taskId: '',
+          running: false,
+          text: `${cmdLine}${res.output || res.summary}\n`,
+        });
+        if (!res.ok) {
+          setBottomTool(res.diagnostics && res.diagnostics.length > 0 ? 'problems' : 'run');
+          showToast(`编译未通过：${res.summary}`);
+        } else {
+          showToast(`✓ ${res.summary}`);
+        }
+      }
+    } catch (e: any) {
+      setCompileStatus({ busy: false, ok: false, summary: e.message || '编译失败', errorCount: 1 });
+      if (!silent) showToast(`编译失败: ${e.message}`);
+    }
+  };
+
+  const refreshProjectModel = async (autoCompile = false) => {
+    if (autoCompileTimerRef.current) {
+      clearTimeout(autoCompileTimerRef.current);
+      autoCompileTimerRef.current = null;
+    }
+    try {
+      const model = await api<ProjectModel>('/api/project/model');
+      setProjectModel(model && model.workspaceRoot ? model : null);
+      setCompileStatus(null);
+      if (autoCompile && model?.workspaceRoot && model.autoCompileReady) {
+        autoCompileTimerRef.current = setTimeout(() => {
+          triggerProjectCompile(undefined, true);
+        }, 450);
+      }
+    } catch {
+      setProjectModel(null);
+    }
+  };
+
+  const refreshWorkspace = async (): Promise<any | null> => {
     try {
       const info = await api<any>('/api/workspace/info');
       setWorkspaceRoot(info.root || '');
@@ -501,22 +593,29 @@ export const App: React.FC = () => {
         }
         sessionReadyRef.current = true;
       }
+      return info;
     } catch (e) {
       console.error('Bootstrap failed:', e);
       sessionReadyRef.current = true;
+      return null;
     }
   };
 
   const handleMigrated = async (res: { report: any; state: any }) => {
-    await refreshWorkspace();
-    await refreshDefaultDB();
+    const info = await refreshWorkspace();
+    await Promise.all([
+      refreshDefaultDB(),
+      refreshToolchains(),
+      info?.root ? refreshProjectModel(false) : Promise.resolve(),
+    ]);
     setPluginRefreshKey((k) => k + 1);
     const rep = res.report;
     if (rep) {
       const pCnt = rep.importedPlugins?.length || 0;
       const tCnt = rep.importedThemes?.length || 0;
       const sCnt = rep.templatesAdded || 0;
-      showToast(`已从 ${rep.sourceProduct || rep.sourceFamily} 一键导入（插件 ${pCnt} · 主题 ${tCnt} · 模板 ${sCnt}）`);
+      const mvnNote = rep.settings?.mavenSettingsPath || rep.settings?.mavenHome || rep.settings?.mavenLocalRepo ? ' · Maven 配置已同步' : '';
+      showToast(`已从 ${rep.sourceProduct || rep.sourceFamily} 一键导入（插件 ${pCnt} · 主题 ${tCnt} · 模板 ${sCnt}${mvnNote}）`);
     }
   };
 
@@ -547,12 +646,18 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    refreshWorkspace().then(() => {
+    refreshWorkspace().then((info) => {
       refreshGit();
       refreshToolchains();
       refreshDefaultDB();
       loadScratches();
+      if (info?.root) {
+        refreshProjectModel(true);
+      }
     });
+    return () => {
+      if (autoCompileTimerRef.current) clearTimeout(autoCompileTimerRef.current);
+    };
   }, []);
 
   const pollMetrics = async () => {
@@ -595,11 +700,26 @@ export const App: React.FC = () => {
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const splitTab = tabs.find((t) => t.id === splitTabId);
 
-  // Auto-synthesized IntelliJ/PyCharm Run Widget targets!
+  // Auto-synthesized IntelliJ/PyCharm Run Widget targets (including auto-discovered Spring Boot / main() classes)!
   const quickRunTargets = useMemo<QuickRunTarget[]>(() => {
     const list: QuickRunTarget[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (t: QuickRunTarget) => {
+      if (seen.has(t.id)) return;
+      seen.add(t.id);
+      list.push(t);
+    };
+    for (const rt of projectModel?.runTargets || []) {
+      pushUnique({
+        id: rt.id,
+        label: rt.name,
+        command: rt.command,
+        args: rt.args || [],
+        cwd: rt.cwd,
+      });
+    }
     if (activeTab?.kind === 'file' && activeTab.path?.endsWith('.py') && activePython) {
-      list.push({
+      pushUnique({
         id: `py:active`,
         label: `Python · ${activeTab.title}`,
         command: activePython,
@@ -610,18 +730,18 @@ export const App: React.FC = () => {
       const m = mavenProjects[0];
       const bin = m.mavenBin || 'mvn';
       const extra = skipTests ? ['-DskipTests'] : [];
-      list.push({ id: 'mvn:compile', label: `Maven · ${m.artifactId} [compile]`, command: bin, args: ['-f', m.pomPath, 'compile', ...extra] });
-      list.push({ id: 'mvn:test', label: `Maven · ${m.artifactId} [test]`, command: bin, args: ['-f', m.pomPath, 'test'] });
-      list.push({ id: 'mvn:package', label: `Maven · ${m.artifactId} [package]`, command: bin, args: ['-f', m.pomPath, 'package', ...extra] });
+      pushUnique({ id: 'mvn:compile', label: `Maven · ${m.artifactId} [compile]`, command: bin, args: ['-f', m.pomPath, 'compile', ...extra] });
+      pushUnique({ id: 'mvn:test', label: `Maven · ${m.artifactId} [test]`, command: bin, args: ['-f', m.pomPath, 'test'] });
+      pushUnique({ id: 'mvn:package', label: `Maven · ${m.artifactId} [package]`, command: bin, args: ['-f', m.pomPath, 'package', ...extra] });
     }
     if (activePython && (pythonInfo?.hasPyproject || pythonInfo?.hasRequirements || pythonInfo?.hasPytest)) {
-      list.push({ id: 'py:pytest', label: 'Pytest · All Tests', command: activePython, args: ['-m', 'pytest', '-v'] });
+      pushUnique({ id: 'py:pytest', label: 'Pytest · All Tests', command: activePython, args: ['-m', 'pytest', '-v'] });
     }
     for (const rc of runConfigs) {
-      list.push({ id: rc.id, label: rc.name, command: rc.command, args: rc.args || [], cwd: rc.cwd });
+      pushUnique({ id: rc.id, label: rc.name, command: rc.command, args: rc.args || [], cwd: rc.cwd });
     }
     return list;
-  }, [activeTab?.path, activeTab?.title, activePython, mavenProjects, skipTests, pythonInfo, runConfigs]);
+  }, [projectModel?.runTargets, activeTab?.path, activeTab?.title, activePython, mavenProjects, skipTests, pythonInfo, runConfigs]);
 
   useEffect(() => {
     if (quickRunTargets.length > 0 && !quickRunTargets.some((t) => t.id === selectedRunId)) {
@@ -655,7 +775,7 @@ export const App: React.FC = () => {
       setRecentFiles([]);
       setOpenPopover(null);
       await refreshWorkspace();
-      await Promise.all([refreshGit(), refreshToolchains()]);
+      await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
       showToast(`Opened ${target.split(/[\\/]/).pop()}`);
     } catch (e: any) {
       showToast(`Open failed: ${e.message}`);
@@ -1451,6 +1571,10 @@ export const App: React.FC = () => {
       case 'new-project': setShowNewProject(true); break;
       case 'open-settings': setSettingsSection(undefined); setShowSettings(true); break;
       case 'open-maven-settings': setSettingsSection('maven'); setShowSettings(true); break;
+      case 'build-project':
+        if (workspaceRoot) triggerProjectCompile(undefined, false);
+        else showToast('请先打开本地工程再执行编译');
+        break;
       case 'edit-run-configs': setRunConfigModal({ open: true, createNew: false }); break;
       case 'add-run-config': setRunConfigModal({ open: true, createNew: true }); break;
       case 'open-migrate': openMigrate('auto'); break;
@@ -1481,6 +1605,8 @@ export const App: React.FC = () => {
             setTabs([]);
             setActiveTabId('');
             setSplitTabId('');
+            setProjectModel(null);
+            setCompileStatus(null);
             await refreshWorkspace();
             await refreshGit();
             showToast('已关闭当前工程（历史配置与最近工程均已安全保存）');
@@ -1534,6 +1660,13 @@ export const App: React.FC = () => {
       }
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
+
+      // IntelliJ Build Project: Cmd+F9 / Ctrl+F9
+      if (mod && !e.shiftKey && !e.altKey && e.key === 'F9') {
+        e.preventDefault();
+        if (workspaceRoot) triggerProjectCompile(undefined, false);
+        return;
+      }
 
       // IntelliJ Settings: Ctrl+Alt+S (Windows/Linux/Mac)
       if (e.ctrlKey && e.altKey && !e.shiftKey && k === 's') {
@@ -1691,7 +1824,7 @@ export const App: React.FC = () => {
     );
   };
 
-  const gitChangedCount = gitStatus?.files?.length || 0;
+  const gitChangedCount = (gitStatus?.workspaceFiles?.length || gitStatus?.files?.length || 0);
   const projectInitials = workspaceName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'JL';
   const activePyEnv = pythonInfo?.environments?.find((e: any) => e.path === activePython);
   const memPct = Math.min(100, Math.max(5, Math.round(((metrics.coreMB + metrics.electronMB) / 160) * 100)));
@@ -1743,14 +1876,25 @@ export const App: React.FC = () => {
             </button>
           </div>
 
-          {gitStatus?.isRepo && (
+          {gitStatus?.isRepo ? (
             <div className="toolbar-capsule">
               <button
                 className={`jb-widget ${openPopover === 'git' ? 'open' : ''}`}
+                data-testid="topbar-git-branch-widget"
                 onClick={(e) => { e.stopPropagation(); setBranchFilter(''); setOpenPopover(openPopover === 'git' ? null : 'git'); }}
-                title="Git Branches, Smart Checkout, Compare, Merge, Pull & Push"
+                title="Git Branches, Multi-Repo Switcher, Smart Checkout, Compare, Merge, Pull & Push"
               >
                 <GitBranch size={13.5} color={gitStatus.inProgressState ? 'var(--red)' : 'var(--accent-text)'} />
+                {gitStatus.repos && (gitStatus.repos.length > 1 || (gitStatus.repos[0] && gitStatus.repos[0].relPath !== '.')) && (
+                  <span
+                    className="pill mono"
+                    style={{ padding: '0 4px', fontSize: 10, maxWidth: 86, overflow: 'hidden', textOverflow: 'ellipsis' }}
+                    title={`当前活动 Git 仓库: ${gitStatus.activeRepo || gitStatus.root}（共识别 ${gitStatus.repos.length} 个仓库）`}
+                  >
+                    {(gitStatus.repos.find((r) => r.root === (gitStatus.activeRepo || gitStatus.root))?.name) || gitStatus.repos[0]?.name}
+                    {gitStatus.repos.length > 1 ? ` · ${gitStatus.repos.length}` : ''}
+                  </span>
+                )}
                 <span style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis' }}>{gitStatus.branch}</span>
                 {gitStatus.inProgressState && (
                   <span className="pill pill-red" style={{ padding: '0 5px' }}>
@@ -1781,7 +1925,28 @@ export const App: React.FC = () => {
                 <Upload size={13.5} color="var(--green-bright)" />
               </button>
             </div>
-          )}
+          ) : workspaceRoot ? (
+            <div className="toolbar-capsule">
+              <button
+                className="jb-widget"
+                data-testid="topbar-git-init-btn"
+                onClick={() => setLeftTool('git')}
+                title="当前目录未检测到 .git 仓库 — 点击打开 Git 面板进行初始化或重新扫描"
+                style={{ color: 'var(--text-muted)', fontSize: 11.5 }}
+              >
+                <GitBranch size={13} color="var(--text-muted)" />
+                <span>Git: 未初始化</span>
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '3px 5px' }}
+                title="重新扫描目录及子目录中的 Git 仓库"
+                onClick={() => refreshGit()}
+              >
+                <RefreshCw size={12} color="var(--text-muted)" />
+              </button>
+            </div>
+          ) : null}
         </div>
 
         {/* Center: Command Search + 1-Click All-Features Hub */}
@@ -1836,8 +2001,24 @@ export const App: React.FC = () => {
           )}
         </div>
 
-        {/* Right: Run/Debug Configuration Widget + Theme & Settings */}
+        {/* Right: Build Project + Run/Debug Configuration Widget + Theme & Settings */}
         <div className="topbar-group" style={{ gap: 7 }}>
+          {workspaceRoot && (
+            <button
+              type="button"
+              className="jb-widget"
+              data-testid="topbar-build-project-btn"
+              disabled={compileStatus?.busy}
+              onClick={() => triggerProjectCompile(undefined, false)}
+              title={`Build Project 编译工程 (${fmtShortcut('⌘F9')})${compileStatus?.summary ? ` · ${compileStatus.summary}` : ''}`}
+              style={{
+                padding: '0 7px',
+                color: compileStatus?.ok === false ? 'var(--red)' : compileStatus?.ok ? 'var(--green-bright)' : 'var(--text-secondary)',
+              }}
+            >
+              <Hammer size={13} color={compileStatus?.busy ? 'var(--cyan)' : compileStatus?.ok === false ? 'var(--red)' : 'var(--green-bright)'} />
+            </button>
+          )}
           <div className="run-widget" style={{ position: 'relative' }} title="Run / Debug Configurations">
             {quickRunTargets.length === 0 ? (
               <button
@@ -2073,6 +2254,29 @@ export const App: React.FC = () => {
 
       {openPopover === 'git' && gitStatus?.isRepo && (
         <div className="popover" style={{ top: 73, left: 170, width: 390 }} onClick={(e) => e.stopPropagation()}>
+          {(gitStatus.repos?.length || 0) > 1 && (
+            <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)', background: 'rgba(139, 123, 255, 0.08)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                <FolderGit2 size={12} /> 多仓库自动识别 · 切换当前活动 Git 仓库 ({gitStatus.repos!.length})
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {gitStatus.repos!.map((repo) => {
+                  const isAct = repo.root === (gitStatus.activeRepo || gitStatus.root);
+                  return (
+                    <button
+                      key={repo.root}
+                      type="button"
+                      className={`btn btn-sm ${isAct ? 'btn-primary' : ''}`}
+                      style={{ fontSize: 10.5, padding: '2px 7px' }}
+                      onClick={() => selectGitRepo(repo.root)}
+                    >
+                      {repo.name} ({repo.branch || 'HEAD'}){repo.changedCount > 0 ? ` · ${repo.changedCount}` : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div style={{ padding: 8, borderBottom: '1px solid var(--border)', display: 'flex', gap: 5 }}>
             <input
               autoFocus
@@ -2337,7 +2541,15 @@ export const App: React.FC = () => {
                   activePath={activeTab?.path}
                   locateSignal={locateTreeSignal}
                   newItemSignal={newItemSignal}
-                  gitFiles={gitStatus?.files || []}
+                  gitFiles={gitStatus?.workspaceFiles?.length ? gitStatus.workspaceFiles : (gitStatus?.files || [])}
+                  gitRepos={gitStatus?.repos || []}
+                  activeGitRepo={gitStatus?.activeRepo || gitStatus?.root || ''}
+                  projectModel={projectModel}
+                  compileStatus={compileStatus}
+                  onCompileProject={(mod) => triggerProjectCompile(mod, false)}
+                  onSelectGitRepo={selectGitRepo}
+                  onInitGitInDir={initGitInDir}
+                  onRunTarget={(t: DiscoveredRunTarget) => runCommand(t.name, t.command, t.args || [], t.cwd)}
                   onOpenFile={(p) => openFile(p)}
                   onOpenSplitFile={(p) => openFile(p, undefined, true)}
                   onOpenLivePreview={(p) => openFile(p, undefined, false, false, 'split')}
@@ -2355,6 +2567,8 @@ export const App: React.FC = () => {
                       runCommand(`Python · ${node.name}`, activePython, [node.path]);
                     } else if (node.name === 'pom.xml') {
                       runCommand(`Maven · package`, 'mvn', ['-f', node.path, 'package', ...(skipTests ? ['-DskipTests'] : [])]);
+                    } else if (node.extension === 'go') {
+                      runCommand(`Go · ${node.name}`, 'go', ['run', node.path]);
                     } else if (node.extension === 'sh') {
                       runCommand(`Shell · ${node.name}`, 'bash', [node.path]);
                     }
@@ -2364,7 +2578,7 @@ export const App: React.FC = () => {
                   onOpenGitClone={() => setShowGitClone(true)}
                   onWorkspaceOpened={async () => {
                     await refreshWorkspace();
-                    await Promise.all([refreshGit(), refreshToolchains()]);
+                    await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
                   }}
                   onCreateScratch={() => createScratch('sql')}
                 />
@@ -2375,6 +2589,7 @@ export const App: React.FC = () => {
                     workspaceRoot={workspaceRoot}
                     status={gitStatus}
                     onRefresh={refreshGit}
+                    onSelectRepo={selectGitRepo}
                     onOpenDiff={handleOpenGitDiff}
                     onOpenConflictResolver={handleOpenConflictResolver}
                     onCompareBranch={(target) => setCompareBranchTarget(target)}
@@ -3123,10 +3338,20 @@ export const App: React.FC = () => {
                   {bottomTool === 'problems' && (
                     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
                       <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
-                        <span>File Diagnostics — {activeTab?.kind === 'file' ? activeTab.relPath : 'No file open'}</span>
-                        <button className="btn btn-ghost btn-sm" disabled={!activeTab?.path} onClick={() => activeTab?.path && runDiagnostics(activeTab.path, activeTab.content)}>
-                          <RefreshCw size={11} /> Re-Check
-                        </button>
+                        <span>
+                          Diagnostics — {activeTab?.kind === 'file' ? activeTab.relPath : workspaceName}
+                          {compileStatus?.summary ? ` · ${compileStatus.summary}` : ''}
+                        </span>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          {workspaceRoot && (
+                            <button className="btn btn-sm" disabled={compileStatus?.busy} onClick={() => triggerProjectCompile(undefined, false)}>
+                              <Hammer size={11} color="var(--green-bright)" /> {compileStatus?.busy ? '编译中...' : 'Build Project'}
+                            </button>
+                          )}
+                          <button className="btn btn-ghost btn-sm" disabled={!activeTab?.path} onClick={() => activeTab?.path && runDiagnostics(activeTab.path, activeTab.content)}>
+                            <RefreshCw size={11} /> Re-Check
+                          </button>
+                        </div>
                       </div>
                       <div style={{ flex: 1, overflow: 'auto', padding: '4px 2px' }}>
                         {diagnostics.map((d, i) => (
@@ -3278,6 +3503,7 @@ export const App: React.FC = () => {
                   {bottomTool === 'gitlog' && (
                     <Suspense fallback={null}>
                       <GitLogPanel
+                        key={gitStatus?.activeRepo || workspaceRoot}
                         workspaceRoot={workspaceRoot}
                         fileFilter={gitHistoryFile}
                         initialSubTab={gitLogSubTab}
@@ -3698,7 +3924,7 @@ export const App: React.FC = () => {
               setActiveTabId('');
               setSplitTabId('');
               await refreshWorkspace();
-              await Promise.all([refreshGit(), refreshToolchains()]);
+              await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
               setLeftTool('project');
               if (res.entryFile) {
                 await openFile(res.entryFile);
@@ -3719,7 +3945,7 @@ export const App: React.FC = () => {
               setSplitTabId('');
               await api('/api/workspace/open', { method: 'POST', body: JSON.stringify({ path: targetDir }) });
               await refreshWorkspace();
-              await Promise.all([refreshGit(), refreshToolchains()]);
+              await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
               setLeftTool('project');
               const repoName = targetDir.split(/[\\/]/).pop() || targetDir;
               showToast(`✓ 已打开 Git 工程 ${repoName} (${action})`);

@@ -547,6 +547,68 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await sleep(150);
     });
 
+    // TC-096: IntelliJ Compact Middle Packages, Project Model Banner, Build Button & AI Desktop Sync Drawer
+    await step('TC-096', 'IntelliJ Compact Middle Packages, Project Model Banner, Build Button & AI Desktop Auth Sync', async () => {
+      // 1. Add nested Java package com/jd/intl/core/track/TrackApplication.java + macOS .DS_Store noise in current Maven project
+      const repoDir = path.join(tmpRoot, 'projects', 'e2e-maven-app');
+      const deepPkgDir = path.join(repoDir, 'src', 'main', 'java', 'com', 'jd', 'intl', 'core', 'track');
+      fs.mkdirSync(deepPkgDir, { recursive: true });
+      fs.writeFileSync(path.join(repoDir, 'src', 'main', 'java', 'com', 'jd', '.DS_Store'), 'junk');
+      fs.writeFileSync(
+        path.join(deepPkgDir, 'TrackApplication.java'),
+        'package com.jd.intl.core.track;\n\n@SpringBootApplication\npublic class TrackApplication {\n  public static void main(String[] args) {}\n}\n'
+      );
+
+      // Verify /api/fs/tree?compact=true compacts com/jd/intl/core/track cleanly even with .DS_Store noise
+      const compactRes = await evalInPage(`(async () => {
+        const javaRoot = ${JSON.stringify(path.join(repoDir, 'src', 'main', 'java'))};
+        const r = await fetch('/api/fs/tree?compact=true&path=' + encodeURIComponent(javaRoot), {
+          headers: { 'X-JetLite-Token': window.jetlite?.token || '' }
+        }).then(x => x.json());
+        const model = await fetch('/api/project/model', {
+          headers: { 'X-JetLite-Token': window.jetlite?.token || '' }
+        }).then(x => x.json());
+        return { nodes: r, model };
+      })()`);
+      const hasTrackTarget = (compactRes?.model?.runTargets || []).some((rt) => String(rt.name || '').includes('TrackApplication'));
+      if (!hasTrackTarget) {
+        throw new Error(`Expected auto-discovered TrackApplication run target in /api/project/model, got ${JSON.stringify(compactRes?.model?.runTargets)}`);
+      }
+      const javaNodes = compactRes?.nodes || [];
+      const comNode = javaNodes.find((n) => n.name === 'com');
+      if (!comNode) {
+        throw new Error(`Expected 'com' directory under src/main/java, got ${JSON.stringify(javaNodes)}`);
+      }
+      const comChildren = await evalInPage(`fetch('/api/fs/tree?compact=true&path=' + encodeURIComponent(${JSON.stringify(comNode.path)}), {
+        headers: { 'X-JetLite-Token': window.jetlite?.token || '' }
+      }).then(x => x.json())`);
+      const jdCompacted = (comChildren || []).find((n) => n.displayName === 'jd.intl.core.track' && n.compacted);
+      if (!jdCompacted) {
+        throw new Error(`Expected compacted package 'jd.intl.core.track', got ${JSON.stringify(comChildren)}`);
+      }
+
+      // 2. Verify ProjectTreePanel shows Project Model banner, Build Project button, Compact toggle & Topbar Git branch widget
+      await waitForSelector('[data-testid="project-compact-toggle"]');
+      await waitForSelector('[data-testid="project-model-banner"]');
+      await waitForSelector('[data-testid="project-compile-btn"]');
+      await waitForSelector('[data-testid="topbar-build-project-btn"]');
+      await waitForSelector('[data-testid="topbar-git-branch-widget"]');
+
+      // 3. Verify AI Assistant right panel Desktop Sync Drawer & Zero-Key Session toggle button
+      await waitForSelector('[data-testid="ai-desktop-sync-btn"]');
+      await waitForSelector('[data-testid="ai-mode-desktop-web"]');
+      await evalInPage(`document.querySelector('[data-testid="ai-desktop-sync-btn"]').click()`);
+      await waitForSelector('[data-testid="ai-desktop-sync-drawer"]', 6000);
+      await sleep(250);
+      const syncDrawerText = await evalInPage(`document.querySelector('[data-testid="ai-desktop-sync-drawer"]').innerText`);
+      if (!syncDrawerText.includes('本机桌面 AI 应用')) {
+        throw new Error(`Expected desktop AI sync drawer content, got: ${syncDrawerText}`);
+      }
+      // Close drawer cleanly before final memory trim
+      await evalInPage(`document.querySelector('[data-testid="ai-desktop-sync-btn"]').click()`);
+      await sleep(120);
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

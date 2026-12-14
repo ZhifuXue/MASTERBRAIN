@@ -26,7 +26,10 @@ func (e *Engine) gitExe() string {
 	if strings.TrimSpace(e.GitBin) != "" {
 		return strings.TrimSpace(e.GitBin)
 	}
-	return "git"
+	if p, err := exec.LookPath("git"); err == nil && p != "" {
+		return p
+	}
+	return resolveFallbackGitBin()
 }
 
 func (e *Engine) run(ctx context.Context, dir string, stdin string, args ...string) (string, string, error) {
@@ -35,7 +38,11 @@ func (e *Engine) run(ctx context.Context, dir string, stdin string, args ...stri
 		ctx, cancel = context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 	}
-	fullArgs := append([]string{"-c", "core.quotepath=false", "-c", "i18n.logOutputEncoding=utf-8"}, args...)
+	fullArgs := append([]string{
+		"-c", "safe.directory=*",
+		"-c", "core.quotepath=false",
+		"-c", "i18n.logOutputEncoding=utf-8",
+	}, args...)
 	cmd := exec.CommandContext(ctx, e.gitExe(), fullArgs...)
 	if dir != "" {
 		cmd.Dir = dir
@@ -52,29 +59,34 @@ func (e *Engine) run(ctx context.Context, dir string, stdin string, args ...stri
 }
 
 type FileStatus struct {
-	Path       string `json:"path"`
-	OrigPath   string `json:"origPath,omitempty"`
-	IndexCode  string `json:"indexCode"`
-	WorkCode   string `json:"workCode"`
-	Status     string `json:"status"` // modified, added, deleted, renamed, untracked, conflicted
-	Staged     bool   `json:"staged"`
-	Unstaged   bool   `json:"unstaged"`
-	Conflicted bool   `json:"conflicted"`
-	Changelist string `json:"changelist"`
+	Path          string `json:"path"`
+	WorkspacePath string `json:"workspacePath,omitempty"`
+	RepoRoot      string `json:"repoRoot,omitempty"`
+	OrigPath      string `json:"origPath,omitempty"`
+	IndexCode     string `json:"indexCode"`
+	WorkCode      string `json:"workCode"`
+	Status        string `json:"status"` // modified, added, deleted, renamed, untracked, conflicted
+	Staged        bool   `json:"staged"`
+	Unstaged      bool   `json:"unstaged"`
+	Conflicted    bool   `json:"conflicted"`
+	Changelist    string `json:"changelist"`
 }
 
 type StatusReport struct {
-	IsRepo          bool         `json:"isRepo"`
-	Root            string       `json:"root"`
-	Branch          string       `json:"branch"`
-	Upstream        string       `json:"upstream"`
-	Ahead           int          `json:"ahead"`
-	Behind          int          `json:"behind"`
-	InProgressState string       `json:"inProgressState"` // "", "MERGE", "REBASE", "CHERRY-PICK"
-	MergeMessage    string       `json:"mergeMessage,omitempty"`
-	ConflictCount   int          `json:"conflictCount"`
-	Files           []FileStatus `json:"files"`
-	Changelists     []string     `json:"changelists"`
+	IsRepo          bool          `json:"isRepo"`
+	Root            string        `json:"root"`
+	ActiveRepo      string        `json:"activeRepo,omitempty"`
+	Repos           []RepoSummary `json:"repos,omitempty"`
+	Branch          string        `json:"branch"`
+	Upstream        string        `json:"upstream"`
+	Ahead           int           `json:"ahead"`
+	Behind          int           `json:"behind"`
+	InProgressState string        `json:"inProgressState"` // "", "MERGE", "REBASE", "CHERRY-PICK"
+	MergeMessage    string        `json:"mergeMessage,omitempty"`
+	ConflictCount   int           `json:"conflictCount"`
+	Files           []FileStatus  `json:"files"`
+	WorkspaceFiles  []FileStatus  `json:"workspaceFiles,omitempty"`
+	Changelists     []string      `json:"changelists"`
 }
 
 type BranchInfo struct {
@@ -247,6 +259,10 @@ func (e *Engine) InitRepo(dir string) error {
 }
 
 func (e *Engine) Status(dir string) (*StatusReport, error) {
+	return e.StatusInWorkspace(dir, "")
+}
+
+func (e *Engine) statusSingleRepo(dir string) (*StatusReport, error) {
 	root, ok := e.RepoRoot(dir)
 	if !ok {
 		return &StatusReport{IsRepo: false, Files: []FileStatus{}, Changelists: []string{"Changes"}}, nil

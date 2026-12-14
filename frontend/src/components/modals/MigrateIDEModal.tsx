@@ -262,6 +262,14 @@ export const MigrateIDEModal: React.FC<MigrateIDEModalProps> = ({
                   {lastReport.summaryItems.map((s: string, i: number) => <div key={i}>• {s}</div>)}
                 </div>
               )}
+              {(lastReport.settings?.mavenSettingsPath || lastReport.settings?.mavenLocalRepo || lastReport.settings?.mavenHome || lastReport.settings?.javaHome) && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 3 }}>
+                  {lastReport.settings?.mavenHome && <span className="pill pill-orange mono">Maven: {lastReport.settings.mavenHome}</span>}
+                  {lastReport.settings?.mavenSettingsPath && <span className="pill pill-blue mono">settings.xml: {lastReport.settings.mavenSettingsPath}</span>}
+                  {lastReport.settings?.mavenLocalRepo && <span className="pill pill-green mono">LocalRepo: {lastReport.settings.mavenLocalRepo}</span>}
+                  {lastReport.settings?.javaHome && <span className="pill mono">JDK: {lastReport.settings.javaHome}</span>}
+                </div>
+              )}
             </div>
           )}
 
@@ -273,7 +281,7 @@ export const MigrateIDEModal: React.FC<MigrateIDEModalProps> = ({
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px 10px', fontSize: 11.5, color: 'var(--text-secondary)' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={optSettings} onChange={(e) => setOptSettings(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 字体/缩进/快捷键/SDK/代理
+                  <input type="checkbox" checked={optSettings} onChange={(e) => setOptSettings(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 字体/缩进/快捷键/Maven/JDK/代理
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
                   <input type="checkbox" checked={optPlugins} onChange={(e) => setOptPlugins(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 全部已安装插件与扩展

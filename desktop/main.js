@@ -457,6 +457,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: true,
       spellcheck: false,
       backgroundThrottling: true,
       v8CacheOptions: 'none',
@@ -642,6 +643,41 @@ ipcMain.handle('ai:openAuthWindow', async (_event, payload) => {
   // Always open provider consoles & web UIs in the user's OS default browser so Cloudflare, OAuth,
   // Volcengine, Aliyun, DeepSeek, and MiniMax never block embedded WebViews and reuse existing browser sessions!
   await shell.openExternal(url);
+  return { ok: true, url };
+});
+
+let persistentAiWins = new Map();
+ipcMain.handle('ai:openPersistentWebSession', async (_event, payload) => {
+  const url = typeof payload === 'string' ? payload : payload?.url;
+  const title = (typeof payload === 'object' && payload?.title) ? payload.title : 'MASTERBRAIN AI Desktop Session';
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return { ok: false };
+  lastExternalURL = url;
+  if (process.env.MASTERBRAIN_E2E_SCRIPT) {
+    return { ok: true, url, interceptedByE2E: true };
+  }
+  const key = new URL(url).origin;
+  const existing = persistentAiWins.get(key);
+  if (existing && !existing.isDestroyed()) {
+    existing.focus();
+    return { ok: true, url, reused: true };
+  }
+  const win = new BrowserWindow({
+    width: 1080,
+    height: 760,
+    title,
+    backgroundColor: '#0a0e16',
+    autoHideMenuBar: true,
+    webPreferences: {
+      partition: 'persist:masterbrain-ai-web',
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  const ua = win.webContents.getUserAgent().replace(/Electron\/[^\s]+\s?/g, '').replace(/MASTERBRAIN\/[^\s]+\s?/g, '');
+  win.webContents.setUserAgent(ua);
+  win.loadURL(url);
+  win.on('closed', () => persistentAiWins.delete(key));
+  persistentAiWins.set(key, win);
   return { ok: true, url };
 });
 

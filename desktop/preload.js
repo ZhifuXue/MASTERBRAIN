@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('jetlite', {
   openFileDialog: (filters) => ipcRenderer.invoke('dialog:openFile', filters),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   openAuthWindow: (url, title) => ipcRenderer.invoke('ai:openAuthWindow', { url, title }),
+  openPersistentWebSession: (url, title) => ipcRenderer.invoke('ai:openPersistentWebSession', { url, title }),
   getMemoryInfo: () => ipcRenderer.invoke('metrics:memory'),
   trimMemory: () => ipcRenderer.invoke('metrics:trim'),
   quitForUpdate: () => ipcRenderer.invoke('update:quitAndInstall'),

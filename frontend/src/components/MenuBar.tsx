@@ -212,6 +212,13 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       label: 'Tools',
       items: [
         {
+          id: 'build-project',
+          label: '编译 / 识别当前工程 (Build Project)',
+          shortcut: fmtShortcut('⌘F9'),
+          accent: true,
+          icon: <Zap size={13} color="var(--cyan)" />,
+        },
+        {
           id: 'edit-run-configs',
           label: '运行与调试配置管理 (Edit Run/Debug Configurations...)',
           accent: true,

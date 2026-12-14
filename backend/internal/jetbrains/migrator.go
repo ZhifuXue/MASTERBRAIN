@@ -85,7 +85,14 @@ type MigratedSettings struct {
 	DefaultEOL        string               `json:"defaultEol,omitempty"`
 	TerminalShell     string               `json:"terminalShell,omitempty"`
 	PythonInterpreter string               `json:"pythonInterpreter,omitempty"`
+	JavaHome          string               `json:"javaHome,omitempty"`
+	MavenHome         string               `json:"mavenHome,omitempty"`
 	MavenSettingsPath string               `json:"mavenSettingsPath,omitempty"`
+	MavenLocalRepo    string               `json:"mavenLocalRepo,omitempty"`
+	MavenVMOptions    string               `json:"mavenVmOptions,omitempty"`
+	MavenOffline      *bool                `json:"mavenOffline,omitempty"`
+	GradleHome        string               `json:"gradleHome,omitempty"`
+	GradleUserHome    string               `json:"gradleUserHome,omitempty"`
 	GitPath           string               `json:"gitPath,omitempty"`
 	HTTPProxy         string               `json:"httpProxy,omitempty"`
 	ExcludedGlobs     []string             `json:"excludedGlobs,omitempty"`
@@ -99,6 +106,7 @@ type MigrationRequest struct {
 	Product         string `json:"product,omitempty"`
 	ConfigDir       string `json:"configDir"`
 	PluginsDir      string `json:"pluginsDir,omitempty"`
+	WorkspaceRoot   string `json:"workspaceRoot,omitempty"`
 	ImportSettings  bool   `json:"importSettings"`
 	ImportPlugins   bool   `json:"importPlugins"`
 	ImportThemes    bool   `json:"importThemes"`
@@ -679,13 +687,16 @@ func (m *Manager) migrateJetBrains(req MigrationRequest, rep *MigrationReport) e
 				if sdk.Kind == "python" && rep.Settings.PythonInterpreter == "" {
 					rep.Settings.PythonInterpreter = sdk.Path
 				}
+				if sdk.Kind == "jdk" && rep.Settings.JavaHome == "" && dirExists(sdk.Path) {
+					rep.Settings.JavaHome = sdk.Path
+				}
 			}
 		}
-		// Maven settings.xml
-		m2Settings := filepath.Join(home, ".m2", "settings.xml")
-		if fileExists(m2Settings) {
-			rep.Settings.MavenSettingsPath = m2Settings
-		}
+		// Full IntelliJ Maven & Gradle configuration extraction:
+		// 1) Current workspace .idea/workspace.xml & .idea/misc.xml & .idea/gradle.xml
+		// 2) Global IntelliJ options/project.default.xml, options/mavenVersion.xml, options/other.xml, options/gradle.settings.xml
+		// 3) Per-project cached IntelliJ workspace XMLs (<cfgDir>/workspace/*.xml sorted by newest mtime)
+		extractJetBrainsMavenGradleSettings(cfgDir, optDir, req.WorkspaceRoot, home, &rep.Settings)
 		// UI Look & Feel (laf.xml)
 		if b, err := os.ReadFile(filepath.Join(optDir, "laf.xml")); err == nil {
 			s := string(StripBOM(b))
@@ -697,7 +708,11 @@ func (m *Manager) migrateJetBrains(req MigrationRequest, rep *MigrationReport) e
 				rep.Settings.ActiveTheme = "darcula"
 			}
 		}
-		rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已同步编辑器与系统配置（字体/缩进/编码/终端/代理/SDK %d 个/自定义快捷键 %d 条）", len(rep.Settings.SDKs), len(rep.Settings.Keybindings)))
+		mavenNote := ""
+		if rep.Settings.MavenHome != "" || rep.Settings.MavenSettingsPath != "" || rep.Settings.MavenLocalRepo != "" {
+			mavenNote = " · Maven 已同步"
+		}
+		rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已同步编辑器与系统配置（字体/缩进/编码/终端/代理/SDK %d 个/自定义快捷键 %d 条%s）", len(rep.Settings.SDKs), len(rep.Settings.Keybindings), mavenNote))
 	}
 
 	// 2. Color Schemes (colors/*.icls)

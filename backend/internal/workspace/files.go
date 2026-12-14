@@ -34,9 +34,13 @@ var DefaultIgnoredDirs = map[string]bool{
 
 type FileNode struct {
 	Name        string      `json:"name"`
+	DisplayName string      `json:"displayName,omitempty"`
 	Path        string      `json:"path"`
 	RelPath     string      `json:"relPath"`
 	IsDir       bool        `json:"isDir"`
+	Compacted   bool        `json:"compacted,omitempty"`
+	Role        string      `json:"role,omitempty"`  // "module", "sources", "resources", "test-sources", "test-resources", "package", "excluded"
+	Badge       string      `json:"badge,omitempty"` // e.g. "Maven", "Spring Boot", "Gradle"
 	Size        int64       `json:"size"`
 	ModTime     time.Time   `json:"modTime"`
 	Extension   string      `json:"extension,omitempty"`
@@ -435,6 +439,63 @@ func (m *Manager) RelPath(absPath string) string {
 }
 
 func (m *Manager) ListDir(dir string, showHidden bool, depth int) ([]*FileNode, error) {
+	return m.ListDirCompact(dir, showHidden, depth, false)
+}
+
+func isVisibleTreeEntry(name string, showHidden bool) bool {
+	if showHidden || !strings.HasPrefix(name, ".") {
+		return true
+	}
+	return name == ".idea" || name == ".run" || name == ".vscode" ||
+		name == ".project" || name == ".classpath" || name == ".settings" ||
+		name == ".env" || name == ".gitignore" || name == ".editorconfig" || name == ".github"
+}
+
+func isInsidePackageSourceRoot(absPath string) bool {
+	slash := strings.ToLower(filepath.ToSlash(absPath))
+	for _, marker := range []string{
+		"/src/main/java/", "/src/test/java/",
+		"/src/main/kotlin/", "/src/test/kotlin/",
+		"/src/main/scala/", "/src/test/scala/",
+		"/src/main/groovy/", "/src/test/groovy/",
+	} {
+		if strings.Contains(slash, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func inferQuickDirRole(absPath, name string) string {
+	slash := strings.ToLower(filepath.ToSlash(absPath))
+	switch {
+	case strings.HasSuffix(slash, "/src/main/java") || strings.HasSuffix(slash, "/src/main/kotlin") || strings.HasSuffix(slash, "/src/main/scala") || strings.HasSuffix(slash, "/src/main/groovy"):
+		return "sources"
+	case strings.HasSuffix(slash, "/src/main/resources"):
+		return "resources"
+	case strings.HasSuffix(slash, "/src/test/java") || strings.HasSuffix(slash, "/src/test/kotlin") || strings.HasSuffix(slash, "/src/test/scala"):
+		return "test-sources"
+	case strings.HasSuffix(slash, "/src/test/resources"):
+		return "test-resources"
+	case name == "target" || name == "build" || name == "out" || name == "node_modules" || name == ".venv" || name == "venv" || name == "__pycache__":
+		return "excluded"
+	}
+	if _, err := os.Stat(filepath.Join(absPath, "pom.xml")); err == nil {
+		return "module"
+	}
+	if _, err := os.Stat(filepath.Join(absPath, "build.gradle")); err == nil {
+		return "module"
+	}
+	if _, err := os.Stat(filepath.Join(absPath, "build.gradle.kts")); err == nil {
+		return "module"
+	}
+	if _, err := os.Stat(filepath.Join(absPath, "go.mod")); err == nil {
+		return "module"
+	}
+	return ""
+}
+
+func (m *Manager) ListDirCompact(dir string, showHidden bool, depth int, compact bool) ([]*FileNode, error) {
 	abs, err := m.ResolvePath(dir)
 	if err != nil {
 		return nil, err
@@ -442,10 +503,10 @@ func (m *Manager) ListDir(dir string, showHidden bool, depth int) ([]*FileNode, 
 	if depth <= 0 {
 		depth = 1
 	}
-	return m.readDirRecursive(abs, showHidden, depth)
+	return m.readDirRecursive(abs, showHidden, depth, compact)
 }
 
-func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int) ([]*FileNode, error) {
+func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int, compact bool) ([]*FileNode, error) {
 	entries, err := os.ReadDir(abs)
 	if err != nil {
 		return nil, err
@@ -453,10 +514,7 @@ func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int) ([]*F
 	nodes := make([]*FileNode, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if !showHidden && strings.HasPrefix(name, ".") &&
-			name != ".idea" && name != ".run" && name != ".vscode" &&
-			name != ".project" && name != ".classpath" && name != ".settings" &&
-			name != ".env" && name != ".gitignore" && name != ".editorconfig" && name != ".github" {
+		if !isVisibleTreeEntry(name, showHidden) {
 			continue
 		}
 		full := filepath.Join(abs, name)
@@ -476,8 +534,51 @@ func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int) ([]*F
 			node.Extension = strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 		} else {
 			node.HasChildren = true
-			if depth > 1 && !DefaultIgnoredDirs[name] {
-				children, err := m.readDirRecursive(full, showHidden, depth-1)
+			inPkgRoot := isInsidePackageSourceRoot(full)
+			if inPkgRoot {
+				node.Role = "package"
+			} else {
+				node.Role = inferQuickDirRole(full, name)
+			}
+
+			// IntelliJ Compact Middle Packages: collapse single-child package chains (com.jd.intl.core.track)
+			// ignoring macOS .DS_Store and hidden dotfiles when !showHidden!
+			if compact && inPkgRoot && !DefaultIgnoredDirs[name] {
+				segments := []string{name}
+				curPath := full
+				for step := 0; step < 12; step++ {
+					subEntries, sErr := os.ReadDir(curPath)
+					if sErr != nil {
+						break
+					}
+					var visible []os.DirEntry
+					for _, se := range subEntries {
+						if isVisibleTreeEntry(se.Name(), showHidden) {
+							visible = append(visible, se)
+						}
+					}
+					if len(visible) == 1 && visible[0].IsDir() && !DefaultIgnoredDirs[visible[0].Name()] {
+						nextName := visible[0].Name()
+						segments = append(segments, nextName)
+						curPath = filepath.Join(curPath, nextName)
+					} else {
+						node.HasChildren = len(visible) > 0
+						break
+					}
+				}
+				if len(segments) > 1 {
+					node.Name = segments[len(segments)-1]
+					node.DisplayName = strings.Join(segments, ".")
+					node.Path = curPath
+					node.RelPath = m.RelPath(curPath)
+					node.Compacted = true
+					node.Role = "package"
+					full = curPath
+				}
+			}
+
+			if depth > 1 && !DefaultIgnoredDirs[name] && node.Role != "excluded" {
+				children, err := m.readDirRecursive(full, showHidden, depth-1, compact)
 				if err == nil {
 					node.Children = children
 					node.HasChildren = len(children) > 0
@@ -490,7 +591,15 @@ func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int) ([]*F
 		if nodes[i].IsDir != nodes[j].IsDir {
 			return nodes[i].IsDir
 		}
-		return strings.ToLower(nodes[i].Name) < strings.ToLower(nodes[j].Name)
+		li := nodes[i].DisplayName
+		if li == "" {
+			li = nodes[i].Name
+		}
+		lj := nodes[j].DisplayName
+		if lj == "" {
+			lj = nodes[j].Name
+		}
+		return strings.ToLower(li) < strings.ToLower(lj)
 	})
 	return nodes, nil
 }

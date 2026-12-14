@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -731,6 +732,355 @@ func TestMasterbrainFullRegressionSuite(t *testing.T) {
 			}
 		}
 	})
+
+	// ==================== TC-079c: Multi-Repo Git Discovery, Safe-Directory & Sub-Repo Resolution ====================
+	t.Run("TC079c_MultiRepoGitDiscoveryAndSelectRepo", func(t *testing.T) {
+		multiRoot := t.TempDir()
+		repoAlpha := filepath.Join(multiRoot, "intl-core-track")
+		repoBeta := filepath.Join(multiRoot, "intl-track-standard")
+		for _, rDir := range []string{repoAlpha, repoBeta} {
+			if err := os.MkdirAll(rDir, 0755); err != nil {
+				t.Fatalf("mkdir %s: %v", rDir, err)
+			}
+			runGit := func(args ...string) {
+				cmd := exec.Command("git", args...)
+				cmd.Dir = rDir
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v in %s failed: %v (%s)", args, rDir, err, string(out))
+				}
+			}
+			runGit("init")
+			runGit("config", "user.name", "Masterbrain MultiRepo")
+			runGit("config", "user.email", "multi@masterbrain.dev")
+			fPath := filepath.Join(rDir, "Service.java")
+			_ = os.WriteFile(fPath, []byte("public class Service { int v = 1; }\n"), 0644)
+			runGit("add", ".")
+			runGit("commit", "-m", "init subrepo")
+		}
+		// Write IntelliJ .idea/vcs.xml registering both sub-repos (workspace root itself has NO .git!)
+		ideaDir := filepath.Join(multiRoot, ".idea")
+		_ = os.MkdirAll(ideaDir, 0755)
+		vcsXML := `<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="VcsDirectoryMappings">
+    <mapping directory="$PROJECT_DIR$/intl-core-track" vcs="Git" />
+    <mapping directory="$PROJECT_DIR$/intl-track-standard" vcs="Git" />
+  </component>
+</project>`
+		_ = os.WriteFile(filepath.Join(ideaDir, "vcs.xml"), []byte(vcsXML), 0644)
+
+		// Modify a tracked file inside repoBeta so workspaceFiles must surface it with workspace-relative path
+		_ = os.WriteFile(filepath.Join(repoBeta, "Service.java"), []byte("public class Service { int v = 2; }\n"), 0644)
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": multiRoot}, tok)
+		if openRR.Code != http.StatusOK {
+			t.Fatalf("open multiRoot failed: %d %s", openRR.Code, openRR.Body.String())
+		}
+
+		stRR := reqJSON(t, h, http.MethodGet, "/api/git/status", nil, tok)
+		if stRR.Code != http.StatusOK {
+			t.Fatalf("GET /api/git/status failed: %d %s", stRR.Code, stRR.Body.String())
+		}
+		var st struct {
+			IsRepo     bool   `json:"isRepo"`
+			ActiveRepo string `json:"activeRepo"`
+			Repos      []struct {
+				Root         string `json:"root"`
+				RelPath      string `json:"relPath"`
+				Branch       string `json:"branch"`
+				ChangedCount int    `json:"changedCount"`
+			} `json:"repos"`
+			WorkspaceFiles []struct {
+				WorkspacePath string `json:"workspacePath"`
+			} `json:"workspaceFiles"`
+		}
+		_ = json.Unmarshal(stRR.Body.Bytes(), &st)
+		if !st.IsRepo || len(st.Repos) != 2 {
+			t.Fatalf("expected multi-repo discovery with isRepo=true & 2 repos, got %+v", st)
+		}
+		foundBetaMod := false
+		for _, wf := range st.WorkspaceFiles {
+			if strings.HasSuffix(wf.WorkspacePath, "intl-track-standard/Service.java") {
+				foundBetaMod = true
+			}
+		}
+		if !foundBetaMod {
+			t.Fatalf("expected workspaceFiles to include intl-track-standard/Service.java, got %+v", st.WorkspaceFiles)
+		}
+
+		// Switch active repo to repoBeta and verify
+		selRR := reqJSON(t, h, http.MethodPost, "/api/git/select-repo", map[string]interface{}{"repo": repoBeta}, tok)
+		if selRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/git/select-repo failed: %d %s", selRR.Code, selRR.Body.String())
+		}
+		var selSt struct {
+			ActiveRepo string `json:"activeRepo"`
+			Branch     string `json:"branch"`
+		}
+		_ = json.Unmarshal(selRR.Body.Bytes(), &selSt)
+		if filepath.Clean(selSt.ActiveRepo) != filepath.Clean(repoBeta) || selSt.Branch == "" {
+			t.Fatalf("expected activeRepo=%s with non-empty branch, got %+v", repoBeta, selSt)
+		}
+
+		// Switch active repo to repoAlpha, then call /api/git/blame for a file in repoBeta -> MUST auto-resolve owning sub-repo!
+		_ = reqJSON(t, h, http.MethodPost, "/api/git/select-repo", map[string]interface{}{"repo": repoAlpha}, tok)
+		blameRR := reqJSON(t, h, http.MethodGet, "/api/git/blame?path="+url.QueryEscape("intl-track-standard/Service.java"), nil, tok)
+		if blameRR.Code != http.StatusOK {
+			t.Fatalf("GET /api/git/blame for sub-repo file failed: %d %s", blameRR.Code, blameRR.Body.String())
+		}
+		var blameLines []map[string]interface{}
+		_ = json.Unmarshal(blameRR.Body.Bytes(), &blameLines)
+		if len(blameLines) == 0 {
+			t.Fatalf("expected blame lines for intl-track-standard/Service.java, got empty")
+		}
+	})
+
+	// ==================== TC-079d: IntelliJ Project Model, Compact Middle Packages & Auto-Compile ====================
+	t.Run("TC079d_ProjectModelCompactPackagesAndAutoCompile", func(t *testing.T) {
+		projRoot := t.TempDir()
+		parentPom := `<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.jd.intl</groupId>
+  <artifactId>intl-core-track</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>intl-core-track-main</module>
+  </modules>
+</project>`
+		_ = os.WriteFile(filepath.Join(projRoot, "pom.xml"), []byte(parentPom), 0644)
+
+		modDir := filepath.Join(projRoot, "intl-core-track-main")
+		javaSrcDir := filepath.Join(modDir, "src", "main", "java")
+		pkgDir := filepath.Join(javaSrcDir, "com", "jd", "intl", "core", "track")
+		resDir := filepath.Join(modDir, "src", "main", "resources")
+		targetDir := filepath.Join(modDir, "target", "classes")
+		for _, d := range []string{pkgDir, resDir, targetDir} {
+			_ = os.MkdirAll(d, 0755)
+		}
+		modPom := `<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>com.jd.intl</groupId>
+  <artifactId>intl-core-track-main</artifactId>
+  <version>1.0.0-SNAPSHOT</version>
+  <dependencies>
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-web</artifactId>
+      <version>3.2.5</version>
+    </dependency>
+  </dependencies>
+</project>`
+		_ = os.WriteFile(filepath.Join(modDir, "pom.xml"), []byte(modPom), 0644)
+		// Drop macOS .DS_Store inside middle packages to verify compaction ignores hidden noise!
+		_ = os.WriteFile(filepath.Join(javaSrcDir, "com", "jd", ".DS_Store"), []byte("macos-noise"), 0644)
+		_ = os.WriteFile(filepath.Join(pkgDir, "IntlCoreTrackApplication.java"), []byte(`package com.jd.intl.core.track;
+@SpringBootApplication
+public class IntlCoreTrackApplication {
+    public static void main(String[] args) {}
 }
+`), 0644)
+		_ = os.WriteFile(filepath.Join(resDir, "application.yml"), []byte("server:\n  port: 8080\n"), 0644)
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": projRoot}, tok)
+		if openRR.Code != http.StatusOK {
+			t.Fatalf("open maven workspace failed: %d", openRR.Code)
+		}
+
+		// 1. Compact Middle Packages: src/main/java -> com.jd.intl.core.track
+		treeRR := reqJSON(t, h, http.MethodGet, "/api/fs/tree?compact=true&path="+url.QueryEscape(javaSrcDir), nil, tok)
+		if treeRR.Code != http.StatusOK {
+			t.Fatalf("GET /api/fs/tree?compact=true failed: %d %s", treeRR.Code, treeRR.Body.String())
+		}
+		var nodes []struct {
+			Name        string `json:"name"`
+			DisplayName string `json:"displayName"`
+			Compacted   bool   `json:"compacted"`
+			Role        string `json:"role"`
+		}
+		_ = json.Unmarshal(treeRR.Body.Bytes(), &nodes)
+		if len(nodes) != 1 || nodes[0].DisplayName != "com.jd.intl.core.track" || !nodes[0].Compacted || nodes[0].Role != "package" {
+			t.Fatalf("expected single compacted package node com.jd.intl.core.track, got %+v", nodes)
+		}
+
+		// 2. Project Model: modules, directoryRoles, externalLibraries & Spring Boot run target
+		modelRR := reqJSON(t, h, http.MethodGet, "/api/project/model", nil, tok)
+		if modelRR.Code != http.StatusOK {
+			t.Fatalf("GET /api/project/model failed: %d %s", modelRR.Code, modelRR.Body.String())
+		}
+		var model struct {
+			PrimaryKind    string            `json:"primaryKind"`
+			DirectoryRoles map[string]string `json:"directoryRoles"`
+			Modules        []struct {
+				Name string `json:"name"`
+			} `json:"modules"`
+			ExternalLibraries []struct {
+				Name string `json:"name"`
+			} `json:"externalLibraries"`
+			RunTargets []struct {
+				Name string `json:"name"`
+			} `json:"runTargets"`
+		}
+		_ = json.Unmarshal(modelRR.Body.Bytes(), &model)
+		if model.PrimaryKind != "spring-boot" || len(model.Modules) < 2 {
+			t.Fatalf("expected spring-boot multi-module project model, got %+v", model)
+		}
+		if model.DirectoryRoles["intl-core-track-main/src/main/java"] != "sources" ||
+			model.DirectoryRoles["intl-core-track-main/src/main/resources"] != "resources" ||
+			model.DirectoryRoles["intl-core-track-main/target"] != "excluded" {
+			t.Fatalf("unexpected directoryRoles: %+v", model.DirectoryRoles)
+		}
+		foundSpringLib := false
+		for _, lib := range model.ExternalLibraries {
+			if strings.Contains(lib.Name, "spring-boot-starter-web") {
+				foundSpringLib = true
+			}
+		}
+		if !foundSpringLib {
+			t.Fatalf("expected spring-boot-starter-web in externalLibraries, got %+v", model.ExternalLibraries)
+		}
+		foundSpringTarget := false
+		for _, rt := range model.RunTargets {
+			if strings.Contains(rt.Name, "IntlCoreTrackApplication") {
+				foundSpringTarget = true
+			}
+		}
+		if !foundSpringTarget {
+			t.Fatalf("expected auto-discovered IntlCoreTrackApplication run target, got %+v", model.RunTargets)
+		}
+
+		// 3. Real Auto-Compile + Structured Compiler Diagnostic Parsing on a tiny Go module
+		goProj := t.TempDir()
+		_ = os.WriteFile(filepath.Join(goProj, "go.mod"), []byte("module demo.local/compiletest\n\ngo 1.22\n"), 0644)
+		_ = os.WriteFile(filepath.Join(goProj, "main.go"), []byte("package main\nfunc main() { _ = undefinedSymbol }\n"), 0644)
+		_ = reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": goProj}, tok)
+
+		compRR := reqJSON(t, h, http.MethodPost, "/api/project/compile", map[string]interface{}{}, tok)
+		if compRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/project/compile failed: %d %s", compRR.Code, compRR.Body.String())
+		}
+		var compRes struct {
+			Ok          bool                     `json:"ok"`
+			Tool        string                   `json:"tool"`
+			ErrorCount  int                      `json:"errorCount"`
+			Diagnostics []map[string]interface{} `json:"diagnostics"`
+		}
+		_ = json.Unmarshal(compRR.Body.Bytes(), &compRes)
+		if compRes.Ok || compRes.Tool != "go" || compRes.ErrorCount < 1 || len(compRes.Diagnostics) < 1 {
+			t.Fatalf("expected Go compile failure with structured error diagnostic, got %+v", compRes)
+		}
+	})
+
+	// ==================== TC-079e: Full IntelliJ Maven Migration & AI Desktop App Auth Sync ====================
+	t.Run("TC079e_IntelliJMavenMigrationAndDesktopAIAuthSync", func(t *testing.T) {
+		fakeIdeaCfg := filepath.Join(t.TempDir(), "IntelliJIdea2024.3")
+		optDir := filepath.Join(fakeIdeaCfg, "options")
+		_ = os.MkdirAll(optDir, 0755)
+
+		customM2Dir := t.TempDir()
+		customSettingsXML := filepath.Join(customM2Dir, "corp-settings.xml")
+		customLocalRepo := filepath.Join(customM2Dir, "corp-m2-repo")
+		_ = os.MkdirAll(customLocalRepo, 0755)
+		_ = os.WriteFile(customSettingsXML, []byte(fmt.Sprintf(
+			"<settings><localRepository>%s</localRepository></settings>\n",
+			customLocalRepo,
+		)), 0644)
+
+		projDefaultXML := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<application>
+  <component name="ProjectManager">
+    <defaultProject>
+      <component name="MavenImportPreferences">
+        <option name="generalSettings">
+          <MavenGeneralSettings>
+            <option name="mavenHome" value="$USER_HOME$/tools/apache-maven-3.9.6" />
+            <option name="userSettingsFile" value="%s" />
+            <option name="workOffline" value="true" />
+          </MavenGeneralSettings>
+        </option>
+        <option name="importingSettings">
+          <MavenImportingSettings>
+            <option name="vmOptionsForImporter" value="-Xmx1024m" />
+          </MavenImportingSettings>
+        </option>
+      </component>
+    </defaultProject>
+  </component>
+</application>`, customSettingsXML)
+		_ = os.WriteFile(filepath.Join(optDir, "project.default.xml"), []byte(projDefaultXML), 0644)
+
+		migRR := reqJSON(t, h, http.MethodPost, "/api/migrate/run", map[string]interface{}{
+			"family":         "jetbrains",
+			"product":        "IntelliJ IDEA",
+			"configDir":      fakeIdeaCfg,
+			"importSettings": true,
+		}, tok)
+		if migRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/migrate/run failed: %d %s", migRR.Code, migRR.Body.String())
+		}
+		var migResp struct {
+			Report struct {
+				Settings struct {
+					MavenHome         string `json:"mavenHome"`
+					MavenSettingsPath string `json:"mavenSettingsPath"`
+					MavenLocalRepo    string `json:"mavenLocalRepo"`
+					MavenVMOptions    string `json:"mavenVmOptions"`
+					MavenOffline      bool   `json:"mavenOffline"`
+				} `json:"settings"`
+			} `json:"report"`
+			State struct {
+				MavenHome         string `json:"mavenHome"`
+				MavenSettingsPath string `json:"mavenSettingsPath"`
+				MavenLocalRepo    string `json:"mavenLocalRepo"`
+				MavenVMOptions    string `json:"mavenVmOptions"`
+				MavenOffline      bool   `json:"mavenOffline"`
+			} `json:"state"`
+		}
+		_ = json.Unmarshal(migRR.Body.Bytes(), &migResp)
+		if strings.Contains(migResp.Report.Settings.MavenHome, "$USER_HOME$") ||
+			!strings.HasSuffix(filepath.ToSlash(migResp.Report.Settings.MavenHome), "tools/apache-maven-3.9.6") {
+			t.Fatalf("expected $USER_HOME$-expanded mavenHome, got %q", migResp.Report.Settings.MavenHome)
+		}
+		if migResp.State.MavenSettingsPath != customSettingsXML ||
+			migResp.State.MavenLocalRepo != customLocalRepo ||
+			migResp.State.MavenVMOptions != "-Xmx1024m" ||
+			!migResp.State.MavenOffline {
+			t.Fatalf("expected all IntelliJ Maven fields persisted in AppState, got %+v", migResp.State)
+		}
+
+		// Verify AI Desktop Apps discovery & sync endpoints return valid structures and never leak raw secrets
+		appsRR := reqJSON(t, h, http.MethodGet, "/api/ai/desktop-apps", nil, tok)
+		if appsRR.Code != http.StatusOK {
+			t.Fatalf("GET /api/ai/desktop-apps failed: %d %s", appsRR.Code, appsRR.Body.String())
+		}
+		var apps []struct {
+			ID         string `json:"id"`
+			ProviderID string `json:"providerId"`
+			Name       string `json:"name"`
+		}
+		_ = json.Unmarshal(appsRR.Body.Bytes(), &apps)
+		if len(apps) < 5 {
+			t.Fatalf("expected >=5 desktop AI app detectors, got %d", len(apps))
+		}
+		if strings.Contains(appsRR.Body.String(), `"apiKey"`) {
+			t.Fatalf("security violation: /api/ai/desktop-apps must never expose raw apiKey")
+		}
+
+		syncRR := reqJSON(t, h, http.MethodPost, "/api/ai/desktop-sync", map[string]interface{}{}, tok)
+		if syncRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/ai/desktop-sync failed: %d %s", syncRR.Code, syncRR.Body.String())
+		}
+		var syncRes struct {
+			Apps []interface{} `json:"apps"`
+		}
+		_ = json.Unmarshal(syncRR.Body.Bytes(), &syncRes)
+		if len(syncRes.Apps) < 5 {
+			t.Fatalf("expected >=5 apps in /api/ai/desktop-sync response, got %+v", syncRes)
+		}
+	})
+}
+
 
 

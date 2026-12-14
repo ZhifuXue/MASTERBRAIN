@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -42,6 +43,9 @@ type Server struct {
 	Run     *toolchain.RunnerManager
 	AI      *ai.Manager
 	Updater *updater.Manager
+
+	gitMu         sync.RWMutex
+	activeGitRepo string
 
 	upgrader websocket.Upgrader
 }
@@ -109,6 +113,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/workspace/create-project", s.handleWorkspaceCreateProject)
 	mux.HandleFunc("/api/workspace/state", s.handleWorkspaceState)
 	mux.HandleFunc("/api/workspace/drives", s.handleWorkspaceDrives)
+	mux.HandleFunc("/api/project/model", s.handleProjectModel)
+	mux.HandleFunc("/api/project/compile", s.handleProjectCompile)
 	mux.HandleFunc("/api/fs/tree", s.handleFSTree)
 	mux.HandleFunc("/api/fs/read", s.handleFSRead)
 	mux.HandleFunc("/api/fs/write", s.handleFSWrite)
@@ -134,6 +140,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/bookmarks", s.handleBookmarks)
 
 	// Git Engine
+	mux.HandleFunc("/api/git/repos", s.handleGitRepos)
+	mux.HandleFunc("/api/git/select-repo", s.handleGitSelectRepo)
 	mux.HandleFunc("/api/git/clone", s.handleGitClone)
 	mux.HandleFunc("/api/git/config", s.handleGitConfig)
 	mux.HandleFunc("/api/git/status", s.handleGitStatus)
@@ -218,8 +226,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/jetbrains/plugins", s.handleJetBrainsPlugins)
 	mux.HandleFunc("/api/jetbrains/http-exec", s.handleJetBrainsHTTPExec)
 
-	// AI Hub (Claude / Codex / Antigravity CLIs + DeepSeek / Doubao / MiniMax / Qwen / GLM / Kimi / SiliconFlow / OpenRouter / Ollama)
+	// AI Hub (Claude / Codex / Antigravity CLIs + DeepSeek / Doubao / MiniMax / Qwen / GLM / Kimi / SiliconFlow / OpenRouter / Ollama / LM Studio)
 	mux.HandleFunc("/api/ai/providers", s.handleAIProviders)
+	mux.HandleFunc("/api/ai/desktop-apps", s.handleAIDesktopApps)
+	mux.HandleFunc("/api/ai/desktop-sync", s.handleAIDesktopSync)
 	mux.HandleFunc("/api/ai/models", s.handleAIModels)
 	mux.HandleFunc("/api/ai/test", s.handleAITest)
 	mux.HandleFunc("/api/ai/stream", s.handleAIStream)
@@ -393,6 +403,30 @@ func (s *Server) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request) {
 	if err := s.WS.SetRoot(target); err != nil {
 		writeError(w, 400, err.Error())
 		return
+	}
+	s.setActiveGitRepo("")
+	// Auto-inherit project-level .idea/workspace.xml Maven/Gradle config if user hasn't explicitly configured one yet
+	if ideaMaven := jetbrains.ExtractProjectIdeaMavenConfig(target); ideaMaven.MavenHome != "" || ideaMaven.MavenSettingsPath != "" || ideaMaven.MavenLocalRepo != "" || ideaMaven.GradleHome != "" {
+		s.WS.UpdateState(func(cur *workspace.AppState) {
+			if cur.MavenHome == "" && ideaMaven.MavenHome != "" {
+				cur.MavenHome = ideaMaven.MavenHome
+			}
+			if cur.MavenSettingsPath == "" && ideaMaven.MavenSettingsPath != "" {
+				cur.MavenSettingsPath = ideaMaven.MavenSettingsPath
+			}
+			if cur.MavenLocalRepo == "" && ideaMaven.MavenLocalRepo != "" {
+				cur.MavenLocalRepo = ideaMaven.MavenLocalRepo
+			}
+			if cur.MavenVMOptions == "" && ideaMaven.MavenVMOptions != "" {
+				cur.MavenVMOptions = ideaMaven.MavenVMOptions
+			}
+			if cur.GradleHome == "" && ideaMaven.GradleHome != "" {
+				cur.GradleHome = ideaMaven.GradleHome
+			}
+			if cur.GradleUserHome == "" && ideaMaven.GradleUserHome != "" {
+				cur.GradleUserHome = ideaMaven.GradleUserHome
+			}
+		})
 	}
 	s.handleWorkspaceInfo(w, r)
 }
@@ -576,14 +610,28 @@ func (s *Server) handleWorkspaceDrives(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, workspace.ListSystemDrivesOrHome())
 }
 
+func (s *Server) handleProjectModel(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.WS.AnalyzeProject())
+}
+
+func (s *Server) handleProjectCompile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Module string `json:"module"`
+	}
+	_ = decodeJSON(r, &body)
+	res := s.WS.CompileProject(r.Context(), body.Module)
+	writeJSON(w, res)
+}
+
 func (s *Server) handleFSTree(w http.ResponseWriter, r *http.Request) {
 	dir := r.URL.Query().Get("path")
 	showHidden := r.URL.Query().Get("hidden") == "true"
+	compact := r.URL.Query().Get("compact") == "true"
 	depth, _ := strconv.Atoi(r.URL.Query().Get("depth"))
 	if depth <= 0 {
 		depth = 2
 	}
-	nodes, err := s.WS.ListDir(dir, showHidden, depth)
+	nodes, err := s.WS.ListDirCompact(dir, showHidden, depth, compact)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -778,11 +826,84 @@ func (s *Server) handleBookmarks(w http.ResponseWriter, r *http.Request) {
 
 // ==================== GIT ====================
 
+func (s *Server) getActiveGitRepo() string {
+	s.gitMu.RLock()
+	defer s.gitMu.RUnlock()
+	return s.activeGitRepo
+}
+
+func (s *Server) setActiveGitRepo(repo string) {
+	s.gitMu.Lock()
+	s.activeGitRepo = strings.TrimSpace(repo)
+	s.gitMu.Unlock()
+}
+
 func (s *Server) repoDir(r *http.Request) string {
-	if d := r.URL.Query().Get("dir"); d != "" {
+	if d := strings.TrimSpace(r.URL.Query().Get("repo")); d != "" {
 		return d
 	}
-	return s.WS.Root()
+	if d := strings.TrimSpace(r.URL.Query().Get("dir")); d != "" {
+		return d
+	}
+	wsRoot := s.WS.Root()
+	if wsRoot == "" {
+		return ""
+	}
+	if act := s.getActiveGitRepo(); act != "" {
+		if st, err := os.Stat(act); err == nil && st.IsDir() {
+			return act
+		}
+		s.setActiveGitRepo("")
+	}
+	if root, ok := s.Git.RepoRoot(wsRoot); ok && root != "" {
+		return root
+	}
+	if repos := s.Git.DiscoverRepoPaths(wsRoot); len(repos) > 0 {
+		s.setActiveGitRepo(repos[0])
+		return repos[0]
+	}
+	return wsRoot
+}
+
+func (s *Server) handleGitRepos(w http.ResponseWriter, r *http.Request) {
+	wsRoot := s.WS.Root()
+	if wsRoot == "" {
+		writeJSON(w, []git.RepoSummary{})
+		return
+	}
+	rep, err := s.Git.StatusInWorkspace(wsRoot, s.getActiveGitRepo())
+	if err != nil || rep == nil {
+		writeJSON(w, []git.RepoSummary{})
+		return
+	}
+	writeJSON(w, rep.Repos)
+}
+
+func (s *Server) handleGitSelectRepo(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Repo string `json:"repo"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	target := strings.TrimSpace(body.Repo)
+	if target != "" {
+		if root, ok := s.Git.RepoRoot(target); ok && root != "" {
+			s.setActiveGitRepo(root)
+		} else {
+			writeError(w, 400, "target directory is not a valid git repository")
+			return
+		}
+	} else {
+		s.setActiveGitRepo("")
+	}
+	rep, err := s.Git.StatusInWorkspace(s.WS.Root(), s.getActiveGitRepo())
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
 }
 
 func (s *Server) handleGitClone(w http.ResponseWriter, r *http.Request) {
@@ -805,20 +926,35 @@ func (s *Server) handleGitClone(w http.ResponseWriter, r *http.Request) {
 	autoOpen := body.AutoOpen == nil || *body.AutoOpen
 	if res != nil && res.OK && autoOpen && res.TargetDir != "" {
 		_ = s.WS.SetRoot(res.TargetDir)
+		s.setActiveGitRepo("")
 	}
 	writeJSON(w, res)
 }
 
 func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
-	dir := s.repoDir(r)
-	if dir == "" {
-		writeJSON(w, &git.StatusReport{IsRepo: false, Files: []git.FileStatus{}, Changelists: []string{"Changes"}})
+	wsRoot := s.WS.Root()
+	explicitDir := strings.TrimSpace(r.URL.Query().Get("repo"))
+	if explicitDir == "" {
+		explicitDir = strings.TrimSpace(r.URL.Query().Get("dir"))
+	}
+	if explicitDir != "" {
+		s.setActiveGitRepo(explicitDir)
+	}
+	if wsRoot == "" && explicitDir == "" {
+		writeJSON(w, &git.StatusReport{IsRepo: false, Files: []git.FileStatus{}, Changelists: []string{"Changes"}, Repos: []git.RepoSummary{}})
 		return
 	}
-	rep, err := s.Git.Status(dir)
+	base := wsRoot
+	if base == "" {
+		base = explicitDir
+	}
+	rep, err := s.Git.StatusInWorkspace(base, s.getActiveGitRepo())
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
+	}
+	if rep != nil && rep.ActiveRepo != "" {
+		s.setActiveGitRepo(rep.ActiveRepo)
 	}
 	writeJSON(w, rep)
 }
@@ -885,10 +1021,30 @@ func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"output": out})
 }
 
+func (s *Server) resolveGitTarget(r *http.Request, filePath string) (string, string) {
+	if explicit := strings.TrimSpace(r.URL.Query().Get("repo")); explicit != "" {
+		return explicit, filePath
+	}
+	if strings.TrimSpace(filePath) != "" {
+		// If file exists inside active repo directly, prefer active repo
+		act := s.repoDir(r)
+		if act != "" && !filepath.IsAbs(filePath) {
+			if _, err := os.Stat(filepath.Join(act, filepath.FromSlash(filePath))); err == nil {
+				return act, filePath
+			}
+		}
+		if repoRoot, repoRel, ok := s.Git.ResolveRepoForFile(s.WS.Root(), filePath); ok && repoRoot != "" {
+			return repoRoot, repoRel
+		}
+	}
+	return s.repoDir(r), filePath
+}
+
 func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query().Get("path")
 	staged := r.URL.Query().Get("staged") == "true"
-	fd, err := s.Git.FileDiff(s.repoDir(r), p, staged)
+	dir, rel := s.resolveGitTarget(r, p)
+	fd, err := s.Git.FileDiff(dir, rel, staged)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1041,7 +1197,8 @@ func (s *Server) handleGitLog(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	file := r.URL.Query().Get("file")
 	search := r.URL.Query().Get("search")
-	commits, err := s.Git.Log(s.repoDir(r), limit, file, search)
+	dir, rel := s.resolveGitTarget(r, file)
+	commits, err := s.Git.Log(dir, limit, rel, search)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1072,7 +1229,8 @@ func (s *Server) handleGitCommitDiff(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGitBlame(w http.ResponseWriter, r *http.Request) {
 	file := r.URL.Query().Get("path")
-	lines, err := s.Git.Blame(s.repoDir(r), file)
+	dir, rel := s.resolveGitTarget(r, file)
+	lines, err := s.Git.Blame(dir, rel)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1753,8 +1911,29 @@ func (s *Server) applyMigrationReport(rep *jetbrains.MigrationReport) workspace.
 		if ms.PythonInterpreter != "" {
 			cur.PythonInterpreter = ms.PythonInterpreter
 		}
+		if ms.JavaHome != "" {
+			cur.JavaHome = ms.JavaHome
+		}
+		if ms.MavenHome != "" {
+			cur.MavenHome = ms.MavenHome
+		}
 		if ms.MavenSettingsPath != "" {
 			cur.MavenSettingsPath = ms.MavenSettingsPath
+		}
+		if ms.MavenLocalRepo != "" {
+			cur.MavenLocalRepo = ms.MavenLocalRepo
+		}
+		if ms.MavenVMOptions != "" {
+			cur.MavenVMOptions = ms.MavenVMOptions
+		}
+		if ms.MavenOffline != nil {
+			cur.MavenOffline = *ms.MavenOffline
+		}
+		if ms.GradleHome != "" {
+			cur.GradleHome = ms.GradleHome
+		}
+		if ms.GradleUserHome != "" {
+			cur.GradleUserHome = ms.GradleUserHome
 		}
 		if ms.GitPath != "" {
 			cur.GitPath = ms.GitPath
@@ -1868,12 +2047,18 @@ func (s *Server) handleMigrateRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	if strings.TrimSpace(req.WorkspaceRoot) == "" {
+		req.WorkspaceRoot = s.WS.Root()
+	}
 	rep, err := s.JB.MigrateFromIDE(req)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	st := s.applyMigrationReport(rep)
+	if strings.TrimSpace(st.GitPath) != "" {
+		s.Git.GitBin = strings.TrimSpace(st.GitPath)
+	}
 	writeJSON(w, map[string]interface{}{
 		"report": rep,
 		"state":  st,
@@ -1988,6 +2173,14 @@ func (s *Server) handleAIProviders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, list)
+}
+
+func (s *Server) handleAIDesktopApps(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.AI.DiscoverDesktopApps())
+}
+
+func (s *Server) handleAIDesktopSync(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, s.AI.SyncDesktopAuth())
 }
 
 func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {

@@ -15,6 +15,7 @@ interface GitCommitPanelProps {
   workspaceRoot: string;
   status: GitStatusReport | null;
   onRefresh: () => void;
+  onSelectRepo?: (repoRoot: string) => void;
   onOpenDiff: (relPath: string, staged: boolean) => void;
   onOpenConflictResolver: (relPath?: string) => void;
   onCompareBranch: (targetBranch: string) => void;
@@ -28,6 +29,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
   workspaceRoot,
   status,
   onRefresh,
+  onSelectRepo,
   onOpenDiff,
   onOpenConflictResolver,
   onCompareBranch,
@@ -370,6 +372,46 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Multi-Repo Switcher Bar (shows when workspace has nested/multiple Git repositories) */}
+      {status.repos && status.repos.length > 0 && (status.repos.length > 1 || status.repos[0].relPath !== '.') && (
+        <div
+          data-testid="git-repo-switcher-bar"
+          style={{
+            padding: '5px 8px',
+            borderBottom: '1px solid var(--border)',
+            background: 'var(--bg-panel-alt)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11,
+          }}
+        >
+          <FolderGit2 size={12} color="var(--green-bright)" style={{ flexShrink: 0 }} />
+          {status.repos.length > 1 ? (
+            <select
+              className="select"
+              data-testid="git-repo-select"
+              style={{ flex: 1, height: 24, fontSize: 11 }}
+              value={status.activeRepo || status.root}
+              onChange={(e) => onSelectRepo?.(e.target.value)}
+            >
+              {status.repos.map((r) => (
+                <option key={r.root} value={r.root}>
+                  {r.relPath === '.' ? r.name : r.relPath} ({r.branch}{r.changedCount > 0 ? ` · ${r.changedCount}` : ''})
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="mono" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--text-secondary)' }}>
+              {status.repos[0].relPath} ({status.repos[0].branch})
+            </span>
+          )}
+          <span className="pill pill-green" style={{ fontSize: 9.5, flexShrink: 0 }}>
+            {status.repos.length} 仓库
+          </span>
+        </div>
+      )}
 
       {/* In-Progress MERGE / REBASE / CHERRY-PICK Humanized Control Banner */}
       {inProg && (

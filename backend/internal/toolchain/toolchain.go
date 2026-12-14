@@ -196,14 +196,25 @@ func InspectMaven(root string) ([]MavenProject, error) {
 	rootPom := filepath.Join(root, "pom.xml")
 	if _, err := os.Stat(rootPom); err == nil {
 		parseOne(rootPom)
-	} else {
-		// Check 1 level down for sub-project pom.xml
-		if entries, err := os.ReadDir(root); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					cand := filepath.Join(root, e.Name(), "pom.xml")
-					if _, err := os.Stat(cand); err == nil {
-						parseOne(cand)
+	}
+	// Always scan up to depth 2 for sibling/nested Maven modules (multi-repo IntelliJ workspaces!)
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || e.Name() == "node_modules" || e.Name() == "target" || e.Name() == "build" {
+				continue
+			}
+			subDir := filepath.Join(root, e.Name())
+			cand := filepath.Join(subDir, "pom.xml")
+			if _, err := os.Stat(cand); err == nil {
+				parseOne(cand)
+			} else if subEntries, err2 := os.ReadDir(subDir); err2 == nil {
+				for _, se := range subEntries {
+					if !se.IsDir() || strings.HasPrefix(se.Name(), ".") || se.Name() == "node_modules" || se.Name() == "target" || se.Name() == "build" {
+						continue
+					}
+					cand2 := filepath.Join(subDir, se.Name(), "pom.xml")
+					if _, err := os.Stat(cand2); err == nil {
+						parseOne(cand2)
 					}
 				}
 			}

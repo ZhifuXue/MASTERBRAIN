@@ -471,6 +471,17 @@ func findCLIPath(cmdName string) string {
 			filepath.Join(home, ".bun", "bin"),
 			filepath.Join(home, ".antigravity", "bin"),
 			"/opt/antigravity/bin",
+			"/Applications/Antigravity.app/Contents/Resources/app/bin",
+			"/Applications/Cursor.app/Contents/Resources/app/bin",
+		}
+		// Include latest nvm-managed node bin (where npm i -g @anthropic-ai/claude-code or @openai/codex installs)
+		if nvmVers, err := os.ReadDir(filepath.Join(home, ".nvm", "versions", "node")); err == nil && len(nvmVers) > 0 {
+			for i := len(nvmVers) - 1; i >= 0; i-- {
+				if nvmVers[i].IsDir() {
+					dirs = append(dirs, filepath.Join(home, ".nvm", "versions", "node", nvmVers[i].Name(), "bin"))
+					break
+				}
+			}
 		}
 	}
 	exts := []string{""}
@@ -535,17 +546,28 @@ func probeOllamaModels(baseURL string) ([]string, bool) {
 }
 
 func (m *Manager) refreshDetections() {
+	home, _ := os.UserHomeDir()
 	for i := range m.providers {
 		p := &m.providers[i]
 		if p.Mode == "cli" {
 			found := findCLIPath(p.Command)
 			if found == "" && p.ID == "antigravity" {
 				found = findCLIPath("antigravity")
+				if found == "" {
+					found = findCLIPath("gemini")
+				}
 			}
 			p.Detected = found != ""
 			p.DetectedPath = found
 			if found != "" {
 				p.AuthSource = "cli"
+				if p.ID == "codex" && pathExistsAny(filepath.Join(home, ".codex", "auth.json")) != "" {
+					p.AuthSource = "desktop-oauth"
+				} else if p.ID == "claude" && pathExistsAny(filepath.Join(home, ".claude", ".credentials.json"), filepath.Join(home, ".claude.json")) != "" {
+					p.AuthSource = "desktop-oauth"
+				} else if p.ID == "antigravity" && pathExistsAny(filepath.Join(home, ".gemini", "oauth_creds.json"), filepath.Join(home, ".antigravity", "auth.json")) != "" {
+					p.AuthSource = "desktop-oauth"
+				}
 				p.DetectedVersion = probeVersion(found)
 			} else {
 				p.AuthSource = "none"
@@ -553,7 +575,7 @@ func (m *Manager) refreshDetections() {
 			continue
 		}
 
-		// HTTP providers: detect saved API key, system env var, or live local Ollama server
+		// HTTP providers: detect saved API key, system env var, or live local Ollama / LM Studio server
 		if p.ID == "ollama" {
 			if models, ok := probeOllamaModels(p.BaseURL); ok {
 				p.Detected = true
@@ -570,10 +592,28 @@ func (m *Manager) refreshDetections() {
 			}
 			continue
 		}
+		if p.ID == "lmstudio" {
+			if models, ok := probeOpenAICompatLocal(p.BaseURL); ok {
+				p.Detected = true
+				p.AuthSource = "local"
+				if len(models) > 0 {
+					p.PresetModels = models
+					if p.Model == "" || p.Model == "local-model" {
+						p.Model = models[0]
+					}
+				}
+			} else {
+				p.Detected = false
+				p.AuthSource = "none"
+			}
+			continue
+		}
 
 		if strings.TrimSpace(p.APIKey) != "" {
 			p.Detected = p.BaseURL != ""
-			p.AuthSource = "saved"
+			if p.AuthSource != "desktop-config" {
+				p.AuthSource = "saved"
+			}
 		} else if _, envName := resolveEnvAPIKey(p.EnvVars); envName != "" {
 			p.Detected = p.BaseURL != ""
 			p.AuthSource = "env:" + envName

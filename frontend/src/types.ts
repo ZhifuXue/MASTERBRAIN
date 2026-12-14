@@ -1,13 +1,81 @@
 export interface FileNode {
   name: string;
+  displayName?: string;
   path: string;
   relPath: string;
   isDir: boolean;
+  compacted?: boolean;
+  role?: 'module' | 'sources' | 'resources' | 'test-sources' | 'test-resources' | 'package' | 'excluded' | string;
+  badge?: string;
   size: number;
   modTime: string;
   extension?: string;
   hasChildren?: boolean;
   children?: FileNode[];
+}
+
+export interface ProjectModule {
+  name: string;
+  relPath: string;
+  absPath: string;
+  kind: string;
+  buildFile?: string;
+  groupId?: string;
+  artifactId?: string;
+  version?: string;
+  packaging?: string;
+  sourceRoots?: string[];
+  resourceRoots?: string[];
+  testRoots?: string[];
+  testResourceRoots?: string[];
+  excludedDirs?: string[];
+}
+
+export interface DiscoveredRunTarget {
+  id: string;
+  name: string;
+  kind: string;
+  module?: string;
+  mainClass?: string;
+  filePath?: string;
+  relPath?: string;
+  command: string;
+  args: string[];
+  cwd?: string;
+}
+
+export interface ExternalLibrary {
+  name: string;
+  version?: string;
+  scope?: string;
+  kind: string;
+}
+
+export interface ProjectModel {
+  workspaceRoot: string;
+  primaryKind: string;
+  summary: string;
+  modules: ProjectModule[];
+  directoryRoles: Record<string, string>;
+  moduleBadges: Record<string, string>;
+  runTargets: DiscoveredRunTarget[];
+  externalLibraries: ExternalLibrary[];
+  buildCommand?: string[];
+  buildCwd?: string;
+  autoCompileReady: boolean;
+}
+
+export interface CompileResult {
+  ok: boolean;
+  tool: string;
+  command: string;
+  cwd: string;
+  durationMs: number;
+  summary: string;
+  errorCount: number;
+  warningCount: number;
+  diagnostics: DiagnosticItem[];
+  output: string;
 }
 
 export type FilePreviewMode = 'editor' | 'split' | 'preview';
@@ -50,8 +118,24 @@ export interface SymbolItem {
   container?: string;
 }
 
+export interface GitRepoSummary {
+  root: string;
+  relPath: string;
+  name: string;
+  branch: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  changedCount: number;
+  conflictCount: number;
+  inProgressState?: string;
+  isWorktree?: boolean;
+}
+
 export interface GitFileStatus {
   path: string;
+  workspacePath?: string;
+  repoRoot?: string;
   origPath?: string;
   indexCode: string;
   workCode: string;
@@ -65,6 +149,8 @@ export interface GitFileStatus {
 export interface GitStatusReport {
   isRepo: boolean;
   root: string;
+  activeRepo?: string;
+  repos?: GitRepoSummary[];
   branch: string;
   upstream: string;
   ahead: number;
@@ -73,6 +159,7 @@ export interface GitStatusReport {
   mergeMessage?: string;
   conflictCount?: number;
   files: GitFileStatus[];
+  workspaceFiles?: GitFileStatus[];
   changelists: string[];
 }
 
@@ -178,6 +265,30 @@ export interface AIProvider {
   detected: boolean;
   detectedPath?: string;
   detectedVersion?: string;
+}
+
+export interface DesktopAppDetection {
+  id: string;
+  name: string;
+  providerId: string;
+  kind: 'cli-oauth' | 'config-key' | 'local-server' | 'desktop-web' | string;
+  installed: boolean;
+  authenticated: boolean;
+  authMode: 'oauth-session' | 'api-key' | 'local-api' | 'embedded-login' | 'not-found' | string;
+  sourcePath?: string;
+  detail: string;
+  canDirectConnect: boolean;
+  webChatUrl?: string;
+  models?: string[];
+}
+
+export interface DesktopSyncResult {
+  ok: boolean;
+  syncedCount: number;
+  summary: string;
+  syncedItems: string[];
+  apps: DesktopAppDetection[];
+  providers: AIProvider[];
 }
 
 export interface VisualDiffHunk {

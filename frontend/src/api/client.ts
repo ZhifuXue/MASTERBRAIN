@@ -6,6 +6,7 @@ export interface JetLiteDesktopBridge {
   openFileDialog: (filters?: { name: string; extensions: string[] }[]) => Promise<string | null>;
   openExternal?: (url: string) => Promise<void>;
   openAuthWindow?: (url: string, title?: string) => Promise<void>;
+  openPersistentWebSession?: (url: string, title?: string) => Promise<void>;
   getMemoryInfo: () => Promise<{ electronMB: number; privateMB?: number; rendererHeapMB?: number }>;
   trimMemory?: () => Promise<{ electronMB: number }>;
   quitForUpdate?: () => Promise<{ ok: boolean }>;
