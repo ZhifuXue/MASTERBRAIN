@@ -8,6 +8,11 @@ PORTAL_DIR="$ROOT/portal/evergreen-gateway"
 
 python3 "$ROOT/scripts/generate-manifest.py"
 
+if [ -z "${VERCEL_TOKEN:-}" ] && [ -f "$HOME/.masterbrain-vercel.env" ]; then
+  # shellcheck disable=SC1090
+  source "$HOME/.masterbrain-vercel.env"
+fi
+
 if [ -z "${VERCEL_TOKEN:-}" ]; then
   echo "INFO: VERCEL_TOKEN is not set in environment; portal bundle is ready at $PORTAL_DIR."
   echo "To publish live to https://evergreen-8b.vercel.app/masterbrain, run:"

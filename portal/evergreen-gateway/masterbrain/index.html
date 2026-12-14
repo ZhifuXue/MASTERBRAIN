@@ -514,6 +514,13 @@
             </div>
             <span class="dl-btn-pill">安装脚本</span>
           </a>
+          <button type="button" class="dl-row copy-mac-cmd" data-arch="mac-arm64" style="width:100%;text-align:left;cursor:pointer;font-family:inherit;color:inherit;">
+            <div>
+              <div class="dl-name">Mac 终端一键下载 + 免签安装指令</div>
+              <div class="dl-desc">点击复制命令，粘贴到 Mac 终端回车自动下载并安装</div>
+            </div>
+            <span class="dl-btn-pill copy-pill-label">复制指令</span>
+          </button>
         </div>
       </div>
 
@@ -561,9 +568,20 @@
             </div>
             <span class="dl-btn-pill">下载 .zip</span>
           </a>
-          <div class="code-tip" title="将 zip 与 Install-macOS.command 放在同目录双击，或运行此终端命令">
-            xattr -cr /Applications/MASTERBRAIN.app &amp;&amp; open /Applications/MASTERBRAIN.app
-          </div>
+          <a class="dl-row" id="link-macos-cmd-2" href="https://drive.usercontent.google.com/download?id=14X0eMQqB8dv0GDciDvrLA7Ju6uEFHbP7&export=download&confirm=t">
+            <div>
+              <div class="dl-name">Install-macOS.command</div>
+              <div class="dl-desc">一键自动解压、清除隔离签名并无损覆盖升级</div>
+            </div>
+            <span class="dl-btn-pill">安装脚本</span>
+          </a>
+          <button type="button" class="dl-row copy-mac-cmd" data-arch="mac-x64" style="width:100%;text-align:left;cursor:pointer;font-family:inherit;color:inherit;">
+            <div>
+              <div class="dl-name">Mac 终端一键下载 + 免签安装指令</div>
+              <div class="dl-desc">点击复制命令，粘贴到 Mac 终端回车自动下载并安装</div>
+            </div>
+            <span class="dl-btn-pill copy-pill-label">复制指令</span>
+          </button>
         </div>
       </div>
 
@@ -702,7 +720,11 @@
         if (p['mac-x64']?.url) document.getElementById('link-mac-x64').href = p['mac-x64'].url;
         if (p['win-x64-setup']?.url) document.getElementById('link-win-setup').href = p['win-x64-setup'].url;
         if (p['win-x64-portable']?.url) document.getElementById('link-win-zip').href = p['win-x64-portable'].url;
-        if (p['macos-installer-script']?.url) document.getElementById('link-macos-cmd-1').href = p['macos-installer-script'].url;
+        if (p['macos-installer-script']?.url) {
+          document.getElementById('link-macos-cmd-1').href = p['macos-installer-script'].url;
+          const cmd2 = document.getElementById('link-macos-cmd-2');
+          if (cmd2) cmd2.href = p['macos-installer-script'].url;
+        }
         if (p['source']?.url) document.getElementById('link-source').href = p['source'].url;
 
         if (p['mac-arm64']?.sizeBytes) document.getElementById('size-mac-arm64').textContent = 'Apple Silicon 原生应用包 (' + fmtMB(p['mac-arm64'].sizeBytes) + ')';
@@ -720,6 +742,26 @@
             .join('');
         }
       })();
+
+      document.querySelectorAll('.copy-mac-cmd').forEach((btnEl) => {
+        btnEl.addEventListener('click', async () => {
+          const arch = btnEl.getAttribute('data-arch') || 'mac-arm64';
+          const zipUrl = document.getElementById(arch === 'mac-x64' ? 'link-mac-x64' : 'link-mac-arm64')?.href
+            || ('https://evergreen-8b.vercel.app/masterbrain/download/' + arch);
+          const cmdUrl = document.getElementById('link-macos-cmd-1')?.href
+            || 'https://evergreen-8b.vercel.app/masterbrain/download/macos-installer';
+          const shellCmd = `cd ~/Downloads && curl -fL "${zipUrl}" -o MASTERBRAIN-2.0.0-${arch}.zip && curl -fL "${cmdUrl}" -o Install-macOS.command && chmod +x Install-macOS.command && ./Install-macOS.command`;
+          try {
+            await navigator.clipboard.writeText(shellCmd);
+            const pill = btnEl.querySelector('.copy-pill-label');
+            if (pill) {
+              const prev = pill.textContent;
+              pill.textContent = '✓ 已复制';
+              setTimeout(() => { pill.textContent = prev; }, 2200);
+            }
+          } catch (e) {}
+        });
+      });
     })();
   </script>
 </body>

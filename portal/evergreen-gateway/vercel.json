@@ -47,7 +47,15 @@
       "destination": "https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json"
     },
     {
-      "source": "/((?!masterbrain(?:/|$)).*)",
+      "source": "/v1/chat/completions",
+      "destination": "/api/chat"
+    },
+    {
+      "source": "/api/colab-relay",
+      "destination": "/api/colab-relay"
+    },
+    {
+      "source": "/((?!api/chat|api/colab-relay|masterbrain(?:/|$)).*)",
       "destination": "https://evergreen-8b.jueshixiaotiancai.workers.dev/$1"
     }
   ]

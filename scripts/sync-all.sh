@@ -96,6 +96,6 @@ else
   echo "WARN: gdrive CLI or ~/.masterbrain-gdrive.env not configured; GitHub push succeeded, skipped Google Drive upload."
 fi
 
-if [ -n "${VERCEL_TOKEN:-}" ]; then
+if [ -n "${VERCEL_TOKEN:-}" ] || [ -f "$HOME/.masterbrain-vercel.env" ]; then
   bash "$ROOT/scripts/deploy-evergreen-portal.sh"
 fi
