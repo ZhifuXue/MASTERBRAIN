@@ -36,7 +36,12 @@ cp "$ROOT/frontend/public/favicon.svg" "$ROOT/desktop/assets/icon.svg"
 python3 "$ROOT/scripts/generate-icons.py"
 cd "$ROOT/desktop"
 rm -rf "$ROOT/dist/installers"
-npx electron-builder --mac zip --arm64 --x64
+if [ -n "${CSC_LINK:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+  echo "  -> Apple Developer ID & Notarization credentials detected; signing & notarizing macOS bundles..."
+  npx electron-builder --mac zip --arm64 --x64 -c.mac.hardenedRuntime=true -c.mac.notarize=true
+else
+  npx electron-builder --mac zip --arm64 --x64
+fi
 npx electron-builder --win zip --x64
 
 # Inject UltraLite (~18MB native-core + system Edge/Chrome App-Mode launcher) into Windows unpacked folder before NSIS

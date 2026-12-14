@@ -1080,7 +1080,165 @@ public class IntlCoreTrackApplication {
 			t.Fatalf("expected >=5 apps in /api/ai/desktop-sync response, got %+v", syncRes)
 		}
 	})
+
+	// ==================== TC-079f: Full IntelliJ / DataGrip Database Config Migration & Auto-Import ====================
+	t.Run("TC079f_IntelliJDataGripFullDatabaseMigrationAndAutoImport", func(t *testing.T) {
+		jbParent := t.TempDir()
+		ideaCfg := filepath.Join(jbParent, "IntelliJIdea2024.3")
+		ideaOpt := filepath.Join(ideaCfg, "options")
+		dgOpt := filepath.Join(jbParent, "DataGrip2024.3", "options")
+		recentProj := filepath.Join(t.TempDir(), "intl-track-db-proj")
+		recentIdea := filepath.Join(recentProj, ".idea")
+		for _, d := range []string{ideaOpt, dgOpt, recentIdea} {
+			if err := os.MkdirAll(d, 0755); err != nil {
+				t.Fatalf("mkdir %s: %v", d, err)
+			}
+		}
+
+		// 1. Global IntelliJ dataSources.xml + dataSources.local.xml (loadbalance MySQL + schema-mapping + read-only + Keychain secret)
+		_ = os.WriteFile(filepath.Join(ideaOpt, "dataSources.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<application>
+  <component name="DataSourceManagerImpl">
+    <data-source source="LOCAL" name="Corp MySQL ReadOnly" uuid="u-mysql-1">
+      <jdbc-url>jdbc:mysql:loadbalance://db1.corp.local:3307,db2.corp.local:3307?useSSL=false</jdbc-url>
+    </data-source>
+  </component>
+</application>`), 0644)
+		_ = os.WriteFile(filepath.Join(ideaOpt, "dataSources.local.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<application>
+  <component name="dataSourceStorageLocal">
+    <data-source name="Corp MySQL ReadOnly" uuid="u-mysql-1">
+      <user-name>intl_ro</user-name>
+      <read-only>true</read-only>
+      <secret-storage>master_key</secret-storage>
+      <schema-mapping>
+        <introspection-scope>
+          <node kind="schema" qname="intl_orders" />
+        </introspection-scope>
+      </schema-mapping>
+    </data-source>
+  </component>
+</application>`), 0644)
+
+		// 2. Project-level .idea/dataSources.xml + .local.xml inside a recent IntelliJ project
+		_ = os.WriteFile(filepath.Join(ideaOpt, "recentProjects.xml"), []byte(fmt.Sprintf(
+			`<application><component name="RecentProjectsManager"><option name="additionalInfo"><map><entry key="%s"/></map></option></component></application>`,
+			recentProj,
+		)), 0644)
+		_ = os.WriteFile(filepath.Join(recentIdea, "dataSources.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="DataSourceManagerImpl">
+    <data-source source="LOCAL" name="Track Postgres" uuid="u-pg-2">
+      <jdbc-url>jdbc:postgresql://pg.corp.local:5433/track_db?sslmode=require</jdbc-url>
+    </data-source>
+  </component>
+</project>`), 0644)
+		_ = os.WriteFile(filepath.Join(recentIdea, "dataSources.local.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="dataSourceStorageLocal">
+    <data-source name="Track Postgres" uuid="u-pg-2">
+      <user-name>track_user</user-name>
+    </data-source>
+  </component>
+</project>`), 0644)
+
+		// 3. Sibling DataGrip global dataSources.xml
+		_ = os.WriteFile(filepath.Join(dgOpt, "dataSources.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<application>
+  <component name="DataSourceManagerImpl">
+    <data-source source="LOCAL" name="DataGrip Cache SQLite" uuid="u-sq-3">
+      <jdbc-url>jdbc:sqlite:$USER_HOME$/dg_cache.db</jdbc-url>
+    </data-source>
+  </component>
+</application>`), 0644)
+
+		migRR := reqJSON(t, h, http.MethodPost, "/api/migrate/run", map[string]interface{}{
+			"family":    "jetbrains",
+			"product":   "IntelliJ IDEA Ultimate",
+			"configDir": ideaCfg,
+			"importDb":  true,
+		}, tok)
+		if migRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/migrate/run (DB) failed: %d %s", migRR.Code, migRR.Body.String())
+		}
+
+		connsRR := reqJSON(t, h, http.MethodGet, "/api/db/connections", nil, tok)
+		if connsRR.Code != http.StatusOK {
+			t.Fatalf("GET /api/db/connections failed: %d", connsRR.Code)
+		}
+		var conns []struct {
+			Name     string `json:"name"`
+			Driver   string `json:"driver"`
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
+			Database string `json:"database"`
+			Username string `json:"username"`
+			SSLMode  string `json:"sslMode"`
+			ReadOnly bool   `json:"readOnly"`
+		}
+		_ = json.Unmarshal(connsRR.Body.Bytes(), &conns)
+		foundMySQL, foundPG, foundSQLite := false, false, false
+		for _, c := range conns {
+			if c.Driver == "mysql" && c.Host == "db1.corp.local" && c.Port == 3307 && c.Database == "intl_orders" && c.Username == "intl_ro" && c.ReadOnly && c.SSLMode == "disable" {
+				foundMySQL = true
+			}
+			if c.Driver == "postgres" && c.Host == "pg.corp.local" && c.Port == 5433 && c.Database == "track_db" && c.Username == "track_user" && c.SSLMode == "require" {
+				foundPG = true
+			}
+			if c.Driver == "sqlite" && strings.HasSuffix(c.Database, "dg_cache.db") && !strings.Contains(c.Database, "$USER_HOME$") {
+				foundSQLite = true
+			}
+		}
+		if !foundMySQL || !foundPG || !foundSQLite {
+			t.Fatalf("expected all 3 IntelliJ/DataGrip DBs (MySQL=%v PG=%v SQLite=%v), got %+v", foundMySQL, foundPG, foundSQLite, conns)
+		}
+
+		// 4. Auto-import .idea/dataSources.xml + .local.xml automatically on POST /api/workspace/open
+		autoWS := t.TempDir()
+		_ = os.MkdirAll(filepath.Join(autoWS, ".idea"), 0755)
+		_ = os.WriteFile(filepath.Join(autoWS, ".idea", "dataSources.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project><component name="DataSourceManagerImpl">
+  <data-source name="Auto Open MySQL" uuid="u-auto-4">
+    <jdbc-url>jdbc:mysql://10.8.8.8:3308/auto_open_db</jdbc-url>
+  </data-source>
+</component></project>`), 0644)
+		_ = os.WriteFile(filepath.Join(autoWS, ".idea", "dataSources.local.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project><component name="dataSourceStorageLocal">
+  <data-source name="Auto Open MySQL" uuid="u-auto-4">
+    <user-name>auto_u</user-name>
+  </data-source>
+</component></project>`), 0644)
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": autoWS}, tok)
+		if openRR.Code != http.StatusOK {
+			t.Fatalf("open autoWS failed: %d", openRR.Code)
+		}
+		impRR := reqJSON(t, h, http.MethodPost, "/api/db/import-jetbrains", nil, tok)
+		if impRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/db/import-jetbrains failed: %d %s", impRR.Code, impRR.Body.String())
+		}
+		var impResp struct {
+			Discovered  int `json:"discovered"`
+			Connections []struct {
+				Host     string `json:"host"`
+				Port     int    `json:"port"`
+				Database string `json:"database"`
+				Username string `json:"username"`
+			} `json:"connections"`
+		}
+		_ = json.Unmarshal(impRR.Body.Bytes(), &impResp)
+		foundAuto := false
+		for _, c := range impResp.Connections {
+			if c.Host == "10.8.8.8" && c.Port == 3308 && c.Database == "auto_open_db" && c.Username == "auto_u" {
+				foundAuto = true
+			}
+		}
+		if !foundAuto || impResp.Discovered < 1 {
+			t.Fatalf("expected auto-imported workspace DB 10.8.8.8:3308/auto_open_db, got %+v", impResp)
+		}
+	})
 }
+
 
 
 

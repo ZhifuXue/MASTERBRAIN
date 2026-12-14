@@ -609,6 +609,58 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await sleep(120);
     });
 
+    // TC-097: 1-Click IntelliJ / DataGrip Database Config Import & Edit Connection UI
+    await step('TC-097', 'Database Panel 1-Click IntelliJ/DataGrip Import (.idea/dataSources.xml + .local.xml) & Edit UI', async () => {
+      const repoDir = path.join(tmpRoot, 'projects', 'e2e-maven-app');
+      const ideaDir = path.join(repoDir, '.idea');
+      fs.mkdirSync(ideaDir, { recursive: true });
+      fs.writeFileSync(path.join(repoDir, 'intellij_local.db'), '');
+      fs.writeFileSync(
+        path.join(ideaDir, 'dataSources.xml'),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<project version="4"><component name="DataSourceManagerImpl">
+  <data-source source="LOCAL" name="IntelliJ Local SQLite" uuid="e2e-ds-0">
+    <jdbc-url>jdbc:sqlite:$PROJECT_DIR$/intellij_local.db</jdbc-url>
+  </data-source>
+  <data-source source="LOCAL" name="IntelliJ Orders DB" uuid="e2e-ds-1">
+    <jdbc-url>jdbc:mysql://127.0.0.1:3307/orders_prod?useSSL=false</jdbc-url>
+  </data-source>
+</component></project>`
+      );
+      fs.writeFileSync(
+        path.join(ideaDir, 'dataSources.local.xml'),
+        `<?xml version="1.0" encoding="UTF-8"?>
+<project version="4"><component name="dataSourceStorageLocal">
+  <data-source name="IntelliJ Orders DB" uuid="e2e-ds-1">
+    <user-name>idea_admin</user-name>
+    <read-only>true</read-only>
+  </data-source>
+</component></project>`
+      );
+
+      // Open Database tab via right activity dock button
+      await evalInPage(`(() => {
+        const btns = Array.from(document.querySelectorAll('.ide-rail-right .rail-btn'));
+        const dbBtn = btns.find((b) => b.textContent && b.textContent.includes('数据'));
+        if (!dbBtn) throw new Error('Database right-rail button not found');
+        dbBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="db-import-jetbrains-btn"]', 6000);
+      await evalInPage(`document.querySelector('[data-testid="db-import-jetbrains-btn"]').click()`);
+      await sleep(350);
+
+      const dbCheck = await evalInPage(`(() => {
+        const opts = Array.from(document.querySelectorAll('select.select option')).map((o) => o.textContent || '');
+        const hasSQLite = opts.some((t) => t.includes('IntelliJ Local SQLite'));
+        const hasMySQL = opts.some((t) => t.includes('IntelliJ Orders DB'));
+        const hasEditBtn = Boolean(document.querySelector('[data-testid="db-edit-conn-btn"]'));
+        return { hasSQLite, hasMySQL, hasEditBtn, opts };
+      })()`);
+      if (!dbCheck.hasSQLite || !dbCheck.hasMySQL || !dbCheck.hasEditBtn) {
+        throw new Error(`Expected IntelliJ SQLite & MySQL DBs imported + edit button visible, got ${JSON.stringify(dbCheck)}`);
+      }
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

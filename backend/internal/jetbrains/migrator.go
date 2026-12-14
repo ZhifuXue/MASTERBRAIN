@@ -59,13 +59,18 @@ type MigratedSDK struct {
 }
 
 type MigratedDataSource struct {
-	Name     string `json:"name"`
-	Driver   string `json:"driver"` // "sqlite", "postgres", "mysql"
-	Host     string `json:"host,omitempty"`
-	Port     int    `json:"port,omitempty"`
-	Database string `json:"database"`
-	Username string `json:"username,omitempty"`
-	Source   string `json:"source"`
+	Name            string `json:"name"`
+	Driver          string `json:"driver"` // "sqlite", "postgres", "mysql"
+	Host            string `json:"host,omitempty"`
+	Port            int    `json:"port,omitempty"`
+	Database        string `json:"database"`
+	Username        string `json:"username,omitempty"`
+	Password        string `json:"password,omitempty"`
+	SSLMode         string `json:"sslMode,omitempty"`
+	ReadOnly        bool   `json:"readOnly,omitempty"`
+	HasStoredSecret bool   `json:"hasStoredSecret,omitempty"`
+	Scope           string `json:"scope,omitempty"`
+	Source          string `json:"source"`
 }
 
 type MigratedSettings struct {
@@ -327,6 +332,15 @@ func (m *Manager) DiscoverLocalIDEs() []DetectedIDE {
 				plugDir = ""
 			}
 			optDir := filepath.Join(cfgDir, "options")
+			hasDS := fileExists(filepath.Join(optDir, "dataSources.xml"))
+			if !hasDS {
+				for _, rp := range collectJetBrainsRecentProjects(optDir, home) {
+					if fileExists(filepath.Join(rp, ".idea", "dataSources.xml")) {
+						hasDS = true
+						break
+					}
+				}
+			}
 			add(DetectedIDE{
 				ID:             "jb-" + slugify(e.Name()),
 				Family:         "jetbrains",
@@ -340,7 +354,7 @@ func (m *Manager) DiscoverLocalIDEs() []DetectedIDE {
 				HasThemes:      dirExists(filepath.Join(cfgDir, "colors")) || fileExists(filepath.Join(optDir, "laf.xml")),
 				HasTemplates:   dirExists(filepath.Join(cfgDir, "templates")),
 				HasRecent:      fileExists(filepath.Join(optDir, "recentProjects.xml")) || fileExists(filepath.Join(optDir, "recentSolutions.xml")),
-				HasDataSources: fileExists(filepath.Join(optDir, "dataSources.xml")),
+				HasDataSources: hasDS,
 				HasSDKs:        fileExists(filepath.Join(optDir, "jdk.table.xml")),
 			})
 		}
@@ -749,11 +763,13 @@ func (m *Manager) migrateJetBrains(req MigrationRequest, rep *MigrationReport) e
 		rep.RecentProjects = dedupStrings(rep.RecentProjects)
 	}
 
-	// 5. Global DataSources (options/dataSources.xml)
+	// 5. Global + Project-Level + Recent Projects + Sibling DataGrip DataSources (dataSources.xml + dataSources.local.xml)
 	if req.ImportDB {
-		if b, err := os.ReadFile(filepath.Join(optDir, "dataSources.xml")); err == nil {
-			rep.DataSources = append(rep.DataSources, parseJetBrainsDataSources(StripBOM(b), home)...)
+		recentForDB := rep.RecentProjects
+		if len(recentForDB) == 0 {
+			recentForDB = collectJetBrainsRecentProjects(optDir, home)
 		}
+		rep.DataSources = append(rep.DataSources, ExtractAllJetBrainsDataSources(cfgDir, req.WorkspaceRoot, recentForDB)...)
 	}
 
 	// 6. ALL Installed JetBrains Plugins (plugins/<dir>/lib/*.jar and plugins/*.jar)
@@ -811,7 +827,17 @@ func (m *Manager) migrateJetBrains(req MigrationRequest, rep *MigrationReport) e
 		rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已导入 %d 个最近项目路径", len(rep.RecentProjects)))
 	}
 	if len(rep.DataSources) > 0 {
-		rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已导入 %d 个全局数据库连接", len(rep.DataSources)))
+		secretCnt := 0
+		for _, ds := range rep.DataSources {
+			if ds.HasStoredSecret {
+				secretCnt++
+			}
+		}
+		if secretCnt > 0 {
+			rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已导入 %d 个 IntelliJ / DataGrip 数据库连接（含全局与项目级配置，其中 %d 个使用系统钥匙串加密密码，首次连接补填密码即可）", len(rep.DataSources), secretCnt))
+		} else {
+			rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已导入 %d 个 IntelliJ / DataGrip 数据库连接（含全局与项目级配置）", len(rep.DataSources)))
+		}
 	}
 	return nil
 }
@@ -1932,51 +1958,7 @@ func parseJetBrainsRecentProjects(data []byte, home string) []string {
 }
 
 func parseJetBrainsDataSources(data []byte, home string) []MigratedDataSource {
-	var parsed struct {
-		Components []struct {
-			DataSources []struct {
-				Name    string `xml:"name,attr"`
-				JdbcURL string `xml:"jdbc-url"`
-			} `xml:"data-source"`
-		} `xml:"component"`
-	}
-	if xml.Unmarshal(data, &parsed) != nil {
-		return nil
-	}
-	var out []MigratedDataSource
-	for _, c := range parsed.Components {
-		for _, ds := range c.DataSources {
-			raw := strings.TrimSpace(ds.JdbcURL)
-			switch {
-			case strings.HasPrefix(raw, "jdbc:sqlite:"):
-				p := strings.ReplaceAll(strings.TrimPrefix(raw, "jdbc:sqlite:"), "$USER_HOME$", home)
-				out = append(out, MigratedDataSource{Name: ds.Name, Driver: "sqlite", Database: p, Source: "jetbrains"})
-			case strings.HasPrefix(raw, "jdbc:postgresql://"):
-				if u, err := url.Parse(strings.TrimPrefix(raw, "jdbc:")); err == nil {
-					port := 5432
-					if u.Port() != "" {
-						port, _ = strconv.Atoi(u.Port())
-					}
-					out = append(out, MigratedDataSource{
-						Name: ds.Name, Driver: "postgres", Host: u.Hostname(), Port: port,
-						Database: strings.TrimPrefix(u.Path, "/"), Source: "jetbrains",
-					})
-				}
-			case strings.HasPrefix(raw, "jdbc:mysql://"), strings.HasPrefix(raw, "jdbc:mariadb://"):
-				if u, err := url.Parse(strings.TrimPrefix(raw, "jdbc:")); err == nil {
-					port := 3306
-					if u.Port() != "" {
-						port, _ = strconv.Atoi(u.Port())
-					}
-					out = append(out, MigratedDataSource{
-						Name: ds.Name, Driver: "mysql", Host: u.Hostname(), Port: port,
-						Database: strings.TrimPrefix(u.Path, "/"), Source: "jetbrains",
-					})
-				}
-			}
-		}
-	}
-	return out
+	return parseJetBrainsDataSourcesWithLocal(data, nil, "global", "", home)
 }
 
 func inspectJetBrainsPluginJars(fallbackName string, jarPaths []string) (*PluginManifest, []ImportedTheme, []LiveTemplate) {

@@ -159,6 +159,88 @@ func (m *Manager) SaveConnection(cfg ConnectionConfig) (ConnectionConfig, error)
 	return cfg, nil
 }
 
+// UpsertImportedConnection saves an imported database connection without duplicating identical targets,
+// and enriches an existing connection if newly discovered metadata fills in missing username/password/sslMode/readOnly.
+// Returns (savedConfig, wasNewlyAdded, err).
+func (m *Manager) UpsertImportedConnection(cfg ConnectionConfig) (ConnectionConfig, bool, error) {
+	if strings.TrimSpace(cfg.Driver) == "" {
+		if strings.TrimSpace(cfg.Host) != "" {
+			cfg.Driver = "mysql"
+		} else {
+			cfg.Driver = "sqlite"
+		}
+	}
+	if cfg.Port == 0 {
+		switch cfg.Driver {
+		case "mysql":
+			cfg.Port = 3306
+		case "postgres":
+			cfg.Port = 5432
+		}
+	}
+	if strings.TrimSpace(cfg.Name) == "" {
+		if cfg.Database != "" {
+			cfg.Name = fmt.Sprintf("%s · %s", strings.ToUpper(cfg.Driver), filepath.Base(cfg.Database))
+		} else if cfg.Host != "" {
+			cfg.Name = fmt.Sprintf("%s · %s:%d", strings.ToUpper(cfg.Driver), cfg.Host, cfg.Port)
+		} else {
+			return cfg, false, errors.New("connection name is required")
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	norm := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+	for i := range m.configs {
+		cur := &m.configs[i]
+		sameEndpoint := norm(cur.Driver) == norm(cfg.Driver) &&
+			norm(cur.Host) == norm(cfg.Host) &&
+			cur.Port == cfg.Port &&
+			norm(cur.Database) == norm(cfg.Database)
+		if !sameEndpoint {
+			continue
+		}
+		sameUser := norm(cur.Username) == norm(cfg.Username)
+		canEnrichEmptyUser := cur.Username == "" && cfg.Username != ""
+		if !sameUser && !canEnrichEmptyUser {
+			continue
+		}
+		changed := false
+		if cur.Username == "" && cfg.Username != "" {
+			cur.Username = cfg.Username
+			changed = true
+		}
+		if cur.Password == "" && cfg.Password != "" {
+			cur.Password = cfg.Password
+			changed = true
+		}
+		if cur.SSLMode == "" && cfg.SSLMode != "" {
+			cur.SSLMode = cfg.SSLMode
+			changed = true
+		}
+		if !cur.ReadOnly && cfg.ReadOnly {
+			cur.ReadOnly = true
+			changed = true
+		}
+		if changed {
+			if old, ok := m.pools[cur.ID]; ok {
+				_ = old.Close()
+				delete(m.pools, cur.ID)
+			}
+			m.save()
+		}
+		return *cur, false, nil
+	}
+
+	if cfg.ID == "" {
+		cfg.ID = fmt.Sprintf("ds-%d", time.Now().UnixNano())
+	}
+	m.configs = append(m.configs, cfg)
+	m.save()
+	return cfg, true, nil
+}
+
 func (m *Manager) DeleteConnection(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

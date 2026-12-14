@@ -188,6 +188,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/db/row-edit", s.handleDBRowEdit)
 	mux.HandleFunc("/api/db/export", s.handleDBExport)
 	mux.HandleFunc("/api/db/import-idea", s.handleDBImportIdea)
+	mux.HandleFunc("/api/db/import-jetbrains", s.handleDBImportJetBrains)
 	mux.HandleFunc("/api/db/autodiscover", s.handleDBAutoDiscover)
 	mux.HandleFunc("/api/db/generate-code", s.handleDBGenerateCode)
 	mux.HandleFunc("/api/db/saved-queries", s.handleDBSavedQueries)
@@ -426,6 +427,20 @@ func (s *Server) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request) {
 			if cur.GradleUserHome == "" && ideaMaven.GradleUserHome != "" {
 				cur.GradleUserHome = ideaMaven.GradleUserHome
 			}
+		})
+	}
+	// Auto-import IntelliJ project-level .idea/dataSources.xml + .idea/dataSources.local.xml on project open
+	for _, ds := range jetbrains.ExtractWorkspaceIdeaDataSources(target) {
+		_, _, _ = s.DB.UpsertImportedConnection(db.ConnectionConfig{
+			Name:     ds.Name,
+			Driver:   ds.Driver,
+			Host:     ds.Host,
+			Port:     ds.Port,
+			Database: ds.Database,
+			Username: ds.Username,
+			Password: ds.Password,
+			SSLMode:  ds.SSLMode,
+			ReadOnly: ds.ReadOnly,
 		})
 	}
 	s.handleWorkspaceInfo(w, r)
@@ -1505,12 +1520,84 @@ func (s *Server) handleDBExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDBImportIdea(w http.ResponseWriter, r *http.Request) {
-	list, err := s.DB.ImportFromIdea(s.WS.Root())
-	if err != nil {
-		writeError(w, 400, err.Error())
+	ws := s.WS.Root()
+	ideaSources := jetbrains.ExtractWorkspaceIdeaDataSources(ws)
+	if len(ideaSources) == 0 {
+		list, err := s.DB.ImportFromIdea(ws)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, list)
 		return
 	}
-	writeJSON(w, list)
+	var imported []db.ConnectionConfig
+	for _, ds := range ideaSources {
+		if saved, _, err := s.DB.UpsertImportedConnection(db.ConnectionConfig{
+			Name:     ds.Name,
+			Driver:   ds.Driver,
+			Host:     ds.Host,
+			Port:     ds.Port,
+			Database: ds.Database,
+			Username: ds.Username,
+			Password: ds.Password,
+			SSLMode:  ds.SSLMode,
+			ReadOnly: ds.ReadOnly,
+		}); err == nil {
+			imported = append(imported, saved)
+		}
+	}
+	writeJSON(w, imported)
+}
+
+func (s *Server) handleDBImportJetBrains(w http.ResponseWriter, r *http.Request) {
+	ws := s.WS.Root()
+	found, sources := s.JB.DiscoverAllLocalJetBrainsDataSources(ws)
+	newlyAdded := 0
+	updated := 0
+	secretHintCount := 0
+	for _, ds := range found {
+		if ds.HasStoredSecret {
+			secretHintCount++
+		}
+		_, added, err := s.DB.UpsertImportedConnection(db.ConnectionConfig{
+			Name:     ds.Name,
+			Driver:   ds.Driver,
+			Host:     ds.Host,
+			Port:     ds.Port,
+			Database: ds.Database,
+			Username: ds.Username,
+			Password: ds.Password,
+			SSLMode:  ds.SSLMode,
+			ReadOnly: ds.ReadOnly,
+		})
+		if err == nil {
+			if added {
+				newlyAdded++
+			} else {
+				updated++
+			}
+		}
+	}
+	// Also scan workspace application.yml / .env / docker-compose for plaintext credentials to enrich imported connections!
+	if ws != "" {
+		if autoList, err := s.DB.AutoDiscoverProject(ws, false); err == nil {
+			for _, ac := range autoList {
+				_, added, err := s.DB.UpsertImportedConnection(ac.Config)
+				if err == nil && added {
+					newlyAdded++
+				}
+			}
+		}
+	}
+	writeJSON(w, map[string]interface{}{
+		"discovered":      len(found),
+		"imported":        newlyAdded,
+		"updated":         updated,
+		"sources":         sources,
+		"secretHintCount": secretHintCount,
+		"connections":     s.DB.ListConnections(),
+	})
 }
 
 func (s *Server) handleDBParseURL(w http.ResponseWriter, r *http.Request) {
@@ -2008,28 +2095,19 @@ func (s *Server) applyMigrationReport(rep *jetbrains.MigrationReport) workspace.
 		}
 	})
 
-	// Apply imported database connections into Database Client (deduplicated by driver+host+database)
-	if len(rep.DataSources) > 0 {
-		existing := s.DB.ListConnections()
-		seenDB := map[string]bool{}
-		for _, c := range existing {
-			seenDB[c.Driver+"|"+c.Host+"|"+c.Database] = true
-		}
-		for _, ds := range rep.DataSources {
-			sig := ds.Driver + "|" + ds.Host + "|" + ds.Database
-			if seenDB[sig] {
-				continue
-			}
-			seenDB[sig] = true
-			_, _ = s.DB.SaveConnection(db.ConnectionConfig{
-				Name:     ds.Name,
-				Driver:   ds.Driver,
-				Host:     ds.Host,
-				Port:     ds.Port,
-				Database: ds.Database,
-				Username: ds.Username,
-			})
-		}
+	// Apply imported database connections into Database Client (smart dedupe + field enrichment across port/user/ssl/readonly)
+	for _, ds := range rep.DataSources {
+		_, _, _ = s.DB.UpsertImportedConnection(db.ConnectionConfig{
+			Name:     ds.Name,
+			Driver:   ds.Driver,
+			Host:     ds.Host,
+			Port:     ds.Port,
+			Database: ds.Database,
+			Username: ds.Username,
+			Password: ds.Password,
+			SSLMode:  ds.SSLMode,
+			ReadOnly: ds.ReadOnly,
+		})
 	}
 	return st
 }

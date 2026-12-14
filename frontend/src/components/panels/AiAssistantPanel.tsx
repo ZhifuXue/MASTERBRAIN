@@ -165,8 +165,14 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   };
 
   useEffect(() => {
-    syncDesktopApps(true);
+    api<AIProvider[]>('/api/ai/providers')
+      .then((list) => applyProviderSelection(list || []))
+      .catch(() => {});
     loadCheckpoints();
+    const timer = setTimeout(() => {
+      syncDesktopApps(true);
+    }, 2500);
+    return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {

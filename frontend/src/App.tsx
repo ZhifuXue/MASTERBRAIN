@@ -12,7 +12,6 @@ import { queueImportedTheme, queueLiveTemplates, queueSQLSchema } from './editor
 import { BrandLogo } from './components/BrandLogo';
 import { MenuBar } from './components/MenuBar';
 import { ProjectTreePanel } from './components/panels/ProjectTreePanel';
-import { AiAssistantPanel } from './components/panels/AiAssistantPanel';
 import type { SearchEverywhereScope } from './components/modals/SearchModals';
 import { useDialog } from './components/modals/DialogContext';
 import { fmtShortcut } from './utils/platform';
@@ -22,7 +21,8 @@ import {
   LiveTemplate, OpenTab, PortProcess, ProjectModel, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
 } from './types';
 
-// Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, Git/Maven/Search/Preview completely out of cold-boot memory!)
+// Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, AI Hub, Git/Maven/Search/Preview out of cold-boot entry!)
+const AiAssistantPanel = lazy(() => import('./components/panels/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel })));
 const CodeEditor = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.CodeEditor })));
 const MonacoDiffView = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.MonacoDiffView })));
 const LivePreviewPanel = lazy(() => import('./components/panels/LivePreviewPanel').then((m) => ({ default: m.LivePreviewPanel })));
@@ -614,8 +614,10 @@ export const App: React.FC = () => {
       const pCnt = rep.importedPlugins?.length || 0;
       const tCnt = rep.importedThemes?.length || 0;
       const sCnt = rep.templatesAdded || 0;
+      const dbCnt = rep.dataSources?.length || 0;
       const mvnNote = rep.settings?.mavenSettingsPath || rep.settings?.mavenHome || rep.settings?.mavenLocalRepo ? ' · Maven 配置已同步' : '';
-      showToast(`已从 ${rep.sourceProduct || rep.sourceFamily} 一键导入（插件 ${pCnt} · 主题 ${tCnt} · 模板 ${sCnt}${mvnNote}）`);
+      const dbNote = dbCnt > 0 ? ` · 数据库 ${dbCnt}` : '';
+      showToast(`已从 ${rep.sourceProduct || rep.sourceFamily} 一键导入（插件 ${pCnt} · 主题 ${tCnt} · 模板 ${sCnt}${dbNote}${mvnNote}）`);
     }
   };
 
@@ -3266,6 +3268,7 @@ export const App: React.FC = () => {
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <DatabasePanel
                       workspaceRoot={workspaceRoot}
+                      refreshKey={pluginRefreshKey}
                       theme={theme}
                       fontSize={fontSize}
                       pendingSql={pendingDbSql}
@@ -3617,53 +3620,55 @@ export const App: React.FC = () => {
             <div className="resizer-v" onMouseDown={(e) => startResize('right', e)} />
             <div className="side-panel" style={{ width: rightWidth }}>
               {rightTool === 'ai' && (
-                <AiAssistantPanel
-                  workspaceRoot={workspaceRoot}
-                  activeFile={activeTab?.kind === 'file' ? {
-                    path: activeTab.path!,
-                    relPath: activeTab.relPath || activeTab.title,
-                    content: activeTab.content || '',
-                    language: activeTab.language || 'plaintext',
-                  } : undefined}
-                  selectedCode={selectedCode}
-                  activeDbConnectionId={activeDb?.id}
-                  activeDbName={activeDb?.name}
-                  pendingRequest={pendingAI}
-                  onClearPending={() => setPendingAI(null)}
-                  onProviderSelected={setAiProviderId}
-                  onOpenVisualReview={(plan, initialPath, summary) => {
-                    setVisualAiReview({ open: true, plan, initialPath, summary });
-                  }}
-                  onVisualPlanApplied={handleVisualPlanApplied}
-                  onVisualRollback={handleVisualRollback}
-                  onTriggerInlineEdit={() => setInlineAiSignal((n) => n + 1)}
-                  onPreviewDiffApply={(newCode, title) => {
-                    if (!activeTab || activeTab.kind !== 'file') return;
-                    const targetTabId = activeTab.id;
-                    const targetPath = activeTab.path!;
-                    openDiffTab({
-                      id: `diff:ai:${Date.now()}`,
-                      title,
-                      original: activeTab.content || '',
-                      modified: newCode,
-                      language: activeTab.language,
-                      readOnly: false,
-                      onApplyModified: async (applied) => {
-                        setTabs((prev) => prev.map((t) => (t.id === targetTabId ? { ...t, content: applied, dirty: true } : t)));
-                        await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: targetPath, content: applied }) });
-                        setTabs((prev) => prev.map((t) => (t.id === targetTabId ? { ...t, savedContent: applied, dirty: false } : t)));
-                        setActiveTabId(targetTabId);
-                        runDiagnostics(targetPath, applied);
-                        showToast('Applied AI diff and saved!');
-                        refreshGit();
-                      },
-                    });
-                  }}
-                  onOpenInteractiveCLI={(cmd, title) => {
-                    setBottomTool('terminal');
-                    setTermLaunch({ id: `cli-${Date.now()}`, title, cmd });
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <AiAssistantPanel
+                    workspaceRoot={workspaceRoot}
+                    activeFile={activeTab?.kind === 'file' ? {
+                      path: activeTab.path!,
+                      relPath: activeTab.relPath || activeTab.title,
+                      content: activeTab.content || '',
+                      language: activeTab.language || 'plaintext',
+                    } : undefined}
+                    selectedCode={selectedCode}
+                    activeDbConnectionId={activeDb?.id}
+                    activeDbName={activeDb?.name}
+                    pendingRequest={pendingAI}
+                    onClearPending={() => setPendingAI(null)}
+                    onProviderSelected={setAiProviderId}
+                    onOpenVisualReview={(plan, initialPath, summary) => {
+                      setVisualAiReview({ open: true, plan, initialPath, summary });
+                    }}
+                    onVisualPlanApplied={handleVisualPlanApplied}
+                    onVisualRollback={handleVisualRollback}
+                    onTriggerInlineEdit={() => setInlineAiSignal((n) => n + 1)}
+                    onPreviewDiffApply={(newCode, title) => {
+                      if (!activeTab || activeTab.kind !== 'file') return;
+                      const targetTabId = activeTab.id;
+                      const targetPath = activeTab.path!;
+                      openDiffTab({
+                        id: `diff:ai:${Date.now()}`,
+                        title,
+                        original: activeTab.content || '',
+                        modified: newCode,
+                        language: activeTab.language,
+                        readOnly: false,
+                        onApplyModified: async (applied) => {
+                          setTabs((prev) => prev.map((t) => (t.id === targetTabId ? { ...t, content: applied, dirty: true } : t)));
+                          await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: targetPath, content: applied }) });
+                          setTabs((prev) => prev.map((t) => (t.id === targetTabId ? { ...t, savedContent: applied, dirty: false } : t)));
+                          setActiveTabId(targetTabId);
+                          runDiagnostics(targetPath, applied);
+                          showToast('Applied AI diff and saved!');
+                          refreshGit();
+                        },
+                      });
+                    }}
+                    onOpenInteractiveCLI={(cmd, title) => {
+                      setBottomTool('terminal');
+                      setTermLaunch({ id: `cli-${Date.now()}`, title, cmd });
+                    }}
+                  />
+                </Suspense>
               )}
               {rightTool === 'toolchain' && (
                 <Suspense fallback={null}>

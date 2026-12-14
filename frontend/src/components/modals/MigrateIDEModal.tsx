@@ -262,12 +262,20 @@ export const MigrateIDEModal: React.FC<MigrateIDEModalProps> = ({
                   {lastReport.summaryItems.map((s: string, i: number) => <div key={i}>• {s}</div>)}
                 </div>
               )}
-              {(lastReport.settings?.mavenSettingsPath || lastReport.settings?.mavenLocalRepo || lastReport.settings?.mavenHome || lastReport.settings?.javaHome) && (
+              {(lastReport.settings?.mavenSettingsPath || lastReport.settings?.mavenLocalRepo || lastReport.settings?.mavenHome || lastReport.settings?.javaHome || lastReport.dataSources?.length > 0) && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 3 }}>
                   {lastReport.settings?.mavenHome && <span className="pill pill-orange mono">Maven: {lastReport.settings.mavenHome}</span>}
                   {lastReport.settings?.mavenSettingsPath && <span className="pill pill-blue mono">settings.xml: {lastReport.settings.mavenSettingsPath}</span>}
                   {lastReport.settings?.mavenLocalRepo && <span className="pill pill-green mono">LocalRepo: {lastReport.settings.mavenLocalRepo}</span>}
                   {lastReport.settings?.javaHome && <span className="pill mono">JDK: {lastReport.settings.javaHome}</span>}
+                  {(lastReport.dataSources || []).slice(0, 6).map((ds: any, idx: number) => (
+                    <span key={idx} className="pill pill-blue mono">
+                      DB({ds.driver}): {ds.name}{ds.username ? ` · ${ds.username}` : ''}
+                    </span>
+                  ))}
+                  {(lastReport.dataSources?.length || 0) > 6 && (
+                    <span className="pill mono">+{lastReport.dataSources.length - 6} 更多库</span>
+                  )}
                 </div>
               )}
             </div>
@@ -296,7 +304,7 @@ export const MigrateIDEModal: React.FC<MigrateIDEModalProps> = ({
                   <input type="checkbox" checked={optRecent} onChange={(e) => setOptRecent(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 最近打开的项目列表
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={optDb} onChange={(e) => setOptDb(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 全局数据库连接 (JDBC/SQLTools)
+                  <input type="checkbox" checked={optDb} onChange={(e) => setOptDb(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 全部数据库连接 (全局 + .idea + DataGrip)
                 </label>
               </div>
             </div>

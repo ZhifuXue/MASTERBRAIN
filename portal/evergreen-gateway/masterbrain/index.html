@@ -547,6 +547,13 @@
           <span class="rec-tag" id="tag-mac-arm64" style="display:none">当前系统推荐</span>
         </div>
         <div class="dl-actions">
+          <div class="mac-cmd-box" style="border-color: rgba(25, 240, 160, 0.35);">
+            <div class="mac-cmd-head" style="background: rgba(25, 240, 160, 0.08); color: var(--emerald);">
+              <span>⚡ 推荐：一行命令免隔离直装（与 Homebrew 同原理 · 无需浏览器下载 · 零弹窗免密码）</span>
+              <button type="button" class="mac-cmd-copy">复制命令</button>
+            </div>
+            <pre class="mac-cmd-pre" style="max-height:none;font-size:12px;color:#e6f7ff;padding:11px 12px;">curl -fsSL https://evergreen-8b.vercel.app/masterbrain/install.sh | bash</pre>
+          </div>
           <a class="dl-row" id="link-mac-arm64" href="https://drive.usercontent.google.com/download?id=1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj&export=download&confirm=t">
             <div>
               <div class="dl-name">MASTERBRAIN-2.0.0-mac-arm64.zip</div>
@@ -561,12 +568,14 @@
             </div>
             <span class="dl-btn-pill">安装脚本</span>
           </a>
-          <div class="mac-cmd-box">
-            <div class="mac-cmd-head">
-              <span>💻 下载到任意目录后终端粘贴回车（自动定位安装包 + 免签放行启动）</span>
-              <button type="button" class="mac-cmd-copy">复制命令</button>
-            </div>
-            <pre class="mac-cmd-pre">sudo bash -c '
+          <details style="margin-top:2px;">
+            <summary style="cursor:pointer;font-size:11.5px;color:var(--text-sec);padding:4px 2px;user-select:none;">▸ 已通过浏览器手动下载 .zip？展开全盘定位 + 放行命令</summary>
+            <div class="mac-cmd-box" style="margin-top:6px;">
+              <div class="mac-cmd-head">
+                <span>💻 自动定位任意目录已下载的 .zip / .app 并清除浏览器隔离标记</span>
+                <button type="button" class="mac-cmd-copy">复制命令</button>
+              </div>
+              <pre class="mac-cmd-pre">sudo bash -c '
 U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
 pick() {
   R=$(mdfind "kMDItemFSName == \"$1\"c" 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
@@ -596,7 +605,8 @@ xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app 2>/dev/null || true
 chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
 codesign --force --deep --sign - /Applications/MASTERBRAIN.app
 ' &amp;&amp; open /Applications/MASTERBRAIN.app</pre>
-          </div>
+            </div>
+          </details>
         </div>
       </div>
 
@@ -637,6 +647,13 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
           <span class="rec-tag" id="tag-mac-x64" style="display:none">当前系统推荐</span>
         </div>
         <div class="dl-actions">
+          <div class="mac-cmd-box" style="border-color: rgba(25, 240, 160, 0.35);">
+            <div class="mac-cmd-head" style="background: rgba(25, 240, 160, 0.08); color: var(--emerald);">
+              <span>⚡ 推荐：一行命令免隔离直装（自动识别 Intel 架构 · 零弹窗免密码）</span>
+              <button type="button" class="mac-cmd-copy">复制命令</button>
+            </div>
+            <pre class="mac-cmd-pre" style="max-height:none;font-size:12px;color:#e6f7ff;padding:11px 12px;">curl -fsSL https://evergreen-8b.vercel.app/masterbrain/install.sh | bash</pre>
+          </div>
           <a class="dl-row" id="link-mac-x64" href="https://drive.usercontent.google.com/download?id=10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX&export=download&confirm=t">
             <div>
               <div class="dl-name">MASTERBRAIN-2.0.0-mac-x64.zip</div>
@@ -651,42 +668,6 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
             </div>
             <span class="dl-btn-pill">安装脚本</span>
           </a>
-          <div class="mac-cmd-box">
-            <div class="mac-cmd-head">
-              <span>💻 下载到任意目录后终端粘贴回车（自动定位安装包 + 免签放行启动）</span>
-              <button type="button" class="mac-cmd-copy">复制命令</button>
-            </div>
-            <pre class="mac-cmd-pre">sudo bash -c '
-U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
-pick() {
-  R=$(mdfind "kMDItemFSName == \"$1\"c" 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
-  [ -n "$R" ] || R=$(find "$PWD" "$H/Downloads" "$H/Desktop" "$H/Documents" "$H" -maxdepth 4 \
-    \( -name Library -o -name .Trash -o -name ".[!.]*" -o -name node_modules \) -prune \
-    -o -iname "$1" -print 2>/dev/null | grep -vE "^/Applications/MASTERBRAIN\.app$|/\.Trash/")
-  printf "%s\n" "$R" | sort -u | while IFS= read -r f; do
-    [ -n "$f" ] &amp;&amp; [ -e "$f" ] &amp;&amp; stat -f "%m %N" "$f"
-  done | sort -rn | head -n 1 | cut -d" " -f2-
-}
-APP=$(pick "MASTERBRAIN*.app")
-ZIP=$(pick "MASTERBRAIN*mac*.zip")
-if [ -n "$APP" ] &amp;&amp; { [ -z "$ZIP" ] || [ "$(dirname "$APP")" = "$(dirname "$ZIP")" ] || [ "$APP" -nt "$ZIP" ]; }; then
-  echo "Found app: $APP"
-  rm -rf /Applications/MASTERBRAIN.app &amp;&amp; ditto "$APP" /Applications/MASTERBRAIN.app &amp;&amp; rm -rf "$APP"
-elif [ -n "$ZIP" ]; then
-  echo "Found package: $ZIP"
-  rm -rf /Applications/MASTERBRAIN.app &amp;&amp; ditto -x -k "$ZIP" /Applications
-elif [ ! -d /Applications/MASTERBRAIN.app ]; then
-  ARCH=$([ "$(uname -m)" = "arm64" ] &amp;&amp; echo mac-arm64 || echo mac-x64)
-  ZIP="$H/Downloads/MASTERBRAIN-2.0.0-$ARCH.zip"
-  curl -fL "https://evergreen-8b.vercel.app/masterbrain/download/$ARCH" -o "$ZIP" &amp;&amp; ditto -x -k "$ZIP" /Applications
-fi
-chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
-xattr -cr /Applications/MASTERBRAIN.app
-xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app 2>/dev/null || true
-chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
-codesign --force --deep --sign - /Applications/MASTERBRAIN.app
-' &amp;&amp; open /Applications/MASTERBRAIN.app</pre>
-          </div>
         </div>
       </div>
 

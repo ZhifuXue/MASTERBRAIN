@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Database, Plus, Trash2, Play, RefreshCw, Download, Table2, Key,
   FileCode, Sparkles, Upload, Check, Columns, Eye, Radar, Code2,
-  Bookmark, GitCompare, Search, Copy
+  Bookmark, GitCompare, Search, Copy, Edit3
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { initMonaco, monaco, monacoThemeForApp, updateSQLSchemaCompletions } from '../../editor/monacoSetup';
@@ -12,6 +12,7 @@ import { useDialog } from '../modals/DialogContext';
 
 interface DatabasePanelProps {
   workspaceRoot: string;
+  refreshKey?: number;
   theme?: string;
   fontSize?: number;
   pendingSql?: { id: number; sql: string } | null;
@@ -33,6 +34,7 @@ const CODE_TARGETS = [
 
 export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   workspaceRoot,
+  refreshKey = 0,
   theme = 'darcula',
   fontSize = 13,
   pendingSql,
@@ -178,7 +180,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   useEffect(() => {
     loadConnections();
     loadSavedQueries();
-  }, []);
+  }, [workspaceRoot, refreshKey]);
 
   // Embedded DataGrip-style Monaco SQL Console with live Table/Column Autocomplete
   useEffect(() => {
@@ -462,14 +464,54 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   };
 
   const importIdeaDS = async () => {
+    setBusy(true);
+    setError('');
+    setNotice('');
     try {
-      const list = await api<any[]>('/api/db/import-idea', { method: 'POST' });
-      await loadConnections();
-      setError('');
-      setNotice(`Imported ${list.length} datasource(s) from .idea/dataSources.xml`);
+      const res = await api<{
+        discovered: number;
+        imported: number;
+        updated: number;
+        sources: string[];
+        secretHintCount: number;
+        connections: any[];
+      }>('/api/db/import-jetbrains', { method: 'POST' });
+      const list = res?.connections || [];
+      setConnections(list);
+      if (!activeId && list.length > 0) setActiveId(list[0].id);
+      if ((res?.discovered || 0) > 0 || (res?.imported || 0) > 0) {
+        const srcText = res.sources?.length ? `（来源: ${res.sources.slice(0, 3).join(' · ')}）` : '';
+        const secHint = res.secretHintCount > 0 ? `；其中 ${res.secretHintCount} 个由系统钥匙串托管密码，点右侧编辑图标补填密码即可直连` : '';
+        setNotice(`✓ 已同步 ${res.discovered} 个 IntelliJ / DataGrip 数据库配置（新增 ${res.imported} · 更新 ${res.updated}）${srcText}${secHint}`);
+      } else {
+        setNotice('未在本机 IntelliJ / DataGrip 全局目录或当前工程 .idea 中检测到 dataSources.xml；可尝试上方雷达图标扫描 application.yml / .env。');
+      }
     } catch (e: any) {
-      setError(e.message);
+      setError(`导入 IntelliJ 数据库配置失败: ${e.message}`);
+    } finally {
+      setBusy(false);
     }
+  };
+
+  const openEditActiveConnection = () => {
+    const cur = connections.find((c) => c.id === activeId);
+    if (!cur) return;
+    setForm({
+      id: cur.id || '',
+      name: cur.name || '',
+      driver: cur.driver || 'mysql',
+      host: cur.host || '127.0.0.1',
+      port: cur.port || (cur.driver === 'postgres' ? 5432 : 3306),
+      database: cur.database || '',
+      username: cur.username || '',
+      password: cur.password || '',
+      sslMode: cur.sslMode || 'disable',
+      readOnly: Boolean(cur.readOnly),
+    });
+    setPasteUrl('');
+    setUrlParseMsg('');
+    setTestMsg('');
+    setShowAdd(true);
   };
 
   const visibleTables = (schemaTree?.tables || []).filter((t: any) =>
@@ -483,10 +525,10 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         <div className="panel-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Database size={14} color="var(--orange)" /> Database</span>
           <div style={{ display: 'flex', gap: 1 }}>
-            <button className="btn btn-ghost btn-sm" title="Auto-Discover from application.yml / .env / docker-compose / SQLite" onClick={autoDiscoverProjectDBs}><Radar size={13} color="var(--cyan)" /></button>
-            <button className="btn btn-ghost btn-sm" title="New Connection" onClick={() => { setShowAdd(true); setTestMsg(''); }}><Plus size={13} /></button>
-            <button className="btn btn-ghost btn-sm" title="Import .idea/dataSources.xml" onClick={importIdeaDS}><Upload size={13} /></button>
-            <button className="btn btn-ghost btn-sm" title="Refresh Schema" onClick={() => activeId && loadSchema(activeId)}><RefreshCw size={12.5} /></button>
+            <button className="btn btn-ghost btn-sm" title="自动扫描当前工程 application.yml / .env / docker-compose / SQLite" onClick={autoDiscoverProjectDBs}><Radar size={13} color="var(--cyan)" /></button>
+            <button className="btn btn-ghost btn-sm" data-testid="db-new-conn-btn" title="New Connection" onClick={() => { setForm({ id: '', name: 'Local MySQL', driver: 'mysql', host: '127.0.0.1', port: 3306, database: '', username: 'root', password: '', sslMode: 'disable', readOnly: false }); setPasteUrl(''); setUrlParseMsg(''); setShowAdd(true); setTestMsg(''); }}><Plus size={13} /></button>
+            <button className="btn btn-ghost btn-sm" data-testid="db-import-jetbrains-btn" title="一键导入本机 IntelliJ IDEA / DataGrip / 当前工程 .idea 数据库配置" onClick={importIdeaDS}><Upload size={13} color="var(--green-bright)" /></button>
+            <button className="btn btn-ghost btn-sm" title="刷新表结构 (Refresh Schema)" onClick={() => activeId && loadSchema(activeId)}><RefreshCw size={12.5} /></button>
           </div>
         </div>
 
@@ -506,6 +548,16 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
               <option key={c.id} value={c.id}>{c.name} ({c.driver})</option>
             ))}
           </select>
+          {activeId && (
+            <button
+              className="btn btn-ghost btn-sm"
+              data-testid="db-edit-conn-btn"
+              title="编辑连接配置 / 补填密码"
+              onClick={openEditActiveConnection}
+            >
+              <Edit3 size={12} color="var(--accent-text)" />
+            </button>
+          )}
           {activeId && (
             <button className="btn btn-ghost btn-sm" title="Delete Connection" onClick={async () => {
               const ok = await showConfirm({
@@ -566,13 +618,21 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           ))}
 
           {!activeId && (
-            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9, color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.55 }}>
-              <div>Pure native Go drivers for <b>SQLite, PostgreSQL &amp; MySQL</b> — zero JDBC setup.</div>
-              <button className="btn btn-primary btn-sm" onClick={autoDiscoverProjectDBs} disabled={busy}>
-                <Radar size={12} /> Auto-Discover Project DBs
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.55 }}>
+              <div>纯原生 Go 驱动支持 <b>MySQL / MariaDB / PostgreSQL / SQLite</b> — 零 JDBC 依赖。</div>
+              <button
+                className="btn btn-primary btn-sm"
+                data-testid="db-empty-import-jetbrains-btn"
+                onClick={importIdeaDS}
+                disabled={busy}
+              >
+                <Upload size={12} /> 从 IntelliJ / DataGrip 一键导入
+              </button>
+              <button className="btn btn-sm" onClick={autoDiscoverProjectDBs} disabled={busy}>
+                <Radar size={12} color="var(--cyan)" /> 自动扫描工程 application.yml / .env
               </button>
               <button className="btn btn-sm" onClick={() => { setShowAdd(true); setTestMsg(''); }}>
-                <Plus size={12} /> Manual Connection...
+                <Plus size={12} /> 手动粘贴 MySQL URL / 新建连接...
               </button>
             </div>
           )}

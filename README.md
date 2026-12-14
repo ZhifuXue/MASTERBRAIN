@@ -64,15 +64,17 @@
   3. **~18MB 极致轻量模式**：双击目录内的 `MASTERBRAIN-UltraLite.cmd`，将仅启动纯 Go 原生内核并复用系统内置 Edge/Chrome App 独立窗口渲染，常驻内存低至 **~18 MB**！
 
 ### 2. macOS (Apple Silicon M1/M2/M3/M4 与 Intel)
-- **第 1 步：选择对应芯片架构压缩包**
+- **方式 A（强烈推荐 · 一行命令免隔离直装 / 无损升级，与 Homebrew 同原理）**  
+  无需浏览器手动下载 `.zip`，无 `com.apple.quarantine` 浏览器隔离拦截弹窗、无需输入 `sudo` 密码；自动识别 M 系列 / Intel 芯片、校验 SHA-256、完成本机签名并 100% 保留 `~/.jetlite` 配置与工程状态：
+  ```bash
+  curl -fsSL https://evergreen-8b.vercel.app/masterbrain/install.sh | bash
+  ```
+- **方式 B：手动下载 `.zip` 压缩包安装**
   - Apple Silicon（M1 / M2 / M3 / M4 芯片）：下载 `MASTERBRAIN-2.0.0-mac-arm64.zip`
   - Intel 芯片 Mac：下载 `MASTERBRAIN-2.0.0-mac-x64.zip`
   - 同时下载一键安装脚本 `Install-macOS.command`（源码 `scripts/Install-macOS.command` 中亦自带）。
-- **第 2 步：一键自动安装 / 无损覆盖升级（自动处理 macOS 未签名隔离拦截）**
-  1. 将下载的 `.zip` 压缩包与 `Install-macOS.command` 放在同一个文件夹（例如 `~/Downloads`）。
-  2. 双击 `Install-macOS.command`（或在终端执行 `bash ~/Downloads/Install-macOS.command`）。
-  3. 脚本会先优雅通知运行中的旧版保存当前会话标签，随后原子替换 `/Applications/MASTERBRAIN.app`、自动清除 macOS Gatekeeper `quarantine` 属性并完成本地 Ad-hoc 签名后直接重开恢复现场。
-- **终端一段式自动定位安装 & 解除「已损坏 / 无法验证开发者」提示（推荐）**
+  - *注：通过 Chrome/Safari 浏览器下载的未购买 Apple Developer ID（$99/年公证签名）的应用包会被 macOS Gatekeeper 自动打上隔离标记；如通过浏览器手动下载，可使用下方自动定位命令或双击 `Install-macOS.command` 一次放行。之后在程序内点击 **「检查更新 → 一键无感更新」** 即可自动完成升级，同样零弹窗。*
+- **手动下载后的终端自动定位安装命令**
   无论你把安装包保存在 `Downloads`、桌面还是任意自定义文件夹（未解压、已解压或已拖入 `/Applications` 均可），打开 Mac **终端 (`Terminal`)** 整段粘贴回车并输入一次开机密码，脚本会先通过 Spotlight 与目录搜索自动定位安装包位置，装入「应用程序」并清除隔离标记与签名后直接打开：
   ```bash
   sudo bash -c '
