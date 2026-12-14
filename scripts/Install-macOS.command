@@ -81,12 +81,16 @@ rm -rf "${APP_DST}.new"
 ditto "$APP_SRC" "${APP_DST}.new"
 
 echo "3) Clearing macOS Gatekeeper quarantine & applying local ad-hoc signature..."
-xattr -cr "${APP_DST}.new" || true
+xattr -cr "${APP_DST}.new" 2>/dev/null || true
+xattr -rd com.apple.quarantine "${APP_DST}.new" 2>/dev/null || true
 chmod +x "${APP_DST}.new/Contents/Resources/bin/jetlite-core" || true
 codesign --force --deep --sign - "${APP_DST}.new" >/dev/null 2>&1 || true
 
-rm -rf "$APP_DST"
-mv "${APP_DST}.new" "$APP_DST"
+rm -rf "$APP_DST" 2>/dev/null || sudo rm -rf "$APP_DST"
+mv "${APP_DST}.new" "$APP_DST" 2>/dev/null || sudo mv "${APP_DST}.new" "$APP_DST"
+if xattr "$APP_DST" 2>/dev/null | grep -q "com.apple.quarantine"; then
+  sudo xattr -rd com.apple.quarantine "$APP_DST" 2>/dev/null || true
+fi
 
 echo "4) Launching MASTERBRAIN (restoring your projects, tabs & configurations)..."
 open "$APP_DST"

@@ -72,13 +72,26 @@
   1. 将下载的 `.zip` 压缩包与 `Install-macOS.command` 放在同一个文件夹（例如 `~/Downloads`）。
   2. 双击 `Install-macOS.command`（或在终端执行 `bash ~/Downloads/Install-macOS.command`）。
   3. 脚本会先优雅通知运行中的旧版保存当前会话标签，随后原子替换 `/Applications/MASTERBRAIN.app`、自动清除 macOS Gatekeeper `quarantine` 属性并完成本地 Ad-hoc 签名后直接重开恢复现场。
-- **手动安装方式（不使用脚本时）**
-  解压得到 `MASTERBRAIN.app` 并拖入 `/Applications`（应用程序）目录后，首次打开前在终端运行一次以下命令即可消除 macOS「无法验证开发者 / 已损坏」提示：
+- **终端一段式自动安装 & 解除「已损坏 / 无法验证开发者」提示（推荐）**
+  下载上方 `.zip` 安装包后（无论尚未解压、已解压在 `~/Downloads`，还是已拖入 `/Applications`），打开 Mac **终端 (`Terminal`)** 整段粘贴回车并输入一次开机密码，即可自动装入「应用程序」、彻底清除 Chrome 隔离标记并完成本地签名后直接打开：
   ```bash
+  sudo bash -c '
+  U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
+  ZIP=$(ls -t "$H"/Downloads/MASTERBRAIN-*mac*.zip 2>/dev/null | head -n 1)
+  if [ -d "$H/Downloads/MASTERBRAIN.app" ]; then
+    rm -rf /Applications/MASTERBRAIN.app
+    ditto "$H/Downloads/MASTERBRAIN.app" /Applications/MASTERBRAIN.app
+    rm -rf "$H/Downloads/MASTERBRAIN.app"
+  elif [ -n "$ZIP" ] && { [ ! -d /Applications/MASTERBRAIN.app ] || [ "$ZIP" -nt /Applications/MASTERBRAIN.app ]; }; then
+    rm -rf /Applications/MASTERBRAIN.app
+    ditto -x -k "$ZIP" /Applications
+  fi
+  chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
   xattr -cr /Applications/MASTERBRAIN.app
+  xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app "$H"/Downloads/MASTERBRAIN*.app 2>/dev/null || true
   chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
   codesign --force --deep --sign - /Applications/MASTERBRAIN.app
-  open /Applications/MASTERBRAIN.app
+  ' && open /Applications/MASTERBRAIN.app
   ```
 
 ### 3. Linux (Ubuntu / Debian / Fedora / Arch x64)

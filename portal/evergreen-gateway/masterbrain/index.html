@@ -400,6 +400,53 @@
       white-space: nowrap;
     }
 
+    .mac-cmd-box {
+      margin-top: 2px;
+      border-radius: 10px;
+      background: rgba(5, 8, 14, 0.88);
+      border: 1px solid rgba(92, 232, 255, 0.2);
+      overflow: hidden;
+    }
+    .mac-cmd-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 11px;
+      background: rgba(92, 232, 255, 0.06);
+      border-bottom: 1px solid rgba(148, 179, 214, 0.1);
+      font-size: 11.5px;
+      color: var(--text-sec);
+    }
+    .mac-cmd-copy {
+      border: 1px solid rgba(92, 232, 255, 0.3);
+      background: rgba(92, 232, 255, 0.12);
+      color: var(--cyan);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .mac-cmd-copy:hover {
+      background: rgba(92, 232, 255, 0.22);
+      border-color: var(--cyan);
+    }
+    .mac-cmd-pre {
+      margin: 0;
+      padding: 9px 11px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.5;
+      color: #cfe4ff;
+      max-height: 118px;
+      overflow: auto;
+      white-space: pre;
+    }
+
     footer {
       margin-top: 44px;
       padding-top: 20px;
@@ -514,13 +561,29 @@
             </div>
             <span class="dl-btn-pill">安装脚本</span>
           </a>
-          <button type="button" class="dl-row copy-mac-cmd" data-arch="mac-arm64" style="width:100%;text-align:left;cursor:pointer;font-family:inherit;color:inherit;">
-            <div>
-              <div class="dl-name">Mac 终端一键下载 + 免签安装指令</div>
-              <div class="dl-desc">点击复制命令，粘贴到 Mac 终端回车自动下载并安装</div>
+          <div class="mac-cmd-box">
+            <div class="mac-cmd-head">
+              <span>💻 下载后终端粘贴回车（一键安装 + 解除「已损坏/无法验证」）</span>
+              <button type="button" class="mac-cmd-copy">复制命令</button>
             </div>
-            <span class="dl-btn-pill copy-pill-label">复制指令</span>
-          </button>
+            <pre class="mac-cmd-pre">sudo bash -c '
+U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
+ZIP=$(ls -t "$H"/Downloads/MASTERBRAIN-*mac*.zip 2>/dev/null | head -n 1)
+if [ -d "$H/Downloads/MASTERBRAIN.app" ]; then
+  rm -rf /Applications/MASTERBRAIN.app
+  ditto "$H/Downloads/MASTERBRAIN.app" /Applications/MASTERBRAIN.app
+  rm -rf "$H/Downloads/MASTERBRAIN.app"
+elif [ -n "$ZIP" ] &amp;&amp; { [ ! -d /Applications/MASTERBRAIN.app ] || [ "$ZIP" -nt /Applications/MASTERBRAIN.app ]; }; then
+  rm -rf /Applications/MASTERBRAIN.app
+  ditto -x -k "$ZIP" /Applications
+fi
+chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
+xattr -cr /Applications/MASTERBRAIN.app
+xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app "$H"/Downloads/MASTERBRAIN*.app 2>/dev/null || true
+chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
+codesign --force --deep --sign - /Applications/MASTERBRAIN.app
+' &amp;&amp; open /Applications/MASTERBRAIN.app</pre>
+          </div>
         </div>
       </div>
 
@@ -575,13 +638,29 @@
             </div>
             <span class="dl-btn-pill">安装脚本</span>
           </a>
-          <button type="button" class="dl-row copy-mac-cmd" data-arch="mac-x64" style="width:100%;text-align:left;cursor:pointer;font-family:inherit;color:inherit;">
-            <div>
-              <div class="dl-name">Mac 终端一键下载 + 免签安装指令</div>
-              <div class="dl-desc">点击复制命令，粘贴到 Mac 终端回车自动下载并安装</div>
+          <div class="mac-cmd-box">
+            <div class="mac-cmd-head">
+              <span>💻 下载后终端粘贴回车（一键安装 + 解除「已损坏/无法验证」）</span>
+              <button type="button" class="mac-cmd-copy">复制命令</button>
             </div>
-            <span class="dl-btn-pill copy-pill-label">复制指令</span>
-          </button>
+            <pre class="mac-cmd-pre">sudo bash -c '
+U="${SUDO_USER:-$USER}"; H="/Users/$U"; [ -d "$H" ] || H="$HOME"
+ZIP=$(ls -t "$H"/Downloads/MASTERBRAIN-*mac*.zip 2>/dev/null | head -n 1)
+if [ -d "$H/Downloads/MASTERBRAIN.app" ]; then
+  rm -rf /Applications/MASTERBRAIN.app
+  ditto "$H/Downloads/MASTERBRAIN.app" /Applications/MASTERBRAIN.app
+  rm -rf "$H/Downloads/MASTERBRAIN.app"
+elif [ -n "$ZIP" ] &amp;&amp; { [ ! -d /Applications/MASTERBRAIN.app ] || [ "$ZIP" -nt /Applications/MASTERBRAIN.app ]; }; then
+  rm -rf /Applications/MASTERBRAIN.app
+  ditto -x -k "$ZIP" /Applications
+fi
+chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
+xattr -cr /Applications/MASTERBRAIN.app
+xattr -rd com.apple.quarantine /Applications/MASTERBRAIN.app "$H"/Downloads/MASTERBRAIN*.app 2>/dev/null || true
+chmod +x /Applications/MASTERBRAIN.app/Contents/Resources/bin/jetlite-core
+codesign --force --deep --sign - /Applications/MASTERBRAIN.app
+' &amp;&amp; open /Applications/MASTERBRAIN.app</pre>
+          </div>
         </div>
       </div>
 
@@ -743,22 +822,16 @@
         }
       })();
 
-      document.querySelectorAll('.copy-mac-cmd').forEach((btnEl) => {
+      document.querySelectorAll('.mac-cmd-copy').forEach((btnEl) => {
         btnEl.addEventListener('click', async () => {
-          const arch = btnEl.getAttribute('data-arch') || 'mac-arm64';
-          const zipUrl = document.getElementById(arch === 'mac-x64' ? 'link-mac-x64' : 'link-mac-arm64')?.href
-            || ('https://evergreen-8b.vercel.app/masterbrain/download/' + arch);
-          const cmdUrl = document.getElementById('link-macos-cmd-1')?.href
-            || 'https://evergreen-8b.vercel.app/masterbrain/download/macos-installer';
-          const shellCmd = `cd ~/Downloads && curl -fL "${zipUrl}" -o MASTERBRAIN-2.0.0-${arch}.zip && curl -fL "${cmdUrl}" -o Install-macOS.command && chmod +x Install-macOS.command && ./Install-macOS.command`;
+          const box = btnEl.closest('.mac-cmd-box');
+          const pre = box && box.querySelector('.mac-cmd-pre');
+          if (!pre) return;
           try {
-            await navigator.clipboard.writeText(shellCmd);
-            const pill = btnEl.querySelector('.copy-pill-label');
-            if (pill) {
-              const prev = pill.textContent;
-              pill.textContent = '✓ 已复制';
-              setTimeout(() => { pill.textContent = prev; }, 2200);
-            }
+            await navigator.clipboard.writeText(pre.textContent.trim());
+            const prev = btnEl.textContent;
+            btnEl.textContent = '✓ 已复制';
+            setTimeout(() => { btnEl.textContent = prev; }, 2200);
           } catch (e) {}
         });
       });
