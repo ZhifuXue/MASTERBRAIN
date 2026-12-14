@@ -19,7 +19,10 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"jetlite-core/internal/jetbrains"
 	"jetlite-core/internal/server"
+	"jetlite-core/internal/toolchain"
+	"jetlite-core/internal/updater"
 )
 
 func reqJSON(t *testing.T, h http.Handler, method, path string, body interface{}, token string) *httptest.ResponseRecorder {
@@ -1235,6 +1238,197 @@ public class IntlCoreTrackApplication {
 		}
 		if !foundAuto || impResp.Discovered < 1 {
 			t.Fatalf("expected auto-imported workspace DB 10.8.8.8:3308/auto_open_db, got %+v", impResp)
+		}
+	})
+
+	t.Run("TC079g_IntelliJMavenHomeNameJDK24ZeroGarbageUpdateAndTreeOps", func(t *testing.T) {
+		// 1. JDK 24 WARNING stripping in ExtractCleanVersionLine
+		jdk24Raw := "WARNING: A restricted method in java.lang.System has been called\nWARNING: java.lang.System::load has been called by org.fusesource.jansi\nApache Maven 3.9.9 (8e8579a9e76f7d015ee5ec7bfcdc97d260186937)\nMaven home: /usr/local/Cellar/maven/3.9.9\n"
+		ver := toolchain.ExtractCleanVersionLine(jdk24Raw, "Apache Maven", "Maven")
+		if !strings.HasPrefix(ver, "Apache Maven 3.9.9") {
+			t.Fatalf("expected clean Apache Maven version line without JDK 24 WARNING, got %q", ver)
+		}
+
+		// 2. Smart ancestor Maven Home inference from <localRepository> (/Downloads/apache-maven-3.3.9/repository -> .../apache-maven-3.3.9)
+		fakeRoot := t.TempDir()
+		fakeMvnHome := filepath.Join(fakeRoot, "Downloads", "apache-maven-3.3.9")
+		fakeRepo := filepath.Join(fakeMvnHome, "repository")
+		_ = os.MkdirAll(filepath.Join(fakeMvnHome, "bin"), 0755)
+		_ = os.MkdirAll(fakeRepo, 0755)
+		_ = os.WriteFile(filepath.Join(fakeMvnHome, "bin", "mvn"), []byte("#!/bin/sh\necho Apache Maven 3.3.9\n"), 0755)
+		fakeSettings := filepath.Join(fakeRoot, "settings.xml")
+		_ = os.WriteFile(fakeSettings, []byte(fmt.Sprintf("<settings><localRepository>%s</localRepository></settings>", fakeRepo)), 0644)
+
+		if inferred := jetbrains.InferMavenHomeFromPath(fakeRepo); inferred != fakeMvnHome {
+			t.Fatalf("expected InferMavenHomeFromPath(%s) == %s, got %q", fakeRepo, fakeMvnHome, inferred)
+		}
+
+		// IntelliJ 2022-2025 mavenHomeName option in options/maven.xml + userSettingsFile -> migrates all 3 Maven paths cleanly
+		jbCfg := filepath.Join(fakeRoot, "JetBrains", "IntelliJIdea2025.1")
+		jbOpt := filepath.Join(jbCfg, "options")
+		_ = os.MkdirAll(jbOpt, 0755)
+		_ = os.WriteFile(filepath.Join(jbOpt, "maven.xml"), []byte(fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<application>
+  <component name="MavenGeneralSettings">
+    <option name="mavenHomeName" value="%s" />
+    <option name="userSettingsFile" value="%s" />
+  </component>
+</application>`, fakeMvnHome, fakeSettings)), 0644)
+
+		migRR := reqJSON(t, h, http.MethodPost, "/api/migrate/run", map[string]interface{}{
+			"family":         "jetbrains",
+			"product":        "IntelliJ IDEA Ultimate",
+			"configDir":      jbCfg,
+			"importSettings": true,
+		}, tok)
+		if migRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/migrate/run (mavenHomeName) failed: %d %s", migRR.Code, migRR.Body.String())
+		}
+		var migOut struct {
+			State struct {
+				MavenHome         string `json:"mavenHome"`
+				MavenSettingsPath string `json:"mavenSettingsPath"`
+				MavenLocalRepo    string `json:"mavenLocalRepo"`
+			} `json:"state"`
+		}
+		_ = json.Unmarshal(migRR.Body.Bytes(), &migOut)
+		if migOut.State.MavenHome != fakeMvnHome || migOut.State.MavenSettingsPath != fakeSettings || migOut.State.MavenLocalRepo != fakeRepo {
+			t.Fatalf("expected all 3 Maven fields imported from mavenHomeName+settings.xml, got %+v", migOut.State)
+		}
+
+		// POST /api/maven/sync-jetbrains returns 200 OK
+		syncRR := reqJSON(t, h, http.MethodPost, "/api/maven/sync-jetbrains", map[string]interface{}{}, tok)
+		if syncRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/maven/sync-jetbrains failed: %d %s", syncRR.Code, syncRR.Body.String())
+		}
+
+		// 3. Zero-garbage auto-updater cleanup on startup & explicit CleanupStaleArtifacts()
+		updCfg := t.TempDir()
+		updDir := filepath.Join(updCfg, "updates")
+		_ = os.MkdirAll(filepath.Join(updDir, "macos-stage-12345"), 0755)
+		_ = os.WriteFile(filepath.Join(updDir, "MASTERBRAIN-2.0.0-mac-arm64.zip"), []byte("old-zip"), 0644)
+		_ = os.WriteFile(filepath.Join(updDir, "MASTERBRAIN-2.0.0-win-x64.exe.part"), []byte("partial"), 0644)
+		_ = os.WriteFile(filepath.Join(updDir, "apply-seamless-update.sh"), []byte("#!/bin/bash\n"), 0755)
+
+		um := updater.NewManager(updCfg)
+		defer um.Stop()
+		if left, _ := os.ReadDir(updDir); len(left) != 0 {
+			t.Fatalf("expected NewManager startup to purge all stale update garbage, still found %d entries", len(left))
+		}
+		// Seed junk again and verify explicit CleanupStaleArtifacts removes everything
+		_ = os.WriteFile(filepath.Join(updDir, "old.zip"), []byte("x"), 0644)
+		if n := um.CleanupStaleArtifacts(); n < 1 {
+			t.Fatalf("expected CleanupStaleArtifacts to remove seeded junk, removed=%d", n)
+		}
+		if left, _ := os.ReadDir(updDir); len(left) != 0 {
+			t.Fatalf("expected 0 files remaining after CleanupStaleArtifacts, got %d", len(left))
+		}
+
+		// 4. IntelliJ Project Tree Parity (compacted package + empty-folder hasChildren=false) + FS Copy + Mark Directory As + dir/** Grep
+		treeWS := t.TempDir()
+		infraDir := filepath.Join(treeWS, "intl-core-track-infra-api", "src", "main", "java", "com", "jd", "intl", "core", "track", "infra")
+		_ = os.MkdirAll(filepath.Join(infraDir, "cache"), 0755)
+		_ = os.MkdirAll(filepath.Join(infraDir, "aftersale"), 0755)
+		_ = os.MkdirAll(filepath.Join(treeWS, "custom-gen"), 0755)
+		_ = os.WriteFile(filepath.Join(treeWS, "intl-core-track-infra-api", "pom.xml"), []byte("<project><artifactId>intl-core-track-infra-api</artifactId></project>"), 0644)
+		_ = os.WriteFile(filepath.Join(infraDir, "aftersale", "TrackService.java"), []byte("package com.jd.intl.core.track.infra.aftersale;\npublic class TrackService { String marker = \"SCOPED_GREP_TOKEN\"; }\n"), 0644)
+		_ = os.WriteFile(filepath.Join(treeWS, "custom-gen", "Other.java"), []byte("public class Other { String marker = \"SCOPED_GREP_TOKEN\"; }\n"), 0644)
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": treeWS}, tok)
+		if openRR.Code != http.StatusOK {
+			t.Fatalf("open treeWS failed: %d", openRR.Code)
+		}
+		javaRoot := filepath.Join(treeWS, "intl-core-track-infra-api", "src", "main", "java")
+		tRR := reqJSON(t, h, http.MethodGet, "/api/fs/tree?compact=true&path="+url.QueryEscape(javaRoot), nil, tok)
+		var javaNodes []struct {
+			Name        string `json:"name"`
+			DisplayName string `json:"displayName"`
+			Compacted   bool   `json:"compacted"`
+			Role        string `json:"role"`
+		}
+		_ = json.Unmarshal(tRR.Body.Bytes(), &javaNodes)
+		if len(javaNodes) != 1 || javaNodes[0].DisplayName != "com.jd.intl.core.track.infra" || !javaNodes[0].Compacted || javaNodes[0].Role != "package" {
+			t.Fatalf("expected single compacted package com.jd.intl.core.track.infra, got %+v", javaNodes)
+		}
+
+		// Listing infraDir must mark empty 'cache' with hasChildren=false and 'aftersale' with hasChildren=true
+		iRR := reqJSON(t, h, http.MethodGet, "/api/fs/tree?compact=true&path="+url.QueryEscape(infraDir), nil, tok)
+		var infraNodes []struct {
+			Name        string `json:"name"`
+			HasChildren bool   `json:"hasChildren"`
+		}
+		_ = json.Unmarshal(iRR.Body.Bytes(), &infraNodes)
+		seenCache, seenAfter := false, false
+		for _, n := range infraNodes {
+			if n.Name == "cache" {
+				seenCache = true
+				if n.HasChildren {
+					t.Fatalf("expected empty package 'cache' to have hasChildren=false")
+				}
+			}
+			if n.Name == "aftersale" {
+				seenAfter = true
+				if !n.HasChildren {
+					t.Fatalf("expected non-empty package 'aftersale' to have hasChildren=true")
+				}
+			}
+		}
+		if !seenCache || !seenAfter {
+			t.Fatalf("expected both cache & aftersale nodes, got %+v", infraNodes)
+		}
+
+		// POST /api/fs/copy auto-dedupes file copy in same dir
+		srcJava := filepath.Join(infraDir, "aftersale", "TrackService.java")
+		cpRR := reqJSON(t, h, http.MethodPost, "/api/fs/copy", map[string]string{
+			"src": srcJava,
+			"dst": filepath.Join(infraDir, "aftersale"),
+		}, tok)
+		if cpRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/fs/copy failed: %d %s", cpRR.Code, cpRR.Body.String())
+		}
+		if _, err := os.Stat(filepath.Join(infraDir, "aftersale", "TrackServiceCopy.java")); err != nil {
+			t.Fatalf("expected TrackServiceCopy.java created by /api/fs/copy: %v", err)
+		}
+
+		// POST /api/workspace/mark-dir persists custom Sources Root into ProjectModel
+		mkRR := reqJSON(t, h, http.MethodPost, "/api/workspace/mark-dir", map[string]string{
+			"relPath": "custom-gen",
+			"role":    "sources",
+		}, tok)
+		if mkRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/workspace/mark-dir failed: %d %s", mkRR.Code, mkRR.Body.String())
+		}
+		var mkOut struct {
+			Model struct {
+				DirectoryRoles map[string]string `json:"directoryRoles"`
+			} `json:"model"`
+		}
+		_ = json.Unmarshal(mkRR.Body.Bytes(), &mkOut)
+		if mkOut.Model.DirectoryRoles["custom-gen"] != "sources" {
+			t.Fatalf("expected custom-gen marked as sources, got %+v", mkOut.Model.DirectoryRoles)
+		}
+
+		// Scoped grep with dir/** only matches inside aftersale/
+		grepRR := reqJSON(t, h, http.MethodPost, "/api/search/grep", map[string]interface{}{
+			"query":       "SCOPED_GREP_TOKEN",
+			"includeGlob": "intl-core-track-infra-api/src/main/java/com/jd/intl/core/track/infra/aftersale/**",
+		}, tok)
+		if grepRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/search/grep scoped failed: %d %s", grepRR.Code, grepRR.Body.String())
+		}
+		var grepOut struct {
+			Matches []struct {
+				RelPath string `json:"relPath"`
+			} `json:"matches"`
+		}
+		_ = json.Unmarshal(grepRR.Body.Bytes(), &grepOut)
+		if len(grepOut.Matches) == 0 {
+			t.Fatalf("expected scoped grep matches inside aftersale/**")
+		}
+		for _, m := range grepOut.Matches {
+			if strings.Contains(m.RelPath, "custom-gen") {
+				t.Fatalf("scoped grep leaked outside includeGlob: %s", m.RelPath)
+			}
 		}
 	})
 }

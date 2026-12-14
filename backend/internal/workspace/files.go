@@ -44,7 +44,7 @@ type FileNode struct {
 	Size        int64       `json:"size"`
 	ModTime     time.Time   `json:"modTime"`
 	Extension   string      `json:"extension,omitempty"`
-	HasChildren bool        `json:"hasChildren,omitempty"`
+	HasChildren bool        `json:"hasChildren"`
 	Children    []*FileNode `json:"children,omitempty"`
 }
 
@@ -145,9 +145,10 @@ type AppState struct {
 	HTTPProxy           string            `json:"httpProxy,omitempty"`
 	ExcludedGlobs       []string          `json:"excludedGlobs,omitempty"`
 	CustomKeybindings   []KeybindingRule  `json:"customKeybindings,omitempty"`
-	ImportedSDKs        []ImportedSDK     `json:"importedSdks,omitempty"`
-	FileAssociations    map[string]string `json:"fileAssociations,omitempty"`
-	LastMigratedFrom    string            `json:"lastMigratedFrom,omitempty"`
+	ImportedSDKs        []ImportedSDK                `json:"importedSdks,omitempty"`
+	FileAssociations    map[string]string            `json:"fileAssociations,omitempty"`
+	DirectoryMarks      map[string]map[string]string `json:"directoryMarks,omitempty"` // workspaceRoot -> relPath -> role
+	LastMigratedFrom    string                       `json:"lastMigratedFrom,omitempty"`
 }
 
 type Manager struct {
@@ -458,6 +459,7 @@ func isInsidePackageSourceRoot(absPath string) bool {
 		"/src/main/kotlin/", "/src/test/kotlin/",
 		"/src/main/scala/", "/src/test/scala/",
 		"/src/main/groovy/", "/src/test/groovy/",
+		"/src/java/", "/src/kotlin/",
 	} {
 		if strings.Contains(slash, marker) {
 			return true
@@ -466,10 +468,81 @@ func isInsidePackageSourceRoot(absPath string) bool {
 	return false
 }
 
+func isInsideCustomSourceRoot(relPath string, marks map[string]string) bool {
+	if len(marks) == 0 || relPath == "" {
+		return false
+	}
+	norm := strings.Trim(filepath.ToSlash(relPath), "/")
+	for markRel, role := range marks {
+		if role != "sources" && role != "test-sources" {
+			continue
+		}
+		m := strings.Trim(filepath.ToSlash(markRel), "/")
+		if m != "" && strings.HasPrefix(norm, m+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func dirHasVisibleChildren(absDir string, showHidden bool) bool {
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if isVisibleTreeEntry(e.Name(), showHidden) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) directoryMarksForRoot() map[string]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.root == "" || m.state.DirectoryMarks == nil {
+		return nil
+	}
+	src := m.state.DirectoryMarks[m.root]
+	if len(src) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(src))
+	for k, v := range src {
+		cp[strings.Trim(filepath.ToSlash(k), "/")] = v
+	}
+	return cp
+}
+
+func (m *Manager) SetDirectoryMark(relPath, role string) AppState {
+	normRel := strings.Trim(filepath.ToSlash(strings.TrimSpace(relPath)), "/")
+	normRole := strings.TrimSpace(strings.ToLower(role))
+	return m.UpdateState(func(cur *AppState) {
+		root := m.root
+		if root == "" || normRel == "" {
+			return
+		}
+		if cur.DirectoryMarks == nil {
+			cur.DirectoryMarks = map[string]map[string]string{}
+		}
+		if cur.DirectoryMarks[root] == nil {
+			cur.DirectoryMarks[root] = map[string]string{}
+		}
+		if normRole == "reset" || normRole == "default" {
+			delete(cur.DirectoryMarks[root], normRel)
+		} else if normRole == "" || normRole == "unmark" || normRole == "unmarked" {
+			cur.DirectoryMarks[root][normRel] = "unmarked"
+		} else {
+			cur.DirectoryMarks[root][normRel] = normRole
+		}
+	})
+}
+
 func inferQuickDirRole(absPath, name string) string {
 	slash := strings.ToLower(filepath.ToSlash(absPath))
 	switch {
-	case strings.HasSuffix(slash, "/src/main/java") || strings.HasSuffix(slash, "/src/main/kotlin") || strings.HasSuffix(slash, "/src/main/scala") || strings.HasSuffix(slash, "/src/main/groovy"):
+	case strings.HasSuffix(slash, "/src/main/java") || strings.HasSuffix(slash, "/src/main/kotlin") || strings.HasSuffix(slash, "/src/main/scala") || strings.HasSuffix(slash, "/src/main/groovy") || strings.HasSuffix(slash, "/src/java") || strings.HasSuffix(slash, "/src/kotlin"):
 		return "sources"
 	case strings.HasSuffix(slash, "/src/main/resources"):
 		return "resources"
@@ -503,10 +576,11 @@ func (m *Manager) ListDirCompact(dir string, showHidden bool, depth int, compact
 	if depth <= 0 {
 		depth = 1
 	}
-	return m.readDirRecursive(abs, showHidden, depth, compact)
+	marks := m.directoryMarksForRoot()
+	return m.readDirRecursive(abs, showHidden, depth, compact, marks)
 }
 
-func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int, compact bool) ([]*FileNode, error) {
+func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int, compact bool, marks map[string]string) ([]*FileNode, error) {
 	entries, err := os.ReadDir(abs)
 	if err != nil {
 		return nil, err
@@ -533,20 +607,29 @@ func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int, compa
 		if !node.IsDir {
 			node.Extension = strings.ToLower(strings.TrimPrefix(filepath.Ext(name), "."))
 		} else {
-			node.HasChildren = true
-			inPkgRoot := isInsidePackageSourceRoot(full)
+			normRel := strings.Trim(filepath.ToSlash(node.RelPath), "/")
+			inPkgRoot := isInsidePackageSourceRoot(full) || isInsideCustomSourceRoot(normRel, marks)
 			if inPkgRoot {
 				node.Role = "package"
 			} else {
 				node.Role = inferQuickDirRole(full, name)
 			}
+			if override, ok := marks[normRel]; ok {
+				if override == "unmarked" || override == "" {
+					node.Role = ""
+				} else {
+					node.Role = override
+				}
+			}
 
-			// IntelliJ Compact Middle Packages: collapse single-child package chains (com.jd.intl.core.track)
+			checkedChildren := false
+
+			// IntelliJ Compact Middle Packages: collapse single-child package chains (com.jd.intl.core.track.infra)
 			// ignoring macOS .DS_Store and hidden dotfiles when !showHidden!
-			if compact && inPkgRoot && !DefaultIgnoredDirs[name] {
+			if compact && inPkgRoot && !DefaultIgnoredDirs[name] && node.Role != "excluded" {
 				segments := []string{name}
 				curPath := full
-				for step := 0; step < 12; step++ {
+				for step := 0; step < 24; step++ {
 					subEntries, sErr := os.ReadDir(curPath)
 					if sErr != nil {
 						break
@@ -563,6 +646,7 @@ func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int, compa
 						curPath = filepath.Join(curPath, nextName)
 					} else {
 						node.HasChildren = len(visible) > 0
+						checkedChildren = true
 						break
 					}
 				}
@@ -578,10 +662,20 @@ func (m *Manager) readDirRecursive(abs string, showHidden bool, depth int, compa
 			}
 
 			if depth > 1 && !DefaultIgnoredDirs[name] && node.Role != "excluded" {
-				children, err := m.readDirRecursive(full, showHidden, depth-1, compact)
+				children, err := m.readDirRecursive(full, showHidden, depth-1, compact, marks)
 				if err == nil {
 					node.Children = children
 					node.HasChildren = len(children) > 0
+					checkedChildren = true
+				}
+			}
+
+			// Accurate empty-folder detection even at depth==1 (eliminates fake '>' chevrons on empty packages like 'cache')
+			if !checkedChildren {
+				if DefaultIgnoredDirs[name] || node.Role == "excluded" {
+					node.HasChildren = true
+				} else {
+					node.HasChildren = dirHasVisibleChildren(full, showHidden)
 				}
 			}
 		}
@@ -831,6 +925,58 @@ func (m *Manager) RenameEntry(oldPath, newPath string) error {
 		return err
 	}
 	return os.Rename(src, dst)
+}
+
+func (m *Manager) CopyEntry(srcPath, dstPath string) (string, error) {
+	src, err := m.ResolvePath(srcPath)
+	if err != nil {
+		return "", err
+	}
+	dst, err := m.ResolvePath(dstPath)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(src)
+	if err != nil {
+		return "", err
+	}
+	// If dst is an existing directory and differs from src parent, copy src into dst/<basename>
+	if dstInfo, dErr := os.Stat(dst); dErr == nil && dstInfo.IsDir() {
+		dst = filepath.Join(dst, filepath.Base(src))
+	}
+	// Prevent copying a directory into itself
+	if info.IsDir() {
+		rel, rErr := filepath.Rel(src, dst)
+		if rErr == nil && rel != "" && !strings.HasPrefix(rel, "..") && rel != "." {
+			return "", errors.New("cannot copy directory into itself")
+		}
+	}
+	// If target already exists (e.g., Copy + Paste in same directory or Duplicate), pick a clean unique name
+	if _, err := os.Stat(dst); err == nil {
+		dir := filepath.Dir(dst)
+		base := filepath.Base(dst)
+		ext := ""
+		stem := base
+		if !info.IsDir() {
+			ext = filepath.Ext(base)
+			stem = strings.TrimSuffix(base, ext)
+		}
+		for i := 1; i <= 999; i++ {
+			suffix := "Copy"
+			if i > 1 {
+				suffix = fmt.Sprintf("Copy%d", i)
+			}
+			cand := filepath.Join(dir, stem+suffix+ext)
+			if _, cErr := os.Stat(cand); os.IsNotExist(cErr) {
+				dst = cand
+				break
+			}
+		}
+	}
+	if err := CopyFileOrDir(src, dst); err != nil {
+		return "", err
+	}
+	return dst, nil
 }
 
 func (m *Manager) DeleteEntry(path string) error {

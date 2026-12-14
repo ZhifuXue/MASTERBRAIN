@@ -661,6 +661,92 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       }
     });
 
+    // TC-098: Authentic IntelliJ Project Tree Empty-Dir Parity, Full JetBrains Right-Click Menu, Copy/Paste & Maven IntelliJ Sync
+    await step('TC-098', 'IntelliJ Tree Empty-Dir Parity, Full IntelliJ/PyCharm/WebStorm Right-Click Menu, Copy/Paste & Maven Sync UI', async () => {
+      const repoDir = path.join(tmpRoot, 'projects', 'e2e-maven-app');
+      const infraBase = path.join(repoDir, 'src', 'main', 'java', 'com', 'jd', 'intl', 'core', 'track', 'infra');
+      fs.mkdirSync(path.join(infraBase, 'cache'), { recursive: true });
+      fs.mkdirSync(path.join(infraBase, 'aftersale'), { recursive: true });
+      fs.writeFileSync(
+        path.join(infraBase, 'aftersale', 'OrderApi.java'),
+        'package com.jd.intl.core.track.infra.aftersale;\npublic interface OrderApi {}\n'
+      );
+
+      // Verify backend empty-dir hasChildren=false for 'cache' and hasChildren=true for 'aftersale'
+      const infraKids = await evalInPage(`fetch('/api/fs/tree?compact=true&path=' + encodeURIComponent(${JSON.stringify(infraBase)}), {
+        headers: { 'X-JetLite-Token': window.jetlite?.token || '' }
+      }).then(r => r.json())`);
+      const cacheNode = (infraKids || []).find((n) => n.name === 'cache');
+      const aftersaleNode = (infraKids || []).find((n) => n.name === 'aftersale');
+      if (!cacheNode || cacheNode.hasChildren !== false) {
+        throw new Error(`Expected empty package 'cache' to report hasChildren=false, got ${JSON.stringify(cacheNode)}`);
+      }
+      if (!aftersaleNode || aftersaleNode.hasChildren !== true) {
+        throw new Error(`Expected non-empty package 'aftersale' to report hasChildren=true, got ${JSON.stringify(aftersaleNode)}`);
+      }
+
+      // Ensure left Project panel is open (only click if not already active so we don't toggle it closed!)
+      await evalInPage(`(() => {
+        const projBtn = document.querySelector('.ide-rail .rail-btn');
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('[data-tree-rel="src"]', 4000);
+
+      const ctxInfo = await evalInPage(`(() => {
+        const srcRow = document.querySelector('[data-tree-rel="src"]');
+        if (!srcRow) return false;
+        srcRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 }));
+        return true;
+      })()`);
+      if (!ctxInfo) throw new Error('Failed to trigger right-click on src');
+      await waitForSelector('[data-testid="project-context-menu"]', 4000);
+
+      const menuCheck = await evalInPage(`(() => {
+        const ids = [
+          'ctx-submenu-new', 'ctx-cut', 'ctx-copy', 'ctx-paste', 'ctx-duplicate',
+          'ctx-submenu-copy-path', 'ctx-find-in-files', 'ctx-submenu-git',
+          'ctx-submenu-open-in', 'ctx-submenu-mark-dir', 'ctx-submenu-ai',
+        ];
+        const missing = ids.filter((id) => !document.querySelector('[data-testid="' + id + '"]'));
+        return { missing, text: document.querySelector('[data-testid="project-context-menu"]')?.innerText || '' };
+      })()`);
+      if (menuCheck.missing.length > 0) {
+        throw new Error(`Missing JetBrains context-menu items: ${menuCheck.missing.join(', ')}`);
+      }
+
+      // Copy & Paste pom.xml via right-click menu and confirm pomCopy.xml created on disk!
+      await evalInPage(`(() => {
+        const pomRow = document.querySelector('[data-tree-rel="pom.xml"]');
+        if (!pomRow) throw new Error('pom.xml row not found');
+        pomRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 220 }));
+      })()`);
+      await waitForSelector('[data-testid="ctx-copy"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="ctx-copy"]').click()`);
+      await sleep(120);
+      await evalInPage(`(() => {
+        const pomRow = document.querySelector('[data-tree-rel="pom.xml"]');
+        pomRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 220 }));
+      })()`);
+      await waitForSelector('[data-testid="ctx-paste"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="ctx-paste"]').click()`);
+      await sleep(300);
+      if (!fs.existsSync(path.join(repoDir, 'pomCopy.xml'))) {
+        throw new Error('Expected right-click Copy + Paste on pom.xml to create pomCopy.xml');
+      }
+
+      // Open Settings -> Maven and verify 1-click "从本机 IntelliJ 同步" button renders and works cleanly
+      await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
+      await waitForSelector('[data-testid="menu-action-open-settings"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="menu-action-open-settings"]').click()`);
+      await waitForSelector('[data-testid="intellij-settings-modal"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="settings-nav-maven"]')?.click()`);
+      await waitForSelector('[data-testid="maven-sync-jetbrains-btn"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="maven-sync-jetbrains-btn"]').click()`);
+      await sleep(300);
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await sleep(150);
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

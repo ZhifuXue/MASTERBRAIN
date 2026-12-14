@@ -547,6 +547,7 @@ export interface ReleaseManifest {
 
 export interface UpdateStatus {
   localVersion: string;
+  localCommit?: string;
   localBuildTimestamp: number;
   localBuildTimeISO: string;
   portalUrl: string;

@@ -789,6 +789,21 @@ func (m *Manager) AnalyzeProject() *ProjectModel {
 		model.Summary = "通用代码工程"
 	}
 
+	// Merge user-configured "Mark Directory as" overrides (takes precedence over auto-detection)
+	if marks, ok := st.DirectoryMarks[root]; ok {
+		for rel, role := range marks {
+			normRel := strings.Trim(filepath.ToSlash(strings.TrimSpace(rel)), "/")
+			if normRel == "" {
+				continue
+			}
+			if role == "" || role == "unmarked" {
+				delete(model.DirectoryRoles, normRel)
+			} else {
+				model.DirectoryRoles[normRel] = role
+			}
+		}
+	}
+
 	sort.SliceStable(model.Modules, func(i, j int) bool {
 		if model.Modules[i].RelPath == "." {
 			return true

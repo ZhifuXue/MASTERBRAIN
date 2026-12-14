@@ -270,6 +270,7 @@ export const App: React.FC = () => {
   const [showFeatureMatrix, setShowFeatureMatrix] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [grepScope, setGrepScope] = useState<{ glob: string; replace?: boolean; nonce: number } | null>(null);
   const sessionReadyRef = useRef(false);
   const sessionRestoredOnceRef = useRef(false);
 
@@ -2559,11 +2560,86 @@ export const App: React.FC = () => {
                     setCompareSeed({ path: p, isDir });
                     openSingletonTab('compare', 'Beyond Compare');
                   }}
+                  onCompareWithClipboard={async (p) => {
+                    try {
+                      const [fileRes, clipText] = await Promise.all([
+                        api<{ content: string; language: string }>(`/api/fs/read?path=${encodeURIComponent(p)}`),
+                        navigator.clipboard.readText().catch(() => ''),
+                      ]);
+                      openDiffTab({
+                        id: `diff:clip:${p}:${Date.now()}`,
+                        title: `Clipboard ↔ ${p.split(/[\\/]/).pop() || p}`,
+                        original: clipText || '',
+                        modified: fileRes?.content || '',
+                        language: fileRes?.language || 'plaintext',
+                        readOnly: true,
+                      });
+                    } catch (e: any) {
+                      showToast(`对比剪贴板失败: ${e?.message || e}`);
+                    }
+                  }}
+                  onGitCommit={() => setLeftTool('git')}
                   onGitDiffFile={(rel) => handleOpenGitDiff(rel, false)}
                   onGitHistoryFile={(rel) => {
                     setGitHistoryFile(rel);
                     setBottomTool('gitlog');
                   }}
+                  onGitBlameFile={async (p) => {
+                    await openFile(p);
+                    setShowBlame(true);
+                  }}
+                  onLocalHistoryFile={async (p) => {
+                    await openFile(p);
+                    setShowHistory(true);
+                  }}
+                  onFindInDir={(relDir, replace) => {
+                    const clean = (relDir || '').replace(/^\/+|\/+$/g, '');
+                    setGrepScope({ glob: clean ? `${clean}/**` : '', replace: !!replace, nonce: Date.now() });
+                    setLeftTool('search');
+                  }}
+                  onOpenTerminalInDir={(dirPath, title) => {
+                    setTermLaunch({ id: `term-${Date.now()}`, title: title || 'Terminal', cmd: `cd ${JSON.stringify(dirPath)}` });
+                    setBottomTool('terminal');
+                  }}
+                  onReformatFile={async (p) => {
+                    try {
+                      const f = await api<{ content: string; language: string }>(`/api/fs/read?path=${encodeURIComponent(p)}`);
+                      const res = await api<{ formatted: string }>('/api/fs/format', {
+                        method: 'POST',
+                        body: JSON.stringify({ path: p, content: f.content, language: f.language }),
+                      });
+                      if (res?.formatted !== undefined && res.formatted !== f.content) {
+                        await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: p, content: res.formatted }) });
+                        await openFile(p);
+                        showToast(`✓ 已格式化: ${p.split(/[\\/]/).pop()}`);
+                      } else {
+                        showToast('代码已符合格式规范');
+                      }
+                    } catch (e: any) {
+                      showToast(`格式化失败: ${e?.message || e}`);
+                    }
+                  }}
+                  onRunCommand={(title, command, args, cwd) => runCommand(title, command, args, cwd)}
+                  onAiActionOnPath={async (action, node) => {
+                    setRightTool('ai');
+                    const promptMap = {
+                      explain: `请详细解释 ${node.relPath} 的职责、核心流程与设计意图。`,
+                      review: `请对 ${node.relPath} 进行严格的代码审查，指出潜在 Bug、并发/边界风险与改进建议。`,
+                      tests: `请为 ${node.relPath} 编写覆盖正常路径与边界条件的单元测试。`,
+                      refactor: `请对 ${node.relPath} 提出清晰的重构与性能优化方案并给出可直接应用的代码修改。`,
+                    };
+                    let attachments: any[] = [];
+                    if (!node.isDir) {
+                      try {
+                        const f = await api<{ content: string }>(`/api/fs/read?path=${encodeURIComponent(node.path)}`);
+                        if (f?.content) {
+                          attachments = [{ kind: 'file', title: node.relPath, path: node.path, content: f.content.slice(0, 60000) }];
+                        }
+                      } catch {}
+                    }
+                    setPendingAI({ action, prompt: promptMap[action], attachments });
+                  }}
+                  onProjectModelUpdated={(m) => setProjectModel(m)}
                   onRunFile={(node: FileNode) => {
                     if (node.extension === 'py' && activePython) {
                       runCommand(`Python · ${node.name}`, activePython, [node.path]);
@@ -2582,7 +2658,8 @@ export const App: React.FC = () => {
                     await refreshWorkspace();
                     await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
                   }}
-                  onCreateScratch={() => createScratch('sql')}
+                  onCreateScratch={(ext) => createScratch(ext || 'sql')}
+                  onNotify={(msg) => showToast(msg)}
                 />
               )}
               {leftTool === 'git' && (
@@ -2611,7 +2688,7 @@ export const App: React.FC = () => {
               )}
               {leftTool === 'search' && (
                 <Suspense fallback={null}>
-                  <GlobalSearchPanel onOpenFile={(p, l) => openFile(p, l)} />
+                  <GlobalSearchPanel onOpenFile={(p, l) => openFile(p, l)} initialScope={grepScope} />
                 </Suspense>
               )}
               {leftTool === 'structure' && (
@@ -3810,9 +3887,11 @@ export const App: React.FC = () => {
                 : {}),
             }}
             onClick={() => setShowUpdateModal(true)}
-            title="MASTERBRAIN 无感热更新中心（每 1 小时自动比对版本号 + 构建时间戳，覆盖升级 100% 保留配置与打开项目状态）"
+            title={`MASTERBRAIN 无感热更新中心（每 1 小时自动比对版本号 + 构建时间戳，覆盖升级自动清理旧安装包并 100% 保留配置与打开项目状态）${updateStatus?.localCommit ? ` · Build ${updateStatus.localCommit}` : ''}`}
           >
-            {updateStatus?.hasUpdate ? '⬆ 可无感更新' : `v${updateStatus?.localVersion || '2.0.0'} · 更新`}
+            {updateStatus?.hasUpdate
+              ? '⬆ 可无感更新'
+              : `v${updateStatus?.localVersion || '2.0.0'}${updateStatus?.localCommit ? ` (${updateStatus.localCommit.slice(0, 7)})` : ''} · 更新`}
           </span>
           <span
             className="mem-indicator"

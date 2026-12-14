@@ -710,7 +710,8 @@ func (m *Manager) migrateJetBrains(req MigrationRequest, rep *MigrationReport) e
 		// 1) Current workspace .idea/workspace.xml & .idea/misc.xml & .idea/gradle.xml
 		// 2) Global IntelliJ options/project.default.xml, options/mavenVersion.xml, options/other.xml, options/gradle.settings.xml
 		// 3) Per-project cached IntelliJ workspace XMLs (<cfgDir>/workspace/*.xml sorted by newest mtime)
-		extractJetBrainsMavenGradleSettings(cfgDir, optDir, req.WorkspaceRoot, home, &rep.Settings)
+		recentForMaven := collectJetBrainsRecentProjects(optDir, home)
+		extractJetBrainsMavenGradleSettings(cfgDir, optDir, req.WorkspaceRoot, home, recentForMaven, &rep.Settings)
 		// UI Look & Feel (laf.xml)
 		if b, err := os.ReadFile(filepath.Join(optDir, "laf.xml")); err == nil {
 			s := string(StripBOM(b))
@@ -722,11 +723,24 @@ func (m *Manager) migrateJetBrains(req MigrationRequest, rep *MigrationReport) e
 				rep.Settings.ActiveTheme = "darcula"
 			}
 		}
+		var mavenParts []string
+		if rep.Settings.MavenHome != "" {
+			mavenParts = append(mavenParts, "MavenHome="+rep.Settings.MavenHome)
+		}
+		if rep.Settings.MavenSettingsPath != "" {
+			mavenParts = append(mavenParts, "settings.xml="+rep.Settings.MavenSettingsPath)
+		}
+		if rep.Settings.MavenLocalRepo != "" {
+			mavenParts = append(mavenParts, "Repo="+rep.Settings.MavenLocalRepo)
+		}
 		mavenNote := ""
-		if rep.Settings.MavenHome != "" || rep.Settings.MavenSettingsPath != "" || rep.Settings.MavenLocalRepo != "" {
+		if len(mavenParts) > 0 {
 			mavenNote = " · Maven 已同步"
 		}
 		rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已同步编辑器与系统配置（字体/缩进/编码/终端/代理/SDK %d 个/自定义快捷键 %d 条%s）", len(rep.Settings.SDKs), len(rep.Settings.Keybindings), mavenNote))
+		if len(mavenParts) > 0 {
+			rep.SummaryItems = append(rep.SummaryItems, "已同步 IntelliJ Maven 配置："+strings.Join(mavenParts, " | "))
+		}
 	}
 
 	// 2. Color Schemes (colors/*.icls)

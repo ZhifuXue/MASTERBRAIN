@@ -20,10 +20,11 @@ import (
 	"time"
 )
 
-// Compile-time injectable build identity (-ldflags "-X jetlite-core/internal/updater.Version=... -X jetlite-core/internal/updater.BuildTimestampStr=...")
+// Compile-time injectable build identity (-ldflags "-X jetlite-core/internal/updater.Version=... -X jetlite-core/internal/updater.BuildTimestampStr=... -X jetlite-core/internal/updater.BuildCommit=...")
 var (
 	Version           = "2.0.0"
 	BuildTimestampStr = "0"
+	BuildCommit       = ""
 	DefaultPortalURL  = "https://evergreen-8b.vercel.app/masterbrain"
 )
 
@@ -59,6 +60,7 @@ type ReleaseManifest struct {
 
 type UpdateStatus struct {
 	LocalVersion        string           `json:"localVersion"`
+	LocalCommit         string           `json:"localCommit,omitempty"`
 	LocalBuildTimestamp int64            `json:"localBuildTimestamp"`
 	LocalBuildTimeISO   string           `json:"localBuildTimeISO"`
 	PortalURL           string           `json:"portalUrl"`
@@ -99,6 +101,7 @@ type Manager struct {
 	configDir   string
 	updatesDir  string
 	localVer    string
+	localCommit string
 	localTS     int64
 	status      UpdateStatus
 	httpClient  *http.Client
@@ -111,7 +114,7 @@ func NewManager(configDir string) *Manager {
 	updatesDir := filepath.Join(configDir, "updates")
 	_ = os.MkdirAll(updatesDir, 0o755)
 
-	ver, ts := resolveLocalBuildIdentity()
+	ver, ts, commit := resolveLocalBuildIdentity()
 	iso := ""
 	if ts > 0 {
 		iso = time.Unix(ts, 0).UTC().Format(time.RFC3339)
@@ -119,15 +122,17 @@ func NewManager(configDir string) *Manager {
 
 	recKey := RecommendedPackageKey(runtime.GOOS, runtime.GOARCH)
 	m := &Manager{
-		configDir:  configDir,
-		updatesDir: updatesDir,
-		localVer:   ver,
-		localTS:    ts,
-		httpClient: &http.Client{Timeout: 12 * time.Second},
-		dlClient:   &http.Client{Timeout: 25 * time.Minute},
-		stopCh:     make(chan struct{}),
+		configDir:   configDir,
+		updatesDir:  updatesDir,
+		localVer:    ver,
+		localCommit: commit,
+		localTS:     ts,
+		httpClient:  &http.Client{Timeout: 12 * time.Second},
+		dlClient:    &http.Client{Timeout: 25 * time.Minute},
+		stopCh:      make(chan struct{}),
 		status: UpdateStatus{
 			LocalVersion:        ver,
+			LocalCommit:         commit,
 			LocalBuildTimestamp: ts,
 			LocalBuildTimeISO:   iso,
 			PortalURL:           DefaultPortalURL,
@@ -139,15 +144,49 @@ func NewManager(configDir string) *Manager {
 			PreservedDir:        configDir,
 		},
 	}
+	// Automatically purge any leftover installers, .part files, staging folders, or old update scripts from previous runs
+	// so repeated updates NEVER accumulate disk garbage.
+	m.CleanupStaleArtifacts()
 	return m
 }
 
-func resolveLocalBuildIdentity() (string, int64) {
+// CleanupStaleArtifacts deletes all downloaded installers, partial downloads, staging directories,
+// and temporary updater scripts in ~/.jetlite/updates/ (while never touching user configs/state).
+func (m *Manager) CleanupStaleArtifacts() int {
+	removed := 0
+	if entries, err := os.ReadDir(m.updatesDir); err == nil {
+		for _, e := range entries {
+			full := filepath.Join(m.updatesDir, e.Name())
+			if os.RemoveAll(full) == nil {
+				removed++
+			}
+		}
+	}
+	// Also clean stale .app.new bundles or leftover temp installer folders if writable
+	if runtime.GOOS == "darwin" {
+		home, _ := os.UserHomeDir()
+		for _, stale := range []string{
+			"/Applications/MASTERBRAIN.app.new",
+			filepath.Join(home, "Applications", "MASTERBRAIN.app.new"),
+			"/tmp/masterbrain-update.log",
+		} {
+			if _, err := os.Stat(stale); err == nil {
+				if os.RemoveAll(stale) == nil {
+					removed++
+				}
+			}
+		}
+	}
+	return removed
+}
+
+func resolveLocalBuildIdentity() (string, int64, string) {
 	ver := strings.TrimSpace(Version)
 	if ver == "" {
 		ver = "2.0.0"
 	}
 	ts, _ := strconv.ParseInt(strings.TrimSpace(BuildTimestampStr), 10, 64)
+	commit := strings.TrimSpace(BuildCommit)
 
 	// Also inspect build-meta.json alongside executable or repo desktop/build-meta.json if present
 	candidates := []string{}
@@ -169,6 +208,7 @@ func resolveLocalBuildIdentity() (string, int64) {
 		var meta struct {
 			Version        string `json:"version"`
 			BuildTimestamp int64  `json:"buildTimestamp"`
+			Commit         string `json:"commit"`
 		}
 		if json.Unmarshal(raw, &meta) == nil {
 			if meta.Version != "" && ver == "2.0.0" {
@@ -176,6 +216,9 @@ func resolveLocalBuildIdentity() (string, int64) {
 			}
 			if ts == 0 && meta.BuildTimestamp > 0 {
 				ts = meta.BuildTimestamp
+			}
+			if commit == "" && strings.TrimSpace(meta.Commit) != "" {
+				commit = strings.TrimSpace(meta.Commit)
 			}
 			break
 		}
@@ -188,7 +231,7 @@ func resolveLocalBuildIdentity() (string, int64) {
 			}
 		}
 	}
-	return ver, ts
+	return ver, ts, commit
 }
 
 func RecommendedPackageKey(goos, goarch string) string {
@@ -468,6 +511,8 @@ func (m *Manager) DownloadPackage(pkgKey string, synchronous bool) (UpdateStatus
 }
 
 func (m *Manager) performBinaryDownload(asset PackageAsset, destPath string) error {
+	// Purge any previous downloaded packages / .part / staging folders so disk usage never grows across updates
+	m.CleanupStaleArtifacts()
 	_ = os.MkdirAll(m.updatesDir, 0o755)
 	partPath := destPath + ".part"
 	_ = os.Remove(partPath)
@@ -524,6 +569,7 @@ func (m *Manager) performBinaryDownload(asset PackageAsset, destPath string) err
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
 				_ = out.Close()
+				_ = os.Remove(partPath)
 				return werr
 			}
 			_, _ = hasher.Write(buf[:n])
@@ -549,10 +595,12 @@ func (m *Manager) performBinaryDownload(asset PackageAsset, destPath string) err
 		}
 		if rerr != nil {
 			_ = out.Close()
+			_ = os.Remove(partPath)
 			return rerr
 		}
 	}
 	if err := out.Close(); err != nil {
+		_ = os.Remove(partPath)
 		return err
 	}
 
@@ -606,7 +654,10 @@ func (m *Manager) Apply(dryRun bool, flushSessionFn func()) (*ApplyResult, error
 	switch runtime.GOOS {
 	case "windows":
 		scriptPath := filepath.Join(m.updatesDir, "apply-seamless-update.cmd")
-		script := fmt.Sprintf("@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nstart \"\" \"%s\" /S\r\n", dlPath)
+		script := fmt.Sprintf(
+			"@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nstart /wait \"\" \"%s\" /S\r\ndel /f /q \"%s\" > nul 2>&1\r\ndel /f /q \"%s\\*.part\" \"%s\\*.zip\" \"%s\\*.exe\" > nul 2>&1\r\n(goto) 2>nul & del /f /q \"%%~f0\"\r\n",
+			dlPath, dlPath, m.updatesDir, m.updatesDir, m.updatesDir,
+		)
 		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 			return nil, err
 		}
@@ -624,7 +675,7 @@ func (m *Manager) Apply(dryRun bool, flushSessionFn func()) (*ApplyResult, error
 			Installer:    dlPath,
 			ScriptPath:   scriptPath,
 			PreservedDir: m.configDir,
-			Message:      "Windows 静默无感升级已就绪：自动覆盖程序二进制并重启，100% 保留配置与已打开项目状态。",
+			Message:      "Windows 静默无感升级已就绪：自动覆盖程序、删除旧安装包与临时脚本并重启，100% 保留配置与已打开项目状态。",
 		}, nil
 
 	case "darwin":
@@ -636,29 +687,75 @@ func (m *Manager) Apply(dryRun bool, flushSessionFn func()) (*ApplyResult, error
 			}
 		}
 		script := fmt.Sprintf(`#!/bin/bash
-set -e
-sleep 1.5
-STAGE_DIR="%s/macos-stage-$$"
+set -euo pipefail
+LOG="/tmp/masterbrain-update.log"
+exec >>"$LOG" 2>&1
+echo "=== MASTERBRAIN Seamless macOS Update $(date) ==="
+APP_DST=%q
+DL_ZIP=%q
+UPDATES_DIR=%q
+STAGE_DIR="$UPDATES_DIR/macos-stage-$$"
+ME_USER="$(id -un)"
+
+cleanup_stage() {
+  rm -rf "$STAGE_DIR" "${APP_DST}.new" 2>/dev/null || true
+}
+trap cleanup_stage EXIT
+
+# 1. Wait cleanly for running MASTERBRAIN + jetlite-core to exit (up to 8s)
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if ! pgrep -x "MASTERBRAIN" >/dev/null 2>&1 && ! pgrep -x "jetlite-core" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.5
+done
+pkill -x "MASTERBRAIN" >/dev/null 2>&1 || true
+pkill -x "jetlite-core" >/dev/null 2>&1 || true
+sleep 0.5
+
+# 2. Extract, strip quarantine, and ad-hoc sign inside stage dir
 mkdir -p "$STAGE_DIR"
-ditto -x -k "%s" "$STAGE_DIR"
+ditto -x -k "$DL_ZIP" "$STAGE_DIR"
 NEW_APP="$STAGE_DIR/MASTERBRAIN.app"
-if [ -d "$NEW_APP" ]; then
-  rm -rf "%s.new"
-  ditto "$NEW_APP" "%s.new"
-  xattr -cr "%s.new" || true
-  chmod +x "%s.new/Contents/Resources/bin/jetlite-core" || true
-  codesign --force --deep --sign - "%s.new" >/dev/null 2>&1 || true
-  rm -rf "%s"
-  mv "%s.new" "%s"
-  rm -rf "$STAGE_DIR"
-  open "%s"
+if [ ! -d "$NEW_APP" ]; then
+  NEW_APP="$(find "$STAGE_DIR" -maxdepth 2 -name "MASTERBRAIN.app" -type d | head -n 1 || true)"
 fi
-`, m.updatesDir, dlPath, appDst, appDst, appDst, appDst, appDst, appDst, appDst, appDst, appDst)
+if [ -z "$NEW_APP" ] || [ ! -d "$NEW_APP" ]; then
+  echo "ERROR: MASTERBRAIN.app not found inside $DL_ZIP"
+  exit 1
+fi
+
+xattr -cr "$NEW_APP" 2>/dev/null || true
+chmod +x "$NEW_APP/Contents/Resources/bin/jetlite-core" 2>/dev/null || true
+codesign --force --deep --sign - "$NEW_APP" >/dev/null 2>&1 || true
+
+# 3. Atomic replace (falls back to native macOS administrator dialog if target app is root-owned!)
+APP_PARENT="$(dirname "$APP_DST")"
+if [ -w "$APP_PARENT" ] && ( [ ! -e "$APP_DST" ] || [ -w "$APP_DST" ] ); then
+  rm -rf "${APP_DST}.new"
+  ditto "$NEW_APP" "${APP_DST}.new"
+  rm -rf "$APP_DST"
+  mv "${APP_DST}.new" "$APP_DST"
+else
+  osascript -e "do shell script \"rm -rf '${APP_DST}.new' && ditto '${NEW_APP}' '${APP_DST}.new' && rm -rf '${APP_DST}' && mv '${APP_DST}.new' '${APP_DST}' && chown -R '${ME_USER}:staff' '${APP_DST}' && xattr -cr '${APP_DST}'\" with administrator privileges"
+fi
+
+# 4. Zero-garbage cleanup: delete downloaded zip, staging dir, temp cache, log & self script
+rm -rf "$STAGE_DIR" "${APP_DST}.new"
+rm -f "$DL_ZIP"
+rm -rf "$UPDATES_DIR"/*.zip "$UPDATES_DIR"/*.part "$UPDATES_DIR"/macos-stage-* 2>/dev/null || true
+if [ "$APP_DST" = "/Applications/MASTERBRAIN.app" ] && [ -d "$HOME/Applications/MASTERBRAIN.app" ]; then
+  rm -rf "$HOME/Applications/MASTERBRAIN.app" 2>/dev/null || true
+fi
+open -n "$APP_DST"
+rm -f "$LOG" "$0" 2>/dev/null || true
+`, appDst, dlPath, m.updatesDir)
 		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 			return nil, err
 		}
 		if !dryRun {
-			cmd := exec.Command("/bin/bash", scriptPath)
+			// Launch detached via nohup so quitting MASTERBRAIN / jetlite-core NEVER terminates the updater script!
+			cmd := exec.Command("/bin/bash", "-c", fmt.Sprintf("nohup /bin/bash %q >/tmp/masterbrain-update.log 2>&1 </dev/null &", scriptPath))
 			if err := cmd.Start(); err != nil {
 				return nil, err
 			}
@@ -671,7 +768,7 @@ fi
 			Installer:    dlPath,
 			ScriptPath:   scriptPath,
 			PreservedDir: m.configDir,
-			Message:      "macOS 原子替换无感升级已启动：自动清除隔离签名并重开 MASTERBRAIN，100% 保留配置与已打开项目状态。",
+			Message:      "macOS 原子替换无感升级已启动：自动覆盖新版本、彻底删除安装包与临时缓存并重启，100% 保留配置与已打开项目状态。",
 		}, nil
 
 	default:
@@ -679,7 +776,9 @@ fi
 		_ = os.RemoveAll(stagedDir)
 		_ = os.MkdirAll(stagedDir, 0o755)
 		if strings.HasSuffix(dlPath, ".tar.gz") {
-			_ = exec.Command("tar", "-xzf", dlPath, "-C", stagedDir).Run()
+			if err := exec.Command("tar", "-xzf", dlPath, "-C", stagedDir).Run(); err == nil && !dryRun {
+				_ = os.Remove(dlPath)
+			}
 		}
 		return &ApplyResult{
 			OK:           true,
@@ -689,7 +788,7 @@ fi
 			Installer:    dlPath,
 			ScriptPath:   stagedDir,
 			PreservedDir: m.configDir,
-			Message:      fmt.Sprintf("已下载并校验最新更新包至 %s（用户配置与项目状态目录 %s 100%% 完好保留）。", dlPath, m.configDir),
+			Message:      fmt.Sprintf("已校验并解压最新更新包至 %s（已自动清理下载压缩包；用户配置与项目状态目录 %s 100%% 完好保留）。", stagedDir, m.configDir),
 		}, nil
 	}
 }

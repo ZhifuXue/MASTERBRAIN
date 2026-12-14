@@ -1,8 +1,8 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   Box, CheckCircle2, ChevronDown, ChevronRight, ChevronsDownUp, Crosshair,
-  DownloadCloud, Eye, EyeOff, File, FilePlus, Folder, FolderCode, FolderGit2,
-  FolderOpen, FolderPlus, GitBranch, Hammer, Layers, Library, Package, RefreshCw, XCircle,
+  DownloadCloud, Eye, EyeOff, File, FilePlus, FolderGit2, FolderOpen,
+  FolderPlus, GitBranch, Hammer, Library, Package, RefreshCw, XCircle,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -32,35 +32,155 @@ interface ProjectTreeProps {
   onOpenSplitFile?: (path: string) => void;
   onOpenLivePreview?: (path: string) => void;
   onComparePath: (path: string, isDir: boolean) => void;
+  onCompareWithClipboard?: (path: string) => void;
+  onGitCommit?: () => void;
   onGitDiffFile?: (relPath: string) => void;
   onGitHistoryFile?: (relPath: string) => void;
+  onGitBlameFile?: (path: string) => void;
+  onLocalHistoryFile?: (path: string) => void;
+  onFindInDir?: (relDir: string, replace?: boolean) => void;
+  onOpenTerminalInDir?: (dirPath: string, title?: string) => void;
+  onReformatFile?: (path: string) => void;
+  onRunCommand?: (title: string, command: string, args: string[], cwd?: string) => void;
+  onAiActionOnPath?: (action: 'explain' | 'review' | 'tests' | 'refactor', node: FileNode) => void;
+  onProjectModelUpdated?: (model: ProjectModel) => void;
   onRunFile?: (node: FileNode) => void;
   onRefreshGit: () => void;
   onOpenFolder?: () => void;
   onOpenGitClone?: () => void;
   onWorkspaceOpened?: (newRoot: string) => Promise<void> | void;
-  onCreateScratch?: () => void;
+  onCreateScratch?: (ext?: string) => void;
+  onNotify?: (msg: string) => void;
 }
 
 const FILE_BADGE_MAP: Record<string, { label: string; bg: string; fg: string }> = {
-  java: { label: 'J', bg: 'rgba(217, 140, 74, 0.2)', fg: '#e59a54' },
-  kt: { label: 'K', bg: 'rgba(84, 138, 247, 0.2)', fg: '#73a4ff' },
+  java: { label: 'C', bg: 'rgba(53, 116, 240, 0.22)', fg: '#6ea1ff' },
+  kt: { label: 'K', bg: 'rgba(124, 106, 247, 0.22)', fg: '#a78bfa' },
   py: { label: 'Py', bg: 'rgba(77, 176, 192, 0.2)', fg: '#5ec7d6' },
   ts: { label: 'TS', bg: 'rgba(53, 116, 240, 0.22)', fg: '#6ea1ff' },
   tsx: { label: 'TX', bg: 'rgba(53, 116, 240, 0.22)', fg: '#6ea1ff' },
   js: { label: 'JS', bg: 'rgba(217, 163, 74, 0.2)', fg: '#e5ba5c' },
+  jsx: { label: 'JX', bg: 'rgba(217, 163, 74, 0.2)', fg: '#e5ba5c' },
+  vue: { label: 'V', bg: 'rgba(63, 185, 80, 0.2)', fg: '#4ade80' },
+  html: { label: '<>', bg: 'rgba(229, 115, 74, 0.2)', fg: '#fb923c' },
+  css: { label: '#', bg: 'rgba(56, 189, 248, 0.2)', fg: '#38bdf8' },
+  scss: { label: 'S', bg: 'rgba(244, 114, 182, 0.2)', fg: '#f472b6' },
   go: { label: 'Go', bg: 'rgba(77, 176, 192, 0.22)', fg: '#5dc6d6' },
   rs: { label: 'Rs', bg: 'rgba(217, 140, 74, 0.2)', fg: '#dea584' },
   sql: { label: 'DB', bg: 'rgba(95, 173, 101, 0.2)', fg: '#6cc472' },
   xml: { label: '<>', bg: 'rgba(217, 163, 74, 0.16)', fg: '#d9a34a' },
   json: { label: '{}', bg: 'rgba(154, 160, 173, 0.16)', fg: '#b4bac6' },
-  md: { label: 'MD', bg: 'rgba(154, 160, 173, 0.16)', fg: '#9aa0ad' },
+  md: { label: 'M↓', bg: 'rgba(154, 160, 173, 0.16)', fg: '#9aa0ad' },
   sh: { label: '$_', bg: 'rgba(95, 173, 101, 0.2)', fg: '#6cc472' },
   yml: { label: 'Y', bg: 'rgba(229, 83, 96, 0.18)', fg: '#e8747e' },
   yaml: { label: 'Y', bg: 'rgba(229, 83, 96, 0.18)', fg: '#e8747e' },
   properties: { label: 'P', bg: 'rgba(77, 176, 192, 0.18)', fg: '#5ec7d6' },
   http: { label: 'HT', bg: 'rgba(95, 173, 101, 0.2)', fg: '#6cc472' },
 };
+
+// ==================== AUTHENTIC INTELLIJ IDEA NEW UI SVG ICONS (15x15) ====================
+const JBPlainFolderIcon: React.FC<{ color?: string; fill?: string }> = ({ color = '#9aa4b2', fill = 'none' }) => (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+    <path
+      d="M2 4.2C2 3.54 2.54 3 3.2 3H6.15L7.6 4.5H12.8C13.46 4.5 14 5.04 14 5.7V11.8C14 12.46 13.46 13 12.8 13H3.2C2.54 13 2 12.46 2 11.8V4.2Z"
+      fill={fill}
+      stroke={color}
+      strokeWidth="1.25"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+const JBModuleIcon: React.FC = () => (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+    <path
+      d="M2 4.2C2 3.54 2.54 3 3.2 3H6.15L7.6 4.5H12.8C13.46 4.5 14 5.04 14 5.7V8.2"
+      stroke="#9aa4b2"
+      strokeWidth="1.25"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <path
+      d="M2 4.2V11.8C2 12.46 2.54 13 3.2 13H8.2"
+      stroke="#9aa4b2"
+      strokeWidth="1.25"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+    <rect x="9.6" y="9.4" width="5.2" height="5.2" rx="1.1" fill="#3574f0" />
+  </svg>
+);
+
+const JBPackageIcon: React.FC = () => (
+  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+    <path
+      d="M2 4.2C2 3.54 2.54 3 3.2 3H6.15L7.6 4.5H12.8C13.46 4.5 14 5.04 14 5.7V11.8C14 12.46 13.46 13 12.8 13H3.2C2.54 13 2 12.46 2 11.8V4.2Z"
+      stroke="#9aa4b2"
+      strokeWidth="1.2"
+      strokeLinejoin="round"
+    />
+    <circle cx="8" cy="8.8" r="2.1" stroke="#9aa4b2" strokeWidth="1.15" />
+    <circle cx="8" cy="8.8" r="0.65" fill="#9aa4b2" />
+  </svg>
+);
+
+const JBSourcesIcon: React.FC<{ isTest?: boolean }> = ({ isTest }) => {
+  const stroke = isTest ? '#3fb950' : '#3574f0';
+  const fill = isTest ? 'rgba(63, 185, 80, 0.24)' : 'rgba(53, 116, 240, 0.28)';
+  return <JBPlainFolderIcon color={stroke} fill={fill} />;
+};
+
+const JBResourcesIcon: React.FC<{ isTest?: boolean }> = ({ isTest }) => {
+  const accent = isTest ? '#2dd4bf' : '#d2a856';
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+      <path
+        d="M2 4.2C2 3.54 2.54 3 3.2 3H6.15L7.6 4.5H12.8C13.46 4.5 14 5.04 14 5.7V8.4M2 4.2V11.8C2 12.46 2.54 13 3.2 13H8.3"
+        stroke="#9aa4b2"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <rect x="9.5" y="9.4" width="5.2" height="1.2" rx="0.6" fill={accent} />
+      <rect x="9.5" y="11.3" width="5.2" height="1.2" rx="0.6" fill={accent} />
+      <rect x="9.5" y="13.2" width="5.2" height="1.2" rx="0.6" fill={accent} />
+    </svg>
+  );
+};
+
+// Infer Java/Kotlin package name from a path under src/main/java, src/test/java, src/main/kotlin, etc.
+function inferJvmPackageFromPath(absPath: string, isDir: boolean): string {
+  const slash = absPath.replace(/\\/g, '/');
+  const dir = isDir ? slash : slash.replace(/\/[^/]+$/, '');
+  const m = dir.match(/\/src\/(?:main|test)\/(?:java|kotlin|scala|groovy)\/(.+)$/i) || dir.match(/\/src\/(?:java|kotlin)\/(.+)$/i);
+  if (!m) return '';
+  return m[1].replace(/^\/+|\/+$/g, '').replace(/\//g, '.');
+}
+
+function inferQualifiedReference(node: FileNode): string {
+  const pkg = inferJvmPackageFromPath(node.path, node.isDir);
+  if (node.isDir) {
+    return pkg || node.displayName || node.relPath.replace(/\//g, '.');
+  }
+  const stem = node.name.replace(/\.[^.]+$/, '');
+  if (pkg && ['java', 'kt', 'scala', 'groovy'].includes((node.extension || '').toLowerCase())) {
+    return `${pkg}.${stem}`;
+  }
+  if ((node.extension || '').toLowerCase() === 'py') {
+    return node.relPath.replace(/\.py$/i, '').replace(/\//g, '.');
+  }
+  return node.relPath;
+}
+
+function parentDirOf(p: string): string {
+  return p.replace(/[\\/][^\\/]+$/, '');
+}
+
+function joinPath(base: string, child: string): string {
+  const sep = base.includes('\\') ? '\\' : '/';
+  const cleanChild = child.replace(/^[\\/]+/, '').replace(/\//g, sep);
+  return `${base.replace(/[\\/]+$/, '')}${sep}${cleanChild}`;
+}
 
 export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   workspaceRoot,
@@ -81,31 +201,45 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   onOpenSplitFile,
   onOpenLivePreview,
   onComparePath,
+  onCompareWithClipboard,
+  onGitCommit,
   onGitDiffFile,
   onGitHistoryFile,
+  onGitBlameFile,
+  onLocalHistoryFile,
+  onFindInDir,
+  onOpenTerminalInDir,
+  onReformatFile,
+  onRunCommand,
+  onAiActionOnPath,
+  onProjectModelUpdated,
   onRunFile,
   onRefreshGit,
   onOpenFolder,
   onOpenGitClone,
   onWorkspaceOpened,
   onCreateScratch,
+  onNotify,
 }) => {
   const { showPrompt, showConfirm, showAlert } = useDialog();
   const [nodes, setNodes] = useState<FileNode[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [childrenMap, setChildrenMap] = useState<Record<string, FileNode[]>>({});
   const [showHidden, setShowHidden] = useState(false);
-  // Authentic IntelliJ default: Compact Empty Middle Packages (com.jd.intl.core.track)!
+  // Authentic IntelliJ default: Compact Empty Middle Packages (com.jd.intl.core.track.infra)
   const [compactPackages, setCompactPackages] = useState(true);
   const [libsExpanded, setLibsExpanded] = useState(false);
   const [selected, setSelected] = useState<FileNode | null>(null);
   const [filter, setFilter] = useState('');
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; node: FileNode } | null>(null);
+  const [clipboardNode, setClipboardNode] = useState<{ mode: 'cut' | 'copy'; node: FileNode } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; flipLeft: boolean; flipUp: boolean; node: FileNode } | null>(null);
   const [createModal, setCreateModal] = useState<{ open: boolean; isDir: boolean; baseDir: string }>({
     open: false,
     isDir: false,
     baseDir: '',
   });
+
+  const notify = (msg: string) => onNotify?.(msg);
 
   const gitMap = useMemo(() => {
     const m = new Map<string, GitFileStatus>();
@@ -136,8 +270,15 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
 
   useEffect(() => {
     const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   const loadRoot = async (clearExpandedCache = false) => {
@@ -160,6 +301,18 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
       };
       walk(list || []);
       if (clearExpandedCache) {
+        // Also refresh any currently expanded deep directories so user keeps their open folders!
+        const openDirs = Object.keys(expanded).filter((k) => expanded[k] && !cmap[k]);
+        await Promise.all(
+          openDirs.slice(0, 20).map(async (dirPath) => {
+            try {
+              const kids = await api<FileNode[]>(
+                `/api/fs/tree?path=${encodeURIComponent(dirPath)}&depth=1&hidden=${showHidden}&compact=${compactPackages}`
+              );
+              cmap[dirPath] = kids || [];
+            } catch {}
+          })
+        );
         setChildrenMap(cmap);
       } else {
         setChildrenMap((prev) => ({ ...prev, ...cmap }));
@@ -174,6 +327,9 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   }, [workspaceRoot, showHidden, compactPackages]);
 
   const toggleDir = async (node: FileNode) => {
+    if (node.hasChildren === false && !childrenMap[node.path]?.length) {
+      return;
+    }
     const next = !expanded[node.path];
     setExpanded((prev) => ({ ...prev, [node.path]: next }));
     if (next && !childrenMap[node.path]) {
@@ -199,14 +355,12 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
 
     for (let i = 0; i < segs.length - 1; i++) {
       cur = `${cur}${sep}${segs[i]}`;
-      // Skip intermediate segments that were collapsed into a compacted package node
       const parentKids = nextMap[cur.slice(0, cur.lastIndexOf(sep))] || (i === 0 ? nodes : []);
       const compactedJump = parentKids.find(
         (k) => k.isDir && k.compacted && (activePath === k.path || activePath.startsWith(k.path + sep))
       );
       if (compactedJump) {
         cur = compactedJump.path;
-        // Advance segment index to match compacted path depth
         const compSegs = compactedJump.relPath.split('/');
         i = Math.max(i, compSegs.length - 1);
       }
@@ -235,11 +389,125 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     }
   }, [locateSignal]);
 
+  const targetDirOf = (node: FileNode | null): string => {
+    if (!node) return workspaceRoot;
+    return node.isDir ? node.path : parentDirOf(node.path);
+  };
+
   const handleCreate = (isDir: boolean, targetNode: FileNode | null = selected) => {
-    const baseDir = targetNode
-      ? (targetNode.isDir ? targetNode.path : targetNode.path.replace(/[\\/][^\\/]+$/, ''))
-      : workspaceRoot;
-    setCreateModal({ open: true, isDir, baseDir });
+    setCreateModal({ open: true, isDir, baseDir: targetDirOf(targetNode) });
+  };
+
+  // JetBrains-style Quick Typed New (Java Class/Interface/Enum/Record, Python File/Package, TS/TSX/Vue/HTML/HTTP/SQL)
+  const handleQuickNewTemplate = async (
+    kind: 'java-class' | 'java-interface' | 'java-enum' | 'java-record' | 'py-file' | 'py-pkg' | 'ts-file' | 'tsx-comp' | 'vue-sfc' | 'html' | 'http' | 'sql' | 'package',
+    targetNode: FileNode
+  ) => {
+    const baseDir = targetDirOf(targetNode);
+    const meta: Record<string, { title: string; placeholder: string; ext?: string }> = {
+      'java-class': { title: 'New Java Class', placeholder: 'OrderService (or sub.OrderService)', ext: '.java' },
+      'java-interface': { title: 'New Java Interface', placeholder: 'TrackRepository', ext: '.java' },
+      'java-enum': { title: 'New Java Enum', placeholder: 'OrderStatus', ext: '.java' },
+      'java-record': { title: 'New Java Record', placeholder: 'OrderDTO', ext: '.java' },
+      'py-file': { title: 'New Python File', placeholder: 'service.py', ext: '.py' },
+      'py-pkg': { title: 'New Python Package', placeholder: 'analytics' },
+      'ts-file': { title: 'New TypeScript File', placeholder: 'utils.ts', ext: '.ts' },
+      'tsx-comp': { title: 'New React TSX Component', placeholder: 'OrderCard', ext: '.tsx' },
+      'vue-sfc': { title: 'New Vue Component', placeholder: 'OrderView', ext: '.vue' },
+      html: { title: 'New HTML File', placeholder: 'index.html', ext: '.html' },
+      http: { title: 'New HTTP Request', placeholder: 'api.http', ext: '.http' },
+      sql: { title: 'New SQL File', placeholder: 'migration.sql', ext: '.sql' },
+      package: { title: 'New Package / Directory', placeholder: 'com.example.service' },
+    };
+    const m = meta[kind];
+    const raw = await showPrompt({
+      title: m.title,
+      message: `在 "${targetNode.relPath || targetNode.name}" 下新建：`,
+      placeholder: m.placeholder,
+      confirmText: '创建',
+    });
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return;
+
+    try {
+      if (kind === 'package') {
+        const sub = trimmed.replace(/\./g, '/');
+        await api('/api/fs/create', { method: 'POST', body: JSON.stringify({ path: joinPath(baseDir, sub), isDir: true }) });
+        await loadRoot(true);
+        notify(`已创建包目录: ${trimmed}`);
+        return;
+      }
+      if (kind === 'py-pkg') {
+        const pkgDir = joinPath(baseDir, trimmed.replace(/\./g, '/'));
+        await api('/api/fs/create', { method: 'POST', body: JSON.stringify({ path: pkgDir, isDir: true }) });
+        const initFile = joinPath(pkgDir, '__init__.py');
+        const res = await api<{ path: string }>('/api/fs/create', {
+          method: 'POST',
+          body: JSON.stringify({ path: initFile, isDir: false, content: `"""${trimmed} package."""\n` }),
+        });
+        await loadRoot(true);
+        if (res?.path) onOpenFile(res.path);
+        onRefreshGit();
+        return;
+      }
+
+      let relInput = trimmed;
+      if (kind.startsWith('java-')) {
+        relInput = trimmed.replace(/\.java$/i, '').replace(/\./g, '/') + '.java';
+      } else if (m.ext && !trimmed.includes('.')) {
+        relInput = trimmed + m.ext;
+      }
+      const fullTarget = joinPath(baseDir, relInput);
+      const className = relInput.split('/').pop()!.replace(/\.[^.]+$/, '');
+      const pkg = inferJvmPackageFromPath(fullTarget, false);
+      const pkgLine = pkg ? `package ${pkg};\n\n` : '';
+      let content = '';
+      switch (kind) {
+        case 'java-class':
+          content = `${pkgLine}public class ${className} {\n\n}\n`;
+          break;
+        case 'java-interface':
+          content = `${pkgLine}public interface ${className} {\n\n}\n`;
+          break;
+        case 'java-enum':
+          content = `${pkgLine}public enum ${className} {\n    \n}\n`;
+          break;
+        case 'java-record':
+          content = `${pkgLine}public record ${className}() {\n}\n`;
+          break;
+        case 'py-file':
+          content = `"""${className} module."""\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == "__main__":\n    main()\n`;
+          break;
+        case 'ts-file':
+          content = `export function ${className.replace(/[^a-zA-Z0-9_]/g, '_')}() {\n  \n}\n`;
+          break;
+        case 'tsx-comp':
+          content = `import React from 'react';\n\nexport const ${className}: React.FC = () => {\n  return <div>${className}</div>;\n};\n`;
+          break;
+        case 'vue-sfc':
+          content = `<template>\n  <div class="${className.toLowerCase()}">\n    <h2>${className}</h2>\n  </div>\n</template>\n\n<script setup lang="ts">\n</script>\n\n<style scoped>\n</style>\n`;
+          break;
+        case 'html':
+          content = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <title>${className}</title>\n</head>\n<body>\n  <h1>${className}</h1>\n</body>\n</html>\n`;
+          break;
+        case 'http':
+          content = `### ${className}\nGET http://127.0.0.1:8080/api/health\nAccept: application/json\n`;
+          break;
+        case 'sql':
+          content = `-- ${className}\nSELECT 1;\n`;
+          break;
+      }
+
+      const res = await api<{ ok: boolean; path: string }>('/api/fs/create', {
+        method: 'POST',
+        body: JSON.stringify({ path: fullTarget, isDir: false, content }),
+      });
+      await loadRoot(true);
+      if (res?.path) onOpenFile(res.path);
+      onRefreshGit();
+    } catch (e: any) {
+      await showAlert({ title: '创建失败', message: e?.message || String(e) });
+    }
   };
 
   useEffect(() => {
@@ -258,16 +526,109 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     });
     if (!newName || !newName.trim() || newName.trim() === node.name) return;
     try {
-      const parent = node.path.replace(/[\\/][^\\/]+$/, '');
-      const sep = node.path.includes('\\') ? '\\' : '/';
       await api('/api/fs/rename', {
         method: 'POST',
-        body: JSON.stringify({ oldPath: node.path, newPath: `${parent}${sep}${newName.trim()}` }),
+        body: JSON.stringify({ oldPath: node.path, newPath: joinPath(parentDirOf(node.path), newName.trim()) }),
       });
       await loadRoot(true);
       onRefreshGit();
     } catch (e: any) {
       await showAlert({ title: '重命名失败', message: e?.message || String(e) });
+    }
+  };
+
+  const handlePasteInto = async (targetNode: FileNode) => {
+    if (!clipboardNode) return;
+    const dstDir = targetDirOf(targetNode);
+    const dstPath = joinPath(dstDir, clipboardNode.node.name);
+    try {
+      if (clipboardNode.mode === 'cut') {
+        if (clipboardNode.node.path === dstPath) return;
+        await api('/api/fs/rename', {
+          method: 'POST',
+          body: JSON.stringify({ oldPath: clipboardNode.node.path, newPath: dstPath }),
+        });
+        setClipboardNode(null);
+        notify(`已移动: ${clipboardNode.node.name}`);
+      } else {
+        const res = await api<{ ok: boolean; path: string; relPath: string }>('/api/fs/copy', {
+          method: 'POST',
+          body: JSON.stringify({ src: clipboardNode.node.path, dst: dstDir }),
+        });
+        notify(`已粘贴副本: ${res?.relPath || clipboardNode.node.name}`);
+      }
+      await loadRoot(true);
+      onRefreshGit();
+    } catch (e: any) {
+      await showAlert({ title: '粘贴失败', message: e?.message || String(e) });
+    }
+  };
+
+  const handleDuplicate = async (node: FileNode) => {
+    try {
+      const res = await api<{ ok: boolean; path: string; relPath: string }>('/api/fs/copy', {
+        method: 'POST',
+        body: JSON.stringify({ src: node.path, dst: parentDirOf(node.path) }),
+      });
+      await loadRoot(true);
+      if (res?.path && !node.isDir) onOpenFile(res.path);
+      onRefreshGit();
+      notify(`已创建副本: ${res?.relPath || node.name}`);
+    } catch (e: any) {
+      await showAlert({ title: '创建副本失败', message: e?.message || String(e) });
+    }
+  };
+
+  const handleMarkDirectory = async (node: FileNode, role: string) => {
+    try {
+      const res = await api<{ ok: boolean; model: ProjectModel }>('/api/workspace/mark-dir', {
+        method: 'POST',
+        body: JSON.stringify({ relPath: node.relPath, role }),
+      });
+      if (res?.model && onProjectModelUpdated) {
+        onProjectModelUpdated(res.model);
+      }
+      await loadRoot(true);
+      const label = role === 'unmarked' || role === '' ? '已取消目录标记' : `已标记为 ${role}`;
+      notify(`${node.name}: ${label}`);
+    } catch (e: any) {
+      await showAlert({ title: '目录标记失败', message: e?.message || String(e) });
+    }
+  };
+
+  const handleGitStagePath = async (node: FileNode) => {
+    try {
+      await api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [node.relPath] }) });
+      onRefreshGit();
+      notify(`Git Add 已暂存: ${node.relPath}`);
+    } catch (e: any) {
+      await showAlert({ title: 'Git Add 失败', message: e?.message || String(e) });
+    }
+  };
+
+  const handleGitRollbackPath = async (node: FileNode) => {
+    const ok = await showConfirm({
+      title: 'Git Rollback · 放弃本地修改',
+      message: `确定放弃 "${node.relPath}" 未提交的修改并恢复到 HEAD 状态吗？此操作不可撤销。`,
+      confirmText: '放弃修改',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [node.relPath] }) });
+      await loadRoot(true);
+      onRefreshGit();
+      notify(`已回滚更改: ${node.relPath}`);
+    } catch (e: any) {
+      await showAlert({ title: 'Git Rollback 失败', message: e?.message || String(e) });
+    }
+  };
+
+  const handleRevealInOS = async (node: FileNode) => {
+    try {
+      await api('/api/fs/reveal', { method: 'POST', body: JSON.stringify({ path: node.path }) });
+    } catch (e: any) {
+      await showAlert({ title: '打开文件管理器失败', message: e?.message || String(e) });
     }
   };
 
@@ -307,31 +668,17 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   const fileIcon = (n: FileNode) => {
     if (n.isDir) {
       const role = effectiveRole(n);
-      const isOpen = !!expanded[n.path];
       const repoHere = gitRepoByRel.get(n.relPath) || gitRepoByRel.get(n.path);
-      if (role === 'sources') {
-        return <FolderCode size={14} color="#3b9eff" />;
-      }
-      if (role === 'test-sources') {
-        return <FolderCode size={14} color="#34d399" />;
-      }
-      if (role === 'resources' || role === 'test-resources') {
-        return <Layers size={14} color={role === 'resources' ? '#c084fc' : '#2dd4bf'} />;
-      }
-      if (role === 'package') {
-        return <Package size={13.5} color="#60a5fa" />;
-      }
-      if (role === 'excluded') {
-        return isOpen ? <FolderOpen size={14} color="#b45309" style={{ opacity: 0.7 }} /> : <Folder size={14} color="#b45309" style={{ opacity: 0.7 }} />;
-      }
-      if (role === 'module') {
-        return <Box size={14} color="#38bdf8" />;
-      }
-      if (repoHere) {
-        return <FolderGit2 size={14} color="var(--green-bright)" />;
-      }
-      const folderColor = n.name === '.idea' ? '#4db0c0' : n.name === 'src' ? '#5fad65' : '#d9a34a';
-      return isOpen ? <FolderOpen size={14} color={folderColor} /> : <Folder size={14} color={folderColor} />;
+      if (role === 'sources') return <JBSourcesIcon />;
+      if (role === 'test-sources') return <JBSourcesIcon isTest />;
+      if (role === 'resources') return <JBResourcesIcon />;
+      if (role === 'test-resources') return <JBResourcesIcon isTest />;
+      if (role === 'package') return <JBPackageIcon />;
+      if (role === 'excluded') return <JBPlainFolderIcon color="#c27834" fill="rgba(194,120,52,0.16)" />;
+      if (role === 'module') return <JBModuleIcon />;
+      if (repoHere) return <FolderGit2 size={14} color="var(--green-bright)" />;
+      if (n.name === '.idea') return <JBPlainFolderIcon color="#56b6c2" />;
+      return <JBPlainFolderIcon />;
     }
     if (n.name === 'pom.xml') {
       return <span className="file-ext-badge" style={{ background: 'rgba(77, 176, 192, 0.22)', color: '#56c2d3' }}>M</span>;
@@ -361,6 +708,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         const isOpen = !!expanded[node.path];
         const isSelected = activePath === node.path || selected?.path === node.path;
         const kids = childrenMap[node.path] || node.children || [];
+        const hasAnyChildren = node.isDir ? (childrenMap[node.path] ? kids.length > 0 : Boolean(node.hasChildren)) : false;
         const color = statusColor(node.relPath);
         const gst = gitMap.get(node.relPath);
         const role = effectiveRole(node);
@@ -369,14 +717,20 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         const runTarget = !node.isDir ? (runTargetByPath.get(node.path) || runTargetByPath.get(node.relPath)) : undefined;
         const label = node.displayName || node.name;
         const isExcluded = role === 'excluded';
+        const isCut = clipboardNode?.mode === 'cut' && clipboardNode.node.path === node.path;
 
         return (
           <React.Fragment key={node.path}>
             <div
               data-tree-path={node.path}
+              data-tree-rel={node.relPath}
               data-tree-role={role || undefined}
+              data-has-children={node.isDir ? String(hasAnyChildren) : undefined}
               className={`tree-row ${isSelected ? 'selected' : ''}`}
-              style={{ paddingLeft: 6 + depth * 14, opacity: isExcluded && !isSelected ? 0.62 : 1 }}
+              style={{
+                paddingLeft: 6 + depth * 15,
+                opacity: isCut ? 0.45 : isExcluded && !isSelected ? 0.62 : 1,
+              }}
               onClick={() => {
                 setSelected(node);
                 if (node.isDir) toggleDir(node);
@@ -385,19 +739,35 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
               onContextMenu={(e) => {
                 e.preventDefault();
                 setSelected(node);
-                setCtxMenu({ x: Math.min(e.clientX, window.innerWidth - 230), y: Math.min(e.clientY, window.innerHeight - 330), node });
+                const menuW = 250;
+                const menuH = 440;
+                const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+                const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+                setCtxMenu({
+                  x,
+                  y,
+                  flipLeft: x + menuW + 240 > window.innerWidth,
+                  flipUp: y + 260 > window.innerHeight,
+                  node,
+                });
               }}
               title={
                 role === 'sources' ? `${node.relPath} (Sources Root)` :
                 role === 'resources' ? `${node.relPath} (Resources Root)` :
                 role === 'test-sources' ? `${node.relPath} (Test Sources Root)` :
+                role === 'test-resources' ? `${node.relPath} (Test Resources Root)` :
                 role === 'excluded' ? `${node.relPath} (Excluded)` :
+                role === 'module' ? `${node.relPath}${modBadge ? ` (${modBadge} Module)` : ' (Module)'}` :
+                role === 'package' ? `${label} (Package)` :
                 repoHere ? `${node.relPath} (Git: ${repoHere.branch})` :
                 node.relPath
               }
             >
-              <span style={{ width: 13, display: 'inline-flex', flexShrink: 0, opacity: 0.72 }}>
-                {node.isDir ? (isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : null}
+              <span
+                className="tree-chevron"
+                style={{ width: 14, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, opacity: 0.72 }}
+              >
+                {node.isDir && hasAnyChildren ? (isOpen ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />) : null}
               </span>
               {fileIcon(node)}
               <span
@@ -405,30 +775,15 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                   flex: 1,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
-                  color: isSelected ? 'var(--accent-text)' : (color || (role === 'sources' ? '#60a5fa' : role === 'test-sources' ? '#4ade80' : undefined)),
+                  color: isSelected ? 'var(--accent-text)' : (color || undefined),
                   fontWeight: isSelected || role === 'module' ? 600 : 400,
                 }}
               >
                 {label}
               </span>
-              {role === 'sources' && (
-                <span style={{ fontSize: 9.5, color: '#60a5fa', opacity: 0.85, flexShrink: 0, paddingRight: 3 }}>sources</span>
-              )}
-              {role === 'resources' && (
-                <span style={{ fontSize: 9.5, color: '#c084fc', opacity: 0.85, flexShrink: 0, paddingRight: 3 }}>resources</span>
-              )}
-              {role === 'test-sources' && (
-                <span style={{ fontSize: 9.5, color: '#4ade80', opacity: 0.85, flexShrink: 0, paddingRight: 3 }}>test</span>
-              )}
-              {role === 'excluded' && (
-                <span style={{ fontSize: 9.5, color: 'var(--text-muted)', opacity: 0.8, flexShrink: 0, paddingRight: 3 }}>excluded</span>
-              )}
-              {modBadge && (
-                <span
-                  className={`pill ${modBadge === 'Spring Boot' ? 'pill-green' : 'pill-blue'}`}
-                  style={{ fontSize: 9, padding: '0 4px', height: 15, flexShrink: 0 }}
-                >
-                  {modBadge}
+              {modBadge === 'Spring Boot' && (
+                <span className="pill pill-green" style={{ fontSize: 9, padding: '0 4px', height: 15, flexShrink: 0 }}>
+                  Spring Boot
                 </span>
               )}
               {repoHere && (
@@ -466,13 +821,31 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                 </span>
               )}
             </div>
-            {node.isDir && isOpen && renderNodes(kids, depth + 1)}
+            {node.isDir && hasAnyChildren && isOpen && renderNodes(kids, depth + 1)}
           </React.Fragment>
         );
       });
   };
 
   const extLibs = projectModel?.externalLibraries || [];
+  const subCls = ctxMenu
+    ? `ctx-submenu${ctxMenu.flipLeft ? ' flip-left' : ''}${ctxMenu.flipUp ? ' flip-up' : ''}`
+    : 'ctx-submenu';
+
+  const ctxNode = ctxMenu?.node || null;
+  const ctxRole = ctxNode ? effectiveRole(ctxNode) : '';
+  const ctxIsMaven = Boolean(
+    ctxNode && (ctxNode.name === 'pom.xml' || (ctxNode.isDir && (ctxRole === 'module' || projectModel?.modules?.some((m) => m.relPath === ctxNode.relPath && m.kind === 'maven'))))
+  );
+  const ctxIsNode = Boolean(
+    ctxNode && (ctxNode.name === 'package.json' || (ctxNode.isDir && projectModel?.modules?.some((m) => m.relPath === ctxNode.relPath && m.kind === 'node')))
+  );
+  const ctxPreviewable = Boolean(
+    ctxNode && !ctxNode.isDir && onOpenLivePreview &&
+    ['md', 'mdx', 'markdown', 'html', 'htm', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'csv', 'tsv', 'json', 'yaml', 'yml', 'css', 'jsx', 'tsx', 'vue'].includes(
+      (ctxNode.extension || '').toLowerCase()
+    )
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -490,7 +863,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
             className={`btn btn-sm ${compactPackages ? 'btn-primary' : 'btn-ghost'}`}
             data-testid="project-compact-toggle"
             style={{ padding: '2px 4px' }}
-            title={compactPackages ? '已开启合并空中间包 (com.jd.intl.core.track) · 点击展开原始文件夹' : '开启 IntelliJ 合并空中间包 (Compact Middle Packages)'}
+            title={compactPackages ? '已开启合并空中间包 (com.jd.intl.core.track.infra) · 点击展开原始文件夹' : '开启 IntelliJ 合并空中间包 (Compact Middle Packages)'}
             onClick={() => setCompactPackages((v) => !v)}
           >
             <Package size={12.5} />
@@ -616,8 +989,8 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                   style={{ paddingLeft: 6, fontWeight: 600, color: 'var(--text-secondary)' }}
                   onClick={() => setLibsExpanded((v) => !v)}
                 >
-                  <span style={{ width: 13, display: 'inline-flex', flexShrink: 0, opacity: 0.72 }}>
-                    {libsExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  <span style={{ width: 14, display: 'inline-flex', flexShrink: 0, opacity: 0.72 }}>
+                    {libsExpanded ? <ChevronDown size={12.5} /> : <ChevronRight size={12.5} />}
                   </span>
                   <Library size={13.5} color="var(--cyan)" />
                   <span style={{ flex: 1 }}>External Libraries</span>
@@ -650,29 +1023,94 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         )}
       </div>
 
-      {/* Authentic IntelliJ Right-Click Context Menu */}
-      {ctxMenu && (
-        <div className="context-menu" style={{ left: ctxMenu.x, top: ctxMenu.y }} onClick={(e) => e.stopPropagation()}>
-          {!ctxMenu.node.isDir && (
+      {/* Complete JetBrains (IntelliJ IDEA + PyCharm + WebStorm) Right-Click Context Menu */}
+      {ctxMenu && ctxNode && (
+        <div
+          className="context-menu"
+          data-testid="project-context-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {/* 1. New ▸ (IntelliJ + PyCharm + WebStorm) */}
+          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-new">
+            <div className="ctx-item">
+              <span style={{ fontWeight: 600 }}>New</span>
+              <span style={{ opacity: 0.65 }}>▸</span>
+            </div>
+            <div className={subCls}>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('java-class', n); }}>
+                <span>Java Class...</span><span className="mono" style={{ fontSize: 10, color: '#6ea1ff' }}>C</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('java-interface', n); }}>
+                <span>Java Interface...</span><span className="mono" style={{ fontSize: 10, color: '#4ade80' }}>I</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('java-enum', n); }}>
+                <span>Java Enum...</span><span className="mono" style={{ fontSize: 10, color: '#e5ba5c' }}>E</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('java-record', n); }}>
+                <span>Java Record...</span><span className="mono" style={{ fontSize: 10, color: '#a78bfa' }}>R</span>
+              </div>
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('py-file', n); }}>
+                <span>Python File (.py)...</span><span className="mono" style={{ fontSize: 10, color: '#5ec7d6' }}>Py</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('py-pkg', n); }}>
+                <span>Python Package...</span><span className="mono" style={{ fontSize: 10, color: '#5ec7d6' }}>Pkg</span>
+              </div>
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('ts-file', n); }}>
+                <span>TypeScript File (.ts)...</span><span className="mono" style={{ fontSize: 10, color: '#6ea1ff' }}>TS</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('tsx-comp', n); }}>
+                <span>React TSX Component...</span><span className="mono" style={{ fontSize: 10, color: '#38bdf8' }}>TSX</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('vue-sfc', n); }}>
+                <span>Vue Component (.vue)...</span><span className="mono" style={{ fontSize: 10, color: '#4ade80' }}>Vue</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('html', n); }}>
+                <span>HTML File (.html)...</span><span className="mono" style={{ fontSize: 10, color: '#fb923c' }}>&lt;&gt;</span>
+              </div>
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleCreate(false, n); }}>
+                <span>File...</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('package', n); }}>
+                <span>Package / Directory...</span>
+              </div>
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('http', n); }}>
+                <span>HTTP Request (.http)...</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('sql', n); }}>
+                <span>SQL File (.sql)...</span>
+              </div>
+              {onCreateScratch && (
+                <div className="ctx-item" onClick={() => { setCtxMenu(null); onCreateScratch('sql'); }}>
+                  <span>Scratch File</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 2. Open / Split / Preview / Run / Build Module */}
+          {!ctxNode.isDir && (
             <>
-              <div className="ctx-item" onClick={() => { onOpenFile(ctxMenu.node.path); setCtxMenu(null); }}>
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { onOpenFile(ctxNode.path); setCtxMenu(null); }}>
                 <span>Open</span>
               </div>
               {onOpenSplitFile && (
-                <div className="ctx-item" onClick={() => { onOpenSplitFile(ctxMenu.node.path); setCtxMenu(null); }}>
+                <div className="ctx-item" onClick={() => { onOpenSplitFile(ctxNode.path); setCtxMenu(null); }}>
                   <span>Open in Split Right</span>
                 </div>
               )}
-              {onOpenLivePreview &&
-                ['md', 'mdx', 'markdown', 'html', 'htm', 'svg', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'csv', 'tsv', 'json', 'yaml', 'yml', 'css', 'jsx', 'tsx', 'vue'].includes(
-                  (ctxMenu.node.extension || '').toLowerCase()
-                ) && (
-                  <div className="ctx-item" onClick={() => { onOpenLivePreview(ctxMenu.node.path); setCtxMenu(null); }}>
-                    <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>⚡ Open Live Preview (WebStorm / MD)</span>
-                  </div>
-                )}
+              {ctxPreviewable && onOpenLivePreview && (
+                <div className="ctx-item" onClick={() => { onOpenLivePreview(ctxNode.path); setCtxMenu(null); }}>
+                  <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>⚡ Live Preview (WebStorm / MD)</span>
+                </div>
+              )}
               {(() => {
-                const rt = runTargetByPath.get(ctxMenu.node.path) || runTargetByPath.get(ctxMenu.node.relPath);
+                const rt = runTargetByPath.get(ctxNode.path) || runTargetByPath.get(ctxNode.relPath);
                 if (rt && onRunTarget) {
                   return (
                     <div className="ctx-item" onClick={() => { onRunTarget(rt); setCtxMenu(null); }}>
@@ -680,83 +1118,322 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                     </div>
                   );
                 }
-                if ((ctxMenu.node.extension === 'py' || ctxMenu.node.extension === 'sh' || ctxMenu.node.extension === 'go' || ctxMenu.node.name === 'pom.xml') && onRunFile) {
+                if ((ctxNode.extension === 'py' || ctxNode.extension === 'sh' || ctxNode.extension === 'go' || ctxNode.name === 'pom.xml') && onRunFile) {
                   return (
-                    <div className="ctx-item" onClick={() => { onRunFile(ctxMenu.node); setCtxMenu(null); }}>
-                      <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ Run '{ctxMenu.node.name}'</span>
+                    <div className="ctx-item" onClick={() => { onRunFile(ctxNode); setCtxMenu(null); }}>
+                      <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ Run '{ctxNode.name}'</span>
                     </div>
                   );
                 }
                 return null;
               })()}
-              <div className="ctx-sep" />
             </>
           )}
-          {ctxMenu.node.isDir && effectiveRole(ctxMenu.node) === 'module' && onCompileProject && (
+
+          {ctxNode.isDir && ctxRole === 'module' && onCompileProject && (
             <>
-              <div className="ctx-item" onClick={() => { onCompileProject(ctxMenu.node.relPath); setCtxMenu(null); }}>
-                <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>🔨 Build Module '{ctxMenu.node.name}'</span>
-              </div>
               <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { onCompileProject(ctxNode.relPath); setCtxMenu(null); }}>
+                <span style={{ color: 'var(--accent-text)', fontWeight: 600 }}>🔨 Build Module '{ctxNode.name}'</span>
+              </div>
             </>
           )}
-          {ctxMenu.node.isDir && (() => {
-            const repoHere = gitRepoByRel.get(ctxMenu.node.relPath) || gitRepoByRel.get(ctxMenu.node.path);
-            if (repoHere && onSelectGitRepo) {
-              return (
-                <>
-                  <div className="ctx-item" onClick={() => { onSelectGitRepo(repoHere.root); setCtxMenu(null); }}>
-                    <span style={{ color: 'var(--green-bright)' }}>⎇ Git → Switch Active Repo ({repoHere.branch})</span>
-                  </div>
-                  <div className="ctx-sep" />
-                </>
-              );
-            }
-            if (!repoHere && onInitGitInDir) {
-              return (
-                <>
-                  <div className="ctx-item" onClick={() => { onInitGitInDir(ctxMenu.node.path); setCtxMenu(null); }}>
-                    <span>⎇ Git → Initialize Git Repository Here</span>
-                  </div>
-                  <div className="ctx-sep" />
-                </>
-              );
-            }
-            return null;
-          })()}
-          <div className="ctx-item" onClick={() => { const n = ctxMenu.node; setCtxMenu(null); handleCreate(false, n); }}>
-            <span>New File...</span>
-          </div>
-          <div className="ctx-item" onClick={() => { const n = ctxMenu.node; setCtxMenu(null); handleCreate(true, n); }}>
-            <span>New Directory...</span>
-          </div>
+
           <div className="ctx-sep" />
-          <div className="ctx-item" onClick={() => { onComparePath(ctxMenu.node.path, ctxMenu.node.isDir); setCtxMenu(null); }}>
+
+          {/* 3. Cut / Copy / Paste / Duplicate / Copy Path & Reference ▸ */}
+          <div className="ctx-item" data-testid="ctx-cut" onClick={() => { setClipboardNode({ mode: 'cut', node: ctxNode }); setCtxMenu(null); notify(`已剪切: ${ctxNode.name}`); }}>
+            <span>Cut</span><span className="kbd">{fmtShortcut('⌘X')}</span>
+          </div>
+          <div className="ctx-item" data-testid="ctx-copy" onClick={() => { setClipboardNode({ mode: 'copy', node: ctxNode }); setCtxMenu(null); notify(`已复制: ${ctxNode.name}`); }}>
+            <span>Copy</span><span className="kbd">{fmtShortcut('⌘C')}</span>
+          </div>
+          <div
+            className={`ctx-item ${clipboardNode ? '' : 'disabled'}`}
+            data-testid="ctx-paste"
+            onClick={() => { const n = ctxNode; setCtxMenu(null); handlePasteInto(n); }}
+          >
+            <span>Paste{clipboardNode ? ` (${clipboardNode.node.name})` : ''}</span><span className="kbd">{fmtShortcut('⌘V')}</span>
+          </div>
+          <div className="ctx-item" data-testid="ctx-duplicate" onClick={() => { const n = ctxNode; setCtxMenu(null); handleDuplicate(n); }}>
+            <span>Duplicate...</span><span className="kbd">{fmtShortcut('⌘D')}</span>
+          </div>
+
+          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-copy-path">
+            <div className="ctx-item">
+              <span>Copy Path / Reference</span>
+              <span style={{ opacity: 0.65 }}>▸</span>
+            </div>
+            <div className={subCls}>
+              <div className="ctx-item" onClick={() => { navigator.clipboard.writeText(ctxNode.path); setCtxMenu(null); notify('已复制绝对路径'); }}>
+                <span>Absolute Path</span>
+              </div>
+              <div className="ctx-item" onClick={() => { navigator.clipboard.writeText(ctxNode.relPath); setCtxMenu(null); notify('已复制相对路径'); }}>
+                <span>Path From Content Root</span>
+              </div>
+              <div className="ctx-item" onClick={() => { navigator.clipboard.writeText(ctxNode.name); setCtxMenu(null); notify('已复制文件名'); }}>
+                <span>File / Folder Name</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const ref = inferQualifiedReference(ctxNode); navigator.clipboard.writeText(ref); setCtxMenu(null); notify(`已复制引用: ${ref}`); }}>
+                <span>Qualified Reference (FQCN)</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="ctx-sep" />
+
+          {/* 4. Find / Replace in Files + Reformat Code */}
+          {onFindInDir && (
+            <>
+              <div
+                className="ctx-item"
+                data-testid="ctx-find-in-files"
+                onClick={() => {
+                  const dirRel = ctxNode.isDir ? ctxNode.relPath : ctxNode.relPath.replace(/\/[^/]+$/, '');
+                  setCtxMenu(null);
+                  onFindInDir(dirRel, false);
+                }}
+              >
+                <span>Find in Files...</span><span className="kbd">{fmtShortcut('⌘⇧F')}</span>
+              </div>
+              <div
+                className="ctx-item"
+                onClick={() => {
+                  const dirRel = ctxNode.isDir ? ctxNode.relPath : ctxNode.relPath.replace(/\/[^/]+$/, '');
+                  setCtxMenu(null);
+                  onFindInDir(dirRel, true);
+                }}
+              >
+                <span>Replace in Files...</span><span className="kbd">{fmtShortcut('⌘⇧R')}</span>
+              </div>
+            </>
+          )}
+          {!ctxNode.isDir && onReformatFile && (
+            <div className="ctx-item" onClick={() => { const p = ctxNode.path; setCtxMenu(null); onReformatFile(p); }}>
+              <span>Reformat Code</span><span className="kbd">{fmtShortcut('⌘⌥L')}</span>
+            </div>
+          )}
+
+          <div className="ctx-sep" />
+
+          {/* 5. Git ▸ */}
+          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-git">
+            <div className="ctx-item">
+              <span>Git</span>
+              <span style={{ opacity: 0.65 }}>▸</span>
+            </div>
+            <div className={subCls}>
+              {onGitCommit && (
+                <div className="ctx-item" onClick={() => { setCtxMenu(null); onGitCommit(); }}>
+                  <span>Commit...</span><span className="kbd">{fmtShortcut('⌘K')}</span>
+                </div>
+              )}
+              {!ctxNode.isDir && onGitDiffFile && (
+                <div className="ctx-item" onClick={() => { onGitDiffFile(ctxNode.relPath); setCtxMenu(null); }}>
+                  <span>Show Diff</span>
+                </div>
+              )}
+              {!ctxNode.isDir && onGitHistoryFile && (
+                <div className="ctx-item" onClick={() => { onGitHistoryFile(ctxNode.relPath); setCtxMenu(null); }}>
+                  <span>Show History</span>
+                </div>
+              )}
+              {!ctxNode.isDir && onGitBlameFile && (
+                <div className="ctx-item" onClick={() => { onGitBlameFile(ctxNode.path); setCtxMenu(null); }}>
+                  <span>Annotate with Git Blame</span>
+                </div>
+              )}
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleGitStagePath(n); }}>
+                <span>Add (Stage)</span>
+              </div>
+              <div className="ctx-item danger" onClick={() => { const n = ctxNode; setCtxMenu(null); handleGitRollbackPath(n); }}>
+                <span>Rollback Changes...</span>
+              </div>
+              {ctxNode.isDir && (() => {
+                const repoHere = gitRepoByRel.get(ctxNode.relPath) || gitRepoByRel.get(ctxNode.path);
+                if (repoHere && onSelectGitRepo) {
+                  return (
+                    <>
+                      <div className="ctx-sep" />
+                      <div className="ctx-item" onClick={() => { onSelectGitRepo(repoHere.root); setCtxMenu(null); }}>
+                        <span style={{ color: 'var(--green-bright)' }}>Switch Active Repo ({repoHere.branch})</span>
+                      </div>
+                    </>
+                  );
+                }
+                if (!repoHere && onInitGitInDir) {
+                  return (
+                    <>
+                      <div className="ctx-sep" />
+                      <div className="ctx-item" onClick={() => { onInitGitInDir(ctxNode.path); setCtxMenu(null); }}>
+                        <span>Initialize Git Repository Here</span>
+                      </div>
+                    </>
+                  );
+                }
+                return null;
+              })()}
+            </div>
+          </div>
+
+          {/* 6. Local History + Compare With */}
+          {!ctxNode.isDir && onLocalHistoryFile && (
+            <div className="ctx-item" onClick={() => { const p = ctxNode.path; setCtxMenu(null); onLocalHistoryFile(p); }}>
+              <span>Local History · Show History...</span>
+            </div>
+          )}
+          <div className="ctx-item" onClick={() => { onComparePath(ctxNode.path, ctxNode.isDir); setCtxMenu(null); }}>
             <span>Compare With... (Beyond Compare)</span>
           </div>
-          {!ctxMenu.node.isDir && onGitDiffFile && (
-            <div className="ctx-item" onClick={() => { onGitDiffFile(ctxMenu.node.relPath); setCtxMenu(null); }}>
-              <span>Git → Show Diff</span>
+          {!ctxNode.isDir && onCompareWithClipboard && (
+            <div className="ctx-item" onClick={() => { const p = ctxNode.path; setCtxMenu(null); onCompareWithClipboard(p); }}>
+              <span>Compare With Clipboard</span>
             </div>
           )}
-          {!ctxMenu.node.isDir && onGitHistoryFile && (
-            <div className="ctx-item" onClick={() => { onGitHistoryFile(ctxMenu.node.relPath); setCtxMenu(null); }}>
-              <span>Git → Show File History</span>
+
+          {/* 7. Open In ▸ (Embedded Terminal / Finder·Explorer) */}
+          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-open-in">
+            <div className="ctx-item">
+              <span>Open In</span>
+              <span style={{ opacity: 0.65 }}>▸</span>
+            </div>
+            <div className={subCls}>
+              {onOpenTerminalInDir && (
+                <div className="ctx-item" onClick={() => { const d = targetDirOf(ctxNode); setCtxMenu(null); onOpenTerminalInDir(d, ctxNode.isDir ? ctxNode.name : 'Terminal'); }}>
+                  <span>Embedded Terminal Here</span>
+                </div>
+              )}
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleRevealInOS(n); }}>
+                <span>Finder / Explorer (Reveal on Disk)</span>
+              </div>
+            </div>
+          </div>
+
+          {/* 8. Mark Directory as ▸ (IntelliJ + PyCharm + WebStorm) */}
+          {ctxNode.isDir && (
+            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-mark-dir">
+              <div className="ctx-item">
+                <span>Mark Directory as</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'sources'); }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBSourcesIcon /> Sources Root</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'test-sources'); }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBSourcesIcon isTest /> Test Sources Root</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'resources'); }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBResourcesIcon /> Resources Root</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'test-resources'); }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBResourcesIcon isTest /> Test Resources Root</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'excluded'); }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBPlainFolderIcon color="#c27834" fill="rgba(194,120,52,0.16)" /> Excluded</span>
+                </div>
+                <div className="ctx-sep" />
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'unmarked'); }}>
+                  <span>Unmark Directory</span>
+                </div>
+              </div>
             </div>
           )}
+
+          {/* 9. Maven / npm ▸ (Contextual Build Actions) */}
+          {ctxIsMaven && onRunCommand && (
+            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-maven">
+              <div className="ctx-item">
+                <span>Maven</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                {(['compile', 'test', 'package', 'clean install'] as const).map((goal) => (
+                  <div
+                    key={goal}
+                    className="ctx-item"
+                    onClick={() => {
+                      const pom = ctxNode.name === 'pom.xml' ? ctxNode.path : joinPath(ctxNode.path, 'pom.xml');
+                      const args = ['-f', pom, ...goal.split(' '), ...(goal !== 'test' ? ['-DskipTests'] : [])];
+                      setCtxMenu(null);
+                      onRunCommand(`Maven · ${goal} (${ctxNode.name})`, 'mvn', args, ctxNode.isDir ? ctxNode.path : parentDirOf(ctxNode.path));
+                    }}
+                  >
+                    <span>mvn {goal}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {ctxIsNode && onRunCommand && (
+            <div className="ctx-submenu-wrap">
+              <div className="ctx-item">
+                <span>npm / WebStorm</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                {[
+                  ['npm install', ['install']],
+                  ['npm run dev', ['run', 'dev']],
+                  ['npm run build', ['run', 'build']],
+                  ['npm test', ['test']],
+                ].map(([label, args]) => (
+                  <div
+                    key={label as string}
+                    className="ctx-item"
+                    onClick={() => {
+                      const cwd = ctxNode.isDir ? ctxNode.path : parentDirOf(ctxNode.path);
+                      setCtxMenu(null);
+                      onRunCommand(label as string, 'npm', args as string[], cwd);
+                    }}
+                  >
+                    <span>{label as string}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 10. AI Assistant ▸ */}
+          {onAiActionOnPath && (
+            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-ai">
+              <div className="ctx-item">
+                <span style={{ color: 'var(--cyan)' }}>✦ AI Assistant</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onAiActionOnPath('explain', n); }}>
+                  <span>AI Explain Code / Structure</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onAiActionOnPath('review', n); }}>
+                  <span>AI Code Review</span>
+                </div>
+                {!ctxNode.isDir && (
+                  <>
+                    <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onAiActionOnPath('tests', n); }}>
+                      <span>AI Generate Unit Tests</span>
+                    </div>
+                    <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onAiActionOnPath('refactor', n); }}>
+                      <span>AI Refactor &amp; Optimize</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="ctx-sep" />
-          <div className="ctx-item" onClick={() => { navigator.clipboard.writeText(ctxMenu.node.relPath); setCtxMenu(null); }}>
-            <span>Copy Relative Path</span>
+
+          {/* 11. Rename / Delete / Reload from Disk */}
+          <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleRename(n); }}>
+            <span>Refactor · Rename...</span><span className="kbd">{fmtShortcut('⇧F6')}</span>
           </div>
-          <div className="ctx-item" onClick={() => { navigator.clipboard.writeText(ctxMenu.node.path); setCtxMenu(null); }}>
-            <span>Copy Absolute Path</span>
+          <div className="ctx-item danger" onClick={() => { const n = ctxNode; setCtxMenu(null); handleDelete(n); }}>
+            <span>Delete...</span><span className="kbd">⌫</span>
           </div>
-          <div className="ctx-sep" />
-          <div className="ctx-item" onClick={() => { const n = ctxMenu.node; setCtxMenu(null); handleRename(n); }}>
-            <span>Rename...</span><span className="kbd">{fmtShortcut('⇧F6')}</span>
-          </div>
-          <div className="ctx-item danger" onClick={() => { const n = ctxMenu.node; setCtxMenu(null); handleDelete(n); }}>
-            <span>Delete...</span>
+          <div className="ctx-item" onClick={() => { setCtxMenu(null); loadRoot(true); onRefreshGit(); }}>
+            <span>Reload from Disk</span>
           </div>
         </div>
       )}
@@ -770,7 +1447,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
             workspaceRoot={workspaceRoot}
             defaultProjectsDir={defaultProjectsDir}
             onClose={() => setCreateModal((prev) => ({ ...prev, open: false }))}
-            onCreateScratch={onCreateScratch}
+            onCreateScratch={onCreateScratch ? () => onCreateScratch('sql') : undefined}
             onCreated={async ({ createdPath, isDir, openedWorkspace }) => {
               if (openedWorkspace && onWorkspaceOpened) {
                 await onWorkspaceOpened(openedWorkspace);

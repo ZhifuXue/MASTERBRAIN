@@ -830,6 +830,7 @@ func BridgeLSP(ws *websocket.Conn, command string, args []string, cwd string) er
 type MavenSettingsInfo struct {
 	DetectedMavenBin     string `json:"detectedMavenBin"`
 	DetectedMavenHome    string `json:"detectedMavenHome"`
+	InferredMavenHome    string `json:"inferredMavenHome,omitempty"`
 	MavenVersion         string `json:"mavenVersion"`
 	DefaultSettingsPath  string `json:"defaultSettingsPath"`
 	EffectiveSettings    string `json:"effectiveSettings"`
@@ -842,6 +843,67 @@ type MavenSettingsInfo struct {
 	DetectedGitBin       string `json:"detectedGitBin"`
 	DetectedGitVersion   string `json:"detectedGitVersion"`
 	DefaultGradleUserDir string `json:"defaultGradleUserDir"`
+}
+
+// ExtractCleanVersionLine strips JDK 21-24 WARNING / Picked up / JVM banner noise
+// and returns the actual version line (e.g. "Apache Maven 3.9.9" or "openjdk version \"21.0.5\"").
+func ExtractCleanVersionLine(raw string, preferredSubstrings ...string) string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	var clean []string
+	for _, ln := range lines {
+		s := strings.TrimSpace(ln)
+		if s == "" {
+			continue
+		}
+		lower := strings.ToLower(s)
+		if strings.HasPrefix(lower, "warning:") ||
+			strings.HasPrefix(lower, "note:") ||
+			strings.HasPrefix(lower, "picked up ") ||
+			strings.Contains(lower, "restricted method") ||
+			strings.Contains(lower, "will be blocked in a future release") ||
+			strings.Contains(lower, "enable-native-access") ||
+			strings.Contains(lower, "server vm warning") {
+			continue
+		}
+		clean = append(clean, s)
+	}
+	for _, pref := range preferredSubstrings {
+		lp := strings.ToLower(pref)
+		for _, s := range clean {
+			if strings.Contains(strings.ToLower(s), lp) {
+				return s
+			}
+		}
+	}
+	if len(clean) > 0 {
+		return clean[0]
+	}
+	return ""
+}
+
+func inferMavenHomeFromAncestor(p string) string {
+	cur := strings.TrimSpace(p)
+	if cur == "" {
+		return ""
+	}
+	cur = filepath.Clean(filepath.FromSlash(cur))
+	for i := 0; i < 4; i++ {
+		for _, rel := range []string{
+			filepath.Join("bin", "mvn"),
+			filepath.Join("bin", "mvn.cmd"),
+			filepath.Join("bin", "mvn.bat"),
+		} {
+			if st, err := os.Stat(filepath.Join(cur, rel)); err == nil && !st.IsDir() {
+				return cur
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || parent == "" || parent == "." || parent == string(filepath.Separator) {
+			break
+		}
+		cur = parent
+	}
+	return ""
 }
 
 func ResolveMavenExecutable(workspaceRoot, customMavenHome string) string {
@@ -901,8 +963,18 @@ func InspectMavenSettings(workspaceRoot, customMavenHome, customSettingsPath, cu
 		}
 	}
 
-	mvnBin := ResolveMavenExecutable(workspaceRoot, customMavenHome)
-	mvnHome := strings.TrimSpace(customMavenHome)
+	inferredMavenHome := inferMavenHomeFromAncestor(effRepo)
+	if inferredMavenHome == "" {
+		inferredMavenHome = inferMavenHomeFromAncestor(effSettings)
+	}
+
+	effectiveCustomHome := strings.TrimSpace(customMavenHome)
+	if effectiveCustomHome == "" && inferredMavenHome != "" {
+		effectiveCustomHome = inferredMavenHome
+	}
+
+	mvnBin := ResolveMavenExecutable(workspaceRoot, effectiveCustomHome)
+	mvnHome := strings.TrimSpace(effectiveCustomHome)
 	if mvnHome == "" && mvnBin != "" && filepath.IsAbs(mvnBin) {
 		// e.g. /usr/share/maven/bin/mvn -> /usr/share/maven
 		mvnHome = filepath.Dir(filepath.Dir(mvnBin))
@@ -913,7 +985,7 @@ func InspectMavenSettings(workspaceRoot, customMavenHome, customSettingsPath, cu
 		out, err := exec.CommandContext(ctx, mvnBin, "-version").CombinedOutput()
 		cancel()
 		if err == nil {
-			mvnVer = strings.TrimSpace(strings.Split(string(out), "\n")[0])
+			mvnVer = ExtractCleanVersionLine(string(out), "Apache Maven", "Maven")
 		}
 	}
 
@@ -940,7 +1012,7 @@ func InspectMavenSettings(workspaceRoot, customMavenHome, customSettingsPath, cu
 		out, err := exec.CommandContext(ctx, javaBin, "-version").CombinedOutput()
 		cancel()
 		if err == nil {
-			javaVer = strings.TrimSpace(strings.Split(string(out), "\n")[0])
+			javaVer = ExtractCleanVersionLine(string(out), "openjdk version", "java version", "version")
 		}
 	}
 
@@ -965,6 +1037,7 @@ func InspectMavenSettings(workspaceRoot, customMavenHome, customSettingsPath, cu
 	return MavenSettingsInfo{
 		DetectedMavenBin:     mvnBin,
 		DetectedMavenHome:    mvnHome,
+		InferredMavenHome:    inferredMavenHome,
 		MavenVersion:         mvnVer,
 		DefaultSettingsPath:  defSettings,
 		EffectiveSettings:    effSettings,

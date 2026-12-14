@@ -111,10 +111,13 @@ codesign --force --deep --sign - "${APP_DST}.new" >/dev/null 2>&1 || true
 
 rm -rf "$APP_DST" 2>/dev/null || sudo rm -rf "$APP_DST"
 mv "${APP_DST}.new" "$APP_DST" 2>/dev/null || sudo mv "${APP_DST}.new" "$APP_DST"
+ME_USER="$(id -un)"
+chown -R "${ME_USER}:staff" "$APP_DST" 2>/dev/null || sudo chown -R "${ME_USER}:staff" "$APP_DST" 2>/dev/null || true
 if xattr "$APP_DST" 2>/dev/null | grep -q "com.apple.quarantine"; then
   sudo xattr -rd com.apple.quarantine "$APP_DST" 2>/dev/null || true
 fi
+rm -rf "$HOME/.jetlite/updates/"* "${APP_DST}.new" "$HOME/Applications/MASTERBRAIN.app" "/tmp/masterbrain-update.log" 2>/dev/null || true
 
 echo "4) Launching MASTERBRAIN (restoring your projects, tabs & configurations)..."
-open "$APP_DST"
-echo "Done! All settings, AI keys, DB connections, plugins & open project states (~/.jetlite) were 100% preserved."
+open -n "$APP_DST"
+echo "Done! Old update packages & temp caches cleaned; all settings, AI keys, DB connections, plugins & open project states (~/.jetlite) were 100% preserved."

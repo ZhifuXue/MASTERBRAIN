@@ -1245,9 +1245,11 @@ input, textarea, select, code, pre, .selectable {
 .context-menu {
   position: fixed;
   z-index: 1400;
-  min-width: 224px;
+  min-width: 236px;
+  max-width: 300px;
   background: var(--bg-popover);
   backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid var(--border);
   border-radius: 9px;
   box-shadow: var(--popover-shadow);
   padding: 5px;
@@ -1257,17 +1259,23 @@ input, textarea, select, code, pre, .selectable {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 6px 10px;
+  gap: 10px;
+  padding: 5.5px 10px;
   border-radius: 5px;
   font-size: 12px;
   color: var(--text-primary);
   cursor: pointer;
+  user-select: none;
   transition: background 0.08s;
+  white-space: nowrap;
 }
 .ctx-item:hover {
   background: var(--bg-active);
   color: var(--accent-text);
+}
+.ctx-item.disabled {
+  opacity: 0.42;
+  pointer-events: none;
 }
 .ctx-item.danger {
   color: var(--red);
@@ -1280,6 +1288,34 @@ input, textarea, select, code, pre, .selectable {
   height: 1px;
   background: var(--border);
   margin: 4px 6px;
+}
+.ctx-submenu-wrap {
+  position: relative;
+}
+.ctx-submenu {
+  display: none;
+  position: absolute;
+  top: -5px;
+  left: calc(100% - 2px);
+  z-index: 1420;
+  min-width: 230px;
+  background: var(--bg-popover);
+  backdrop-filter: blur(22px) saturate(160%);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-shadow: var(--popover-shadow);
+  padding: 5px;
+}
+.ctx-submenu.flip-left {
+  left: auto;
+  right: calc(100% - 2px);
+}
+.ctx-submenu.flip-up {
+  top: auto;
+  bottom: -5px;
+}
+.ctx-submenu-wrap:hover > .ctx-submenu {
+  display: block;
 }
 
 .modal-backdrop {

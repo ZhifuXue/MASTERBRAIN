@@ -221,10 +221,14 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
               <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>LOCAL BUILD // 当前运行版本</div>
               <div className="mono" style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>
                 v{status?.localVersion || '2.0.0'}
+                {status?.localCommit ? <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>({status.localCommit.slice(0, 7)})</span> : null}
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4, display: 'flex', alignItems: 'center', gap: 5 }}>
                 <Clock size={11} />
                 <span>{fmtTs(status?.localBuildTimestamp, status?.localBuildTimeISO)}</span>
+              </div>
+              <div style={{ fontSize: 10.5, color: 'var(--green-bright)', marginTop: 4 }}>
+                ✓ 升级后自动彻底删除旧安装包与临时缓存（零垃圾堆积）
               </div>
             </div>
 

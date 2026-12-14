@@ -16,7 +16,8 @@ mkdir -p "$ROOT/dist/release"
 python3 "$ROOT/scripts/generate-manifest.py"
 
 cd "$ROOT/backend"
-LDFLAGS="-s -w -X jetlite-core/internal/updater.Version=2.0.0 -X jetlite-core/internal/updater.BuildTimestampStr=$BUILD_TS"
+BUILD_COMMIT="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)"
+LDFLAGS="-s -w -X jetlite-core/internal/updater.Version=2.0.0 -X jetlite-core/internal/updater.BuildTimestampStr=$BUILD_TS -X jetlite-core/internal/updater.BuildCommit=$BUILD_COMMIT"
 CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o "$ROOT/desktop/bin/mac-arm64/jetlite-core" .
 CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$ROOT/desktop/bin/mac-x64/jetlite-core" .
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o "$ROOT/desktop/bin/win-x64/jetlite-core.exe" .

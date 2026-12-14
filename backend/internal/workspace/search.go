@@ -78,6 +78,7 @@ func matchGlobList(relPath, globStr string) bool {
 	if strings.TrimSpace(globStr) == "" {
 		return true
 	}
+	normRel := filepath.ToSlash(relPath)
 	base := filepath.Base(relPath)
 	parts := strings.Split(globStr, ",")
 	for _, g := range parts {
@@ -85,14 +86,26 @@ func matchGlobList(relPath, globStr string) bool {
 		if g == "" {
 			continue
 		}
+		normG := strings.TrimPrefix(filepath.ToSlash(g), "./")
+		if strings.HasSuffix(normG, "/**") {
+			prefix := strings.TrimSuffix(normG, "/**")
+			if normRel == prefix || strings.HasPrefix(normRel, prefix+"/") {
+				return true
+			}
+		}
+		if strings.HasSuffix(normG, "/") {
+			if strings.HasPrefix(normRel, normG) {
+				return true
+			}
+		}
 		if ok, _ := filepath.Match(g, base); ok {
 			return true
 		}
-		if ok, _ := filepath.Match(g, relPath); ok {
+		if ok, _ := filepath.Match(normG, normRel); ok {
 			return true
 		}
-		if strings.HasPrefix(g, "**/") {
-			if ok, _ := filepath.Match(strings.TrimPrefix(g, "**/"), base); ok {
+		if strings.HasPrefix(normG, "**/") {
+			if ok, _ := filepath.Match(strings.TrimPrefix(normG, "**/"), base); ok {
 				return true
 			}
 		}

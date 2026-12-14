@@ -11,6 +11,7 @@ import { fmtShortcut } from '../../utils/platform';
 interface MavenSettingsInfo {
   detectedMavenBin: string;
   detectedMavenHome: string;
+  inferredMavenHome?: string;
   mavenVersion: string;
   defaultSettingsPath: string;
   effectiveSettings: string;
@@ -84,6 +85,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
   const [activeNode, setActiveNode] = useState<SettingsNodeId>((initialSection as SettingsNodeId) || 'maven');
   const [filter, setFilter] = useState('');
   const [saving, setSaving] = useState(false);
+  const [syncingJB, setSyncingJB] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
 
   // Editable draft of AppState
@@ -134,7 +136,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
     api<MavenSettingsInfo>('/api/maven/settings').then(setMavenInfo).catch(() => {});
     api<any>('/api/python/inspect').then(setPyInfo).catch(() => {});
     api<any>('/api/git/config').then((c) => c && setGitCfg((prev) => ({ ...prev, ...c }))).catch(() => {});
-  }, [open, initialSection]);
+  }, [open, initialSection, appState?.mavenHome, appState?.mavenSettingsPath, appState?.mavenLocalRepo, appState?.javaHome]);
 
   const filteredTree = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -321,11 +323,59 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
             {/* ==================== MAVEN ==================== */}
             {activeNode === 'maven' && (
               <>
-                <div>
-                  <div style={{ fontSize: 14, fontWeight: 700 }}>Build, Execution, Deployment › Build Tools › Maven</div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                    配置 Maven 安装目录、<code className="mono">settings.xml</code> 配置文件与本地依赖仓库路径，运行 Maven 构建时自动注入 <code className="mono">-s</code> 与 <code className="mono">-Dmaven.repo.local</code>。
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 700 }}>Build, Execution, Deployment › Build Tools › Maven</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                      配置 Maven 安装目录、<code className="mono">settings.xml</code> 配置文件与本地依赖仓库路径，运行 Maven 构建时自动注入 <code className="mono">-s</code> 与 <code className="mono">-Dmaven.repo.local</code>。
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    data-testid="maven-sync-jetbrains-btn"
+                    disabled={syncingJB}
+                    onClick={async () => {
+                      setSyncingJB(true);
+                      setStatusMsg('');
+                      try {
+                        const res = await api<{
+                          ok: boolean;
+                          source: string;
+                          state: any;
+                          mavenInfo: MavenSettingsInfo;
+                          syncedFields: string[];
+                        }>('/api/maven/sync-jetbrains', { method: 'POST', body: '{}' });
+                        if (res?.state) {
+                          onStateSaved(res.state);
+                          setDraft((prev: any) => ({
+                            ...prev,
+                            mavenHome: res.state.mavenHome || prev.mavenHome || '',
+                            mavenSettingsPath: res.state.mavenSettingsPath || prev.mavenSettingsPath || '',
+                            mavenLocalRepo: res.state.mavenLocalRepo || prev.mavenLocalRepo || '',
+                            mavenVmOptions: res.state.mavenVmOptions || prev.mavenVmOptions || '',
+                            mavenOffline: Boolean(res.state.mavenOffline),
+                            gradleHome: res.state.gradleHome || prev.gradleHome || '',
+                            gradleUserHome: res.state.gradleUserHome || prev.gradleUserHome || '',
+                            javaHome: res.state.javaHome || prev.javaHome || '',
+                          }));
+                        }
+                        if (res?.mavenInfo) setMavenInfo(res.mavenInfo);
+                        setStatusMsg(
+                          res?.syncedFields?.length
+                            ? `✓ 已从 ${res.source} 同步：${res.syncedFields.join('、')}`
+                            : `已完成扫描（来源：${res?.source || '本机环境'}），未发现额外变更`
+                        );
+                      } catch (e: any) {
+                        setStatusMsg(`同步失败: ${e.message}`);
+                      } finally {
+                        setSyncingJB(false);
+                      }
+                    }}
+                    style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                  >
+                    <RefreshCw size={12} className={syncingJB ? 'spin' : ''} /> {syncingJB ? '同步中...' : '从本机 IntelliJ 同步'}
+                  </button>
                 </div>
 
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -335,7 +385,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
                       className="input mono"
                       data-testid="maven-home-input"
                       style={{ flex: 1 }}
-                      placeholder={mavenInfo?.detectedMavenHome || 'Bundled / Auto-detected from PATH (mvn / ./mvnw)'}
+                      placeholder={mavenInfo?.inferredMavenHome || mavenInfo?.detectedMavenHome || 'Bundled / Auto-detected from PATH (mvn / ./mvnw)'}
                       value={draft.mavenHome || ''}
                       onChange={(e) => setDraft({ ...draft, mavenHome: e.target.value })}
                     />
@@ -345,10 +395,22 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
                       </button>
                     )}
                   </div>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    当前探测到: <code className="mono" style={{ color: 'var(--accent-text)' }}>{mavenInfo?.detectedMavenBin || 'mvn'}</code>
-                    {mavenInfo?.mavenVersion ? ` · ${mavenInfo.mavenVersion}` : ''}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, color: 'var(--text-muted)' }}>
+                    <span>
+                      当前探测到: <code className="mono" style={{ color: 'var(--accent-text)' }}>{mavenInfo?.detectedMavenBin || 'mvn'}</code>
+                      {mavenInfo?.mavenVersion ? ` · ${mavenInfo.mavenVersion}` : ''}
+                    </span>
+                    {mavenInfo?.inferredMavenHome && draft.mavenHome !== mavenInfo.inferredMavenHome && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ height: 20, padding: '0 6px', fontSize: 10.5, color: 'var(--green-bright)' }}
+                        onClick={() => setDraft((prev: any) => ({ ...prev, mavenHome: mavenInfo.inferredMavenHome }))}
+                      >
+                        ✓ 填入自动识别的 {mavenInfo.inferredMavenHome}
+                      </button>
+                    )}
+                  </div>
                 </label>
 
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -413,9 +475,21 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
                     )}
                   </div>
                   {mavenInfo?.parsedRepoFromXml && (
-                    <span style={{ fontSize: 11, color: 'var(--green-bright)' }}>
-                      已从 settings.xml 自动识别 &lt;localRepository&gt;: <code className="mono">{mavenInfo.parsedRepoFromXml}</code>
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, fontSize: 11, color: 'var(--green-bright)' }}>
+                      <span>
+                        已从 settings.xml 自动识别 &lt;localRepository&gt;: <code className="mono">{mavenInfo.parsedRepoFromXml}</code>
+                      </span>
+                      {draft.mavenLocalRepo !== mavenInfo.parsedRepoFromXml && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ height: 20, padding: '0 6px', fontSize: 10.5, color: 'var(--green-bright)' }}
+                          onClick={() => setDraft((prev: any) => ({ ...prev, mavenLocalRepo: mavenInfo.parsedRepoFromXml }))}
+                        >
+                          ✓ 填入此路径
+                        </button>
+                      )}
+                    </div>
                   )}
                 </label>
 

@@ -196,9 +196,10 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
 
 interface GlobalSearchPanelProps {
   onOpenFile: (path: string, line?: number) => void;
+  initialScope?: { glob: string; replace?: boolean; nonce: number } | null;
 }
 
-export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile }) => {
+export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile, initialScope }) => {
   const { showConfirm } = useDialog();
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
@@ -209,6 +210,14 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile
   const [includeGlob, setIncludeGlob] = useState('');
   const [result, setResult] = useState<any>(null);
   const [status, setStatus] = useState('');
+
+  useEffect(() => {
+    if (!initialScope?.nonce) return;
+    setIncludeGlob(initialScope.glob || '');
+    if (typeof initialScope.replace === 'boolean') {
+      setShowReplace(initialScope.replace);
+    }
+  }, [initialScope?.nonce]);
 
   const doSearch = async () => {
     if (!query.trim()) return;

@@ -115,11 +115,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/workspace/drives", s.handleWorkspaceDrives)
 	mux.HandleFunc("/api/project/model", s.handleProjectModel)
 	mux.HandleFunc("/api/project/compile", s.handleProjectCompile)
+	mux.HandleFunc("/api/workspace/mark-dir", s.handleWorkspaceMarkDir)
 	mux.HandleFunc("/api/fs/tree", s.handleFSTree)
 	mux.HandleFunc("/api/fs/read", s.handleFSRead)
 	mux.HandleFunc("/api/fs/write", s.handleFSWrite)
 	mux.HandleFunc("/api/fs/create", s.handleFSCreate)
 	mux.HandleFunc("/api/fs/rename", s.handleFSRename)
+	mux.HandleFunc("/api/fs/copy", s.handleFSCopy)
+	mux.HandleFunc("/api/fs/reveal", s.handleFSReveal)
 	mux.HandleFunc("/api/fs/delete", s.handleFSDelete)
 	mux.HandleFunc("/api/fs/format", s.handleFSFormat)
 	mux.HandleFunc("/api/workspace/todos", s.handleWorkspaceTodos)
@@ -199,6 +202,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/maven/inspect", s.handleMavenInspect)
 	mux.HandleFunc("/api/maven/settings", s.handleMavenSettings)
 	mux.HandleFunc("/api/maven/init-settings", s.handleMavenInitSettings)
+	mux.HandleFunc("/api/maven/sync-jetbrains", s.handleMavenSyncJetBrains)
 	mux.HandleFunc("/api/gradle/inspect", s.handleGradleInspect)
 	mux.HandleFunc("/api/python/inspect", s.handlePythonInspect)
 	mux.HandleFunc("/api/run/configs", s.handleRunConfigs)
@@ -712,6 +716,83 @@ func (s *Server) handleFSRename(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleFSCopy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Src string `json:"src"`
+		Dst string `json:"dst"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	created, err := s.WS.CopyEntry(body.Src, body.Dst)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"ok":      true,
+		"path":    created,
+		"relPath": s.WS.RelPath(created),
+	})
+}
+
+func (s *Server) handleFSReveal(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	abs, err := s.WS.ResolvePath(body.Path)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if _, err := os.Stat(abs); err != nil {
+		writeError(w, 404, "path does not exist")
+		return
+	}
+	if os.Getenv("MASTERBRAIN_E2E_CLEAN_BOOT") != "1" {
+		switch runtime.GOOS {
+		case "darwin":
+			_ = exec.Command("open", "-R", abs).Start()
+		case "windows":
+			_ = exec.Command("explorer", "/select,"+abs).Start()
+		default:
+			target := abs
+			if st, sErr := os.Stat(abs); sErr == nil && !st.IsDir() {
+				target = filepath.Dir(abs)
+			}
+			_ = exec.Command("xdg-open", target).Start()
+		}
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "path": abs})
+}
+
+func (s *Server) handleWorkspaceMarkDir(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	var body struct {
+		RelPath string `json:"relPath"`
+		Role    string `json:"role"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	st := s.WS.SetDirectoryMark(body.RelPath, body.Role)
+	model := s.WS.AnalyzeProject()
+	writeJSON(w, map[string]interface{}{
+		"ok":    true,
+		"state": st,
+		"model": model,
+	})
 }
 
 func (s *Server) handleFSDelete(w http.ResponseWriter, r *http.Request) {
@@ -1675,6 +1756,62 @@ func (s *Server) handleMavenInitSettings(w http.ResponseWriter, r *http.Request)
 		"ok":      true,
 		"path":    createdPath,
 		"content": string(contentBytes),
+	})
+}
+
+func (s *Server) handleMavenSyncJetBrains(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	ms, source := s.JB.DiscoverBestJetBrainsMavenConfig(s.WS.Root())
+	var synced []string
+	st := s.WS.UpdateState(func(cur *workspace.AppState) {
+		if ms.MavenHome != "" {
+			cur.MavenHome = ms.MavenHome
+			synced = append(synced, "Maven Home")
+		}
+		if ms.MavenSettingsPath != "" {
+			cur.MavenSettingsPath = ms.MavenSettingsPath
+			synced = append(synced, "settings.xml")
+		}
+		if ms.MavenLocalRepo != "" {
+			cur.MavenLocalRepo = ms.MavenLocalRepo
+			synced = append(synced, "Local Repository")
+		}
+		if ms.MavenVMOptions != "" {
+			cur.MavenVMOptions = ms.MavenVMOptions
+			synced = append(synced, "VM Options")
+		}
+		if ms.MavenOffline != nil {
+			cur.MavenOffline = *ms.MavenOffline
+		}
+		if ms.GradleHome != "" {
+			cur.GradleHome = ms.GradleHome
+			synced = append(synced, "Gradle Home")
+		}
+		if ms.GradleUserHome != "" {
+			cur.GradleUserHome = ms.GradleUserHome
+		}
+		if ms.JavaHome != "" {
+			cur.JavaHome = ms.JavaHome
+			synced = append(synced, "JDK (JAVA_HOME)")
+		}
+	})
+	info := toolchain.InspectMavenSettings(
+		s.WS.Root(),
+		st.MavenHome,
+		st.MavenSettingsPath,
+		st.MavenLocalRepo,
+		st.JavaHome,
+		st.GitPath,
+	)
+	writeJSON(w, map[string]interface{}{
+		"ok":           true,
+		"source":       source,
+		"state":        st,
+		"mavenInfo":    info,
+		"syncedFields": synced,
 	})
 }
 
