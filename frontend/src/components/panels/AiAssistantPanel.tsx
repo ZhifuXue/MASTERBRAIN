@@ -429,7 +429,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
     const userMsg: ChatMessage = { id: `u-${Date.now()}`, role: 'user', mode: aiMode === 'visual-edit' ? 'visual-edit' : 'chat', content: promptText };
     const asstId = `a-${Date.now() + 1}`;
-    const usedModel = currentProvider?.mode === 'http' ? (activeModel || currentProvider?.model) : undefined;
+    const usedModel = activeModel || currentProvider?.model || undefined;
     setMessages((prev) => [
       ...prev,
       userMsg,
@@ -669,35 +669,73 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const cliProviders = providers.filter((p) => p.mode === 'cli');
   const localProviders = providers.filter((p) => p.category === 'local' || p.id === 'ollama' || p.id === 'lmstudio');
 
+  const currentDesktopApp = useMemo(() => {
+    if (!currentProvider) return undefined;
+    return desktopApps.find((a) => a.providerId === currentProvider.id || a.id === currentProvider.id);
+  }, [desktopApps, currentProvider?.id]);
+
   const authBadgeLabel = (p: AIProvider) => {
     if (p.detected) {
+      if (p.authSource === 'desktop-bundled') return '桌面端内嵌 CLI · 免Key';
       if (p.authSource === 'desktop-oauth') return '桌面登录态 · 免Key';
       if (p.authSource === 'desktop-config') return '已同步桌面配置';
+      if (p.authSource === 'api-fallback') return 'API Key 直连就绪';
       if (p.authSource?.startsWith('env:')) return `环境变量 ${p.authSource.slice(4)}`;
-      if (p.authSource === 'cli') return 'CLI 已就绪';
+      if (p.authSource === 'cli') return '本机 CLI 已就绪';
       if (p.authSource === 'local') return '本机免 Key';
       return '已就绪';
     }
-    return p.mode === 'cli' ? '未检测到 CLI' : '待配置 Key';
+    return p.mode === 'cli' ? '待桥接 Desktop / CLI' : '待配置 Key';
   };
 
   const WEB_SESSION_PRESETS = [
+    { id: 'claude', label: 'Claude', url: 'https://claude.ai/' },
+    { id: 'codex', label: 'Codex/GPT', url: 'https://chatgpt.com/' },
+    { id: 'antigravity', label: 'Antigravity', url: 'https://gemini.google.com/' },
     { id: 'deepseek', label: 'DeepSeek', url: 'https://chat.deepseek.com/' },
     { id: 'doubao', label: '豆包', url: 'https://www.doubao.com/chat/' },
-    { id: 'claude', label: 'Claude', url: 'https://claude.ai/' },
-    { id: 'codex', label: 'ChatGPT', url: 'https://chatgpt.com/' },
     { id: 'kimi', label: 'Kimi', url: 'https://www.kimi.com/' },
     { id: 'qwen', label: '千问', url: 'https://www.tongyi.com/' },
     { id: 'minimax', label: '海螺', url: 'https://hailuoai.com/' },
   ];
 
-  const activeWebUrl = webSessionUrl || currentProvider?.webChatUrl || 'https://chat.deepseek.com/';
+  const activeWebUrl = webSessionUrl || currentProvider?.webChatUrl || 'https://claude.ai/';
 
   const openEmbeddedDesktopSession = (url?: string, pid?: string) => {
     if (pid) setProviderId(pid);
-    setWebSessionUrl(url || currentProvider?.webChatUrl || 'https://chat.deepseek.com/');
+    setWebSessionUrl(url || currentProvider?.webChatUrl || 'https://claude.ai/');
     setAiMode('desktop-web');
     setShowDesktopSync(false);
+  };
+
+  const launchNativeDesktopApp = async (appId: string, copyContext = true) => {
+    let copied = false;
+    if (copyContext) {
+      let clip = '';
+      if (selectedCode?.trim()) {
+        clip = `当前选中代码 (${activeFile?.relPath || 'selection'}):\n\`\`\`${activeFile?.language || ''}\n${selectedCode}\n\`\`\`\n`;
+      } else if (activeFile?.content) {
+        const trimmed = activeFile.content.length > 16000 ? activeFile.content.slice(0, 16000) + '\n// ... truncated' : activeFile.content;
+        clip = `当前文件 (${activeFile.relPath || activeFile.path}):\n\`\`\`${activeFile.language || ''}\n${trimmed}\n\`\`\`\n`;
+      }
+      if (clip) {
+        try {
+          await navigator.clipboard.writeText(clip);
+          copied = true;
+        } catch {}
+      }
+    }
+    try {
+      const res = await api<{ ok: boolean; path?: string }>('/api/ai/desktop-launch', {
+        method: 'POST',
+        body: JSON.stringify({ appId, workspace: workspaceRoot }),
+      });
+      setDesktopSyncMsg(
+        `✓ 已唤起本机客户端 (${res.path || appId})${copied ? '，已复制当前代码到剪贴板（按 ⌘V / Ctrl+V 粘贴）' : ''}`,
+      );
+    } catch (err: any) {
+      setDesktopSyncMsg(err.message || `未检测到本机 ${appId} 客户端，请改用「免 Key 登录」或安装对应 CLI`);
+    }
   };
 
   const injectContextIntoWebSession = async (kind: 'file' | 'selection' | 'diff') => {
@@ -835,21 +873,21 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               }
             }}
           >
-            <optgroup label="云端与国产大模型 (DeepSeek / 豆包 / MiniMax / 千问 / Kimi / GLM / 硅基流动 / OpenRouter)">
-              {cloudProviders.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.detected ? '● ' : '○ '}{p.name}
-                </option>
-              ))}
-            </optgroup>
-            <optgroup label="本机 AI CLI / 桌面登录态 (Claude / Codex / Antigravity 免 Key)">
+            <optgroup label="本机 AI 桌面端 / CLI (Claude / Codex / Antigravity 免 Key)">
               {cliProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.detected ? '● ' : '○ '}{p.name}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="本机桌面模型服务 (Ollama / LM Studio 免 Key)">
+            <optgroup label="云端旗舰大模型 (Anthropic / OpenAI / Gemini / DeepSeek / 豆包 / MiniMax / 千问 / Kimi / GLM / 硅基流动 / OpenRouter)">
+              {cloudProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.detected ? '● ' : '○ '}{p.name}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="本机离线模型服务 (Ollama / LM Studio 免 Key)">
               {localProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.detected ? '● ' : '○ '}{p.name}
@@ -876,7 +914,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           <button
             className="btn btn-sm"
             style={{ height: 27, padding: '0 6px', fontSize: 11, flexShrink: 0 }}
-            title="配置 API Key / Base URL"
+            title="配置 API Key / Base URL / CLI 路径"
             onClick={() => {
               if (currentProvider) {
                 setEditProv({ ...currentProvider, model: activeModel || currentProvider.model });
@@ -916,7 +954,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             <button
               className="btn btn-sm"
               style={{ height: 27, padding: '0 7px', fontSize: 11, flexShrink: 0 }}
-              title="在内置终端开启交互式 CLI 会话"
+              title="在内置终端开启交互式 CLI 会话或登录"
               onClick={() => onOpenInteractiveCLI(currentProvider.detectedPath || currentProvider.interactiveCmd || currentProvider.command || '', currentProvider.name)}
             >
               <Terminal size={11.5} /> CLI
@@ -1027,7 +1065,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 </div>
               )}
 
-              <div style={{ maxHeight: 220, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
                 {mergedModelOptions.map((m) => {
                   const isSel = m === activeModel;
                   return (
@@ -1076,11 +1114,16 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           </div>
           {editProv.mode === 'cli' ? (
             <>
-              <input className="input mono" placeholder="CLI 可执行路径 (claude / codex / agy)" value={editProv.command || ''} onChange={(e) => setEditProv({ ...editProv, command: e.target.value })} />
+              <input className="input mono" placeholder="CLI 可执行路径 (claude / codex / agy 或桌面内嵌路径)" value={editProv.command || ''} onChange={(e) => setEditProv({ ...editProv, command: e.target.value })} />
               <input className="input mono" placeholder="参数模板 ({{prompt}} 或 stdin)" value={(editProv.argsTemplate || []).join(' ')} onChange={(e) => setEditProv({ ...editProv, argsTemplate: e.target.value ? e.target.value.split(/\s+/) : [] })} />
               <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 5, color: 'var(--text-secondary)' }}>
                 <input type="checkbox" checked={editProv.useStdin} onChange={(e) => setEditProv({ ...editProv, useStdin: e.target.checked })} /> 通过 stdin 发送 Prompt
               </label>
+              <div style={{ fontSize: 10.5, color: 'var(--text-muted)', paddingTop: 4, borderTop: '1px solid var(--border)' }}>
+                可选：备用 API Key 直连（本机未装 CLI 时自动切换为官方 API 直连 + 实时拉取模型）
+              </div>
+              <input className="input mono" placeholder="备用 API Base URL" value={editProv.baseUrl || ''} onChange={(e) => setEditProv({ ...editProv, baseUrl: e.target.value })} />
+              <input className="input mono" type="password" placeholder="粘贴备用 API Key（可选）" value={editProv.apiKey || ''} onChange={(e) => setEditProv({ ...editProv, apiKey: e.target.value })} />
             </>
           ) : (
             <>
@@ -1103,7 +1146,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                   </button>
                 )}
               </div>
-              <input className="input mono" placeholder="OpenAI 兼容 Base URL (如 https://api.deepseek.com/v1)" value={editProv.baseUrl || ''} onChange={(e) => setEditProv({ ...editProv, baseUrl: e.target.value })} />
+              <input className="input mono" placeholder="API Base URL (如 https://api.deepseek.com/v1)" value={editProv.baseUrl || ''} onChange={(e) => setEditProv({ ...editProv, baseUrl: e.target.value })} />
               <input className="input mono" placeholder={editProv.modelHint || 'Model / Endpoint ID'} value={editProv.model || ''} onChange={(e) => setEditProv({ ...editProv, model: e.target.value })} />
               <input className="input mono" type="password" placeholder="粘贴 API Key（仅加密级 0600 权限存于本机）" value={editProv.apiKey || ''} onChange={(e) => setEditProv({ ...editProv, apiKey: e.target.value })} />
               {editProv.envVars && editProv.envVars.length > 0 && (
@@ -1156,13 +1199,13 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             display: 'flex',
             flexDirection: 'column',
             gap: 7,
-            maxHeight: 290,
+            maxHeight: 320,
             overflowY: 'auto',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
             <span style={{ fontSize: 11.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Monitor size={12.5} color="var(--accent-text)" /> 本机桌面 AI 应用 &amp; 登录态兼容
+              <Monitor size={12.5} color="var(--accent-text)" /> 本机桌面 AI 应用 &amp; 登录态桥接
             </span>
             <div style={{ display: 'flex', gap: 4 }}>
               <button
@@ -1191,7 +1234,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 style={{
                   padding: '6px 8px',
                   borderRadius: 7,
-                  border: `1px solid ${app.authenticated ? 'rgba(94,194,110,0.4)' : 'var(--border)'}`,
+                  border: `1px solid ${app.authenticated ? 'rgba(94,194,110,0.4)' : (app.hasDesktopApp ? 'rgba(59,124,246,0.35)' : 'var(--border)')}`,
                   background: 'var(--bg-panel)',
                   display: 'flex',
                   alignItems: 'center',
@@ -1202,18 +1245,25 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600 }}>
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{app.name}</span>
-                    {app.authenticated ? (
-                      <span className="pill pill-green" style={{ fontSize: 9, padding: '0 4px', flexShrink: 0 }}>免 Key 就绪</span>
+                    {app.authenticated && app.canDirectConnect ? (
+                      <span className="pill pill-green" style={{ fontSize: 9, padding: '0 4px', flexShrink: 0 }}>免 Key 直连</span>
+                    ) : app.hasDesktopApp ? (
+                      <span className="pill pill-blue" style={{ fontSize: 9, padding: '0 4px', flexShrink: 0 }}>已装 Desktop</span>
                     ) : app.installed ? (
-                      <span className="pill pill-blue" style={{ fontSize: 9, padding: '0 4px', flexShrink: 0 }}>已安装客户端</span>
+                      <span className="pill pill-blue" style={{ fontSize: 9, padding: '0 4px', flexShrink: 0 }}>已安装 CLI</span>
                     ) : null}
                   </div>
                   <div style={{ fontSize: 10, color: 'var(--text-muted)', marginTop: 2, lineHeight: 1.35 }}>
                     {app.detail}
                   </div>
+                  {!app.authenticated && app.installHint && (
+                    <div className="mono" style={{ fontSize: 9.5, color: 'var(--cyan)', marginTop: 2, opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={app.installHint}>
+                      $ {app.installHint}
+                    </div>
+                  )}
                 </div>
                 <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                  {app.authenticated ? (
+                  {app.authenticated && app.canDirectConnect && (
                     <button
                       className="btn btn-primary btn-sm"
                       style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
@@ -1225,7 +1275,18 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                     >
                       立即使用
                     </button>
-                  ) : app.webChatUrl ? (
+                  )}
+                  {app.hasDesktopApp && (
+                    <button
+                      className="btn btn-sm"
+                      style={{ height: 22, padding: '0 6px', fontSize: 10.5 }}
+                      title="唤起本机 Desktop 客户端并复制当前代码到剪贴板"
+                      onClick={() => launchNativeDesktopApp(app.id, true)}
+                    >
+                      唤起 App
+                    </button>
+                  )}
+                  {!app.authenticated && app.webChatUrl && (
                     <button
                       className="btn btn-sm"
                       style={{ height: 22, padding: '0 7px', fontSize: 10.5, borderColor: 'rgba(92,232,255,0.4)', color: 'var(--accent-text)' }}
@@ -1233,7 +1294,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                     >
                       免Key登录
                     </button>
-                  ) : null}
+                  )}
                 </div>
               </div>
             ))}
@@ -1324,7 +1385,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               partition: 'persist:masterbrain-ai-web',
               allowpopups: 'true',
               useragent:
-                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
               style: { flex: 1, width: '100%', height: '100%', border: 'none', background: '#0b0f17' },
             })
           ) : (
@@ -1347,7 +1408,123 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       <div ref={scrollRef} className="panel-body" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 9 }}>
         {messages.length === 0 && currentProvider && (
           <div style={{ padding: '4px 2px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {currentProvider.mode === 'http' && currentProvider.requiresKey && !currentProvider.detected ? (
+            {currentProvider.mode === 'cli' ? (
+              <div
+                data-testid="ai-desktop-bridge-card"
+                style={{
+                  padding: 12, borderRadius: 10,
+                  border: `1px solid ${currentProvider.detected ? 'rgba(94,194,110,0.42)' : 'var(--border-strong)'}`,
+                  background: 'linear-gradient(155deg, rgba(59,124,246,0.10) 0%, rgba(79,192,207,0.03) 100%)',
+                  display: 'flex', flexDirection: 'column', gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <Monitor size={13.5} color="var(--accent-text)" style={{ flexShrink: 0 }} />
+                    <div style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {currentProvider.name}
+                    </div>
+                  </div>
+                  <span className={`pill ${currentProvider.detected ? 'pill-green' : 'pill-orange'}`} style={{ flexShrink: 0 }}>
+                    {authBadgeLabel(currentProvider)}
+                  </span>
+                </div>
+
+                {currentProvider.detectedPath && (
+                  <div className="mono" style={{ fontSize: 10.5, color: 'var(--green-bright)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={currentProvider.detectedPath}>
+                    ✓ 桥接路径: {currentProvider.detectedPath}
+                  </div>
+                )}
+
+                {currentDesktopApp && (
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                    {currentDesktopApp.detail}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  <button
+                    className="btn btn-primary btn-sm"
+                    style={{ flex: 1 }}
+                    disabled={desktopSyncBusy}
+                    onClick={() => syncDesktopApps(false)}
+                  >
+                    <RefreshCw size={11} className={desktopSyncBusy ? 'spin' : ''} /> 同步桌面登录态
+                  </button>
+                  <button
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => launchNativeDesktopApp(currentProvider.id, true)}
+                    title="唤起本机 Claude / Codex / Antigravity Desktop 客户端，并自动复制当前代码到剪贴板"
+                  >
+                    <Monitor size={11} color="var(--cyan)" /> 唤起 Desktop 带入代码
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  <button
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => onOpenInteractiveCLI(currentProvider.detectedPath || currentProvider.interactiveCmd || currentProvider.command || '', currentProvider.name)}
+                  >
+                    <Terminal size={11} color="var(--accent-text)" /> 终端登录 / CLI
+                  </button>
+                  {currentProvider.webChatUrl && (
+                    <button
+                      className="btn btn-sm"
+                      style={{ flex: 1 }}
+                      onClick={() => openEmbeddedDesktopSession(currentProvider.webChatUrl, currentProvider.id)}
+                    >
+                      <Globe size={11} color="var(--green-bright)" /> 免 Key 内嵌登录
+                    </button>
+                  )}
+                </div>
+
+                {desktopSyncMsg && (
+                  <div style={{ fontSize: 10.5, color: 'var(--green-bright)', lineHeight: 1.4 }}>
+                    {desktopSyncMsg}
+                  </div>
+                )}
+
+                {!currentProvider.detected && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      若暂未安装 CLI，也可直接填入官方 API Key 无缝启用可视化改代码 + 实时拉取模型：
+                    </div>
+                    <div style={{ display: 'flex', gap: 5 }}>
+                      <input
+                        className="input mono"
+                        type="password"
+                        style={{ flex: 1, fontSize: 11 }}
+                        placeholder={`可选：粘贴 ${currentProvider.shortName} 官方 API Key...`}
+                        value={quickKey}
+                        onChange={(e) => setQuickKey(e.target.value)}
+                      />
+                      <button
+                        className="btn btn-primary btn-sm"
+                        disabled={testBusy || !quickKey.trim()}
+                        onClick={() => {
+                          const next = {
+                            ...currentProvider,
+                            apiKey: quickKey.trim(),
+                            model: activeModel.trim() || currentProvider.model,
+                          };
+                          saveAndTestProvider(next, false);
+                        }}
+                      >
+                        {testBusy ? '验证中' : '直连'}
+                      </button>
+                    </div>
+                    {testFeedback && (
+                      <div style={{ fontSize: 10.5, display: 'flex', alignItems: 'center', gap: 5, color: testFeedback.ok ? 'var(--green-bright)' : 'var(--red)' }}>
+                        {testFeedback.ok ? <CheckCircle2 size={11.5} /> : <AlertCircle size={11.5} />}
+                        <span>{testFeedback.message}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : currentProvider.mode === 'http' && currentProvider.requiresKey && !currentProvider.detected ? (
               <div style={{
                 padding: 12, borderRadius: 10, border: '1px solid var(--border-strong)',
                 background: 'linear-gradient(155deg, rgba(59,124,246,0.09) 0%, rgba(79,192,207,0.03) 100%)',

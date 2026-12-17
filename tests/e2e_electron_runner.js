@@ -747,6 +747,115 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await sleep(150);
     });
 
+    // TC-099: Full AI 2026 Model Catalogs, Codex/Claude/Antigravity Desktop Bridge Card, MySQL #1, Redis & Elasticsearch DB UI
+    await step('TC-099', 'AI 2026 Models, Desktop Bridge Card, MySQL #1 & Native Redis/Elasticsearch DB UI', async () => {
+      // Open AI Hub on right rail
+      await evalInPage(`(() => {
+        const aiBtn = document.querySelector('[data-testid="right-rail-ai-btn"]') || Array.from(document.querySelectorAll('.ide-rail-right .rail-btn')).find(b => /AI/i.test(b.textContent || b.title || ''));
+        if (aiBtn && !aiBtn.classList.contains('active')) aiBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="ai-provider-select"]', 5000);
+
+      // Verify Desktop/CLI providers + Anthropic + Gemini + LM Studio exist and CLI group is first
+      const aiCheck = await evalInPage(`(() => {
+        const sel = document.querySelector('[data-testid="ai-provider-select"]');
+        const groups = Array.from(sel.querySelectorAll('optgroup')).map(g => g.label);
+        const vals = Array.from(sel.options).map(o => o.value);
+        return { groups, vals };
+      })()`);
+      for (const reqId of ['claude', 'codex', 'antigravity', 'anthropic', 'gemini', 'lmstudio', 'deepseek', 'doubao', 'minimax']) {
+        if (!aiCheck.vals.includes(reqId)) {
+          throw new Error(`Missing AI provider ${reqId} in dropdown: ${JSON.stringify(aiCheck.vals)}`);
+        }
+      }
+      if (!aiCheck.groups[0] || !aiCheck.groups[0].includes('Claude / Codex / Antigravity')) {
+        throw new Error(`Expected Desktop/CLI optgroup first, got: ${JSON.stringify(aiCheck.groups)}`);
+      }
+
+      // Switch to Codex Desktop / CLI and verify Desktop Bridge Card + flagship models (gpt-5.3-codex, gpt-5.4)
+      await evalInPage(`(() => {
+        const sel = document.querySelector('[data-testid="ai-provider-select"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, 'codex');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitForSelector('[data-testid="ai-desktop-bridge-card"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-trigger"]').click()`);
+      await waitForSelector('[data-testid="ai-model-dropdown-menu"]', 4000);
+      const codexModelsText = await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-menu"]').innerText`);
+      if (!codexModelsText.includes('gpt-5.3-codex') || !codexModelsText.includes('gpt-5.4')) {
+        throw new Error(`Expected flagship Codex models in dropdown, got: ${codexModelsText.slice(0, 300)}`);
+      }
+      // Close model dropdown
+      await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-trigger"]').click()`);
+
+      // Switch to Database panel -> open New Connection modal
+      await evalInPage(`(() => {
+        const dbBtn = Array.from(document.querySelectorAll('.rail-btn')).find(b => /Database|数据库/i.test(b.title || b.textContent || ''));
+        if (dbBtn) dbBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="db-new-conn-btn"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-new-conn-btn"]').click()`);
+      await waitForSelector('[data-testid="db-engine-pills"]', 4000);
+
+      // Assert MySQL is #1 in both engine pills and <select>, and Redis + Elasticsearch are present
+      const dbMeta = await evalInPage(`(() => {
+        const pills = Array.from(document.querySelectorAll('[data-testid="db-engine-pills"] button')).map(b => b.getAttribute('data-testid'));
+        const sel = document.querySelector('[data-testid="db-driver-select"]');
+        const opts = Array.from(sel.options).map(o => o.value);
+        return { pills, opts, val: sel.value };
+      })()`);
+      if (dbMeta.pills[0] !== 'db-engine-pill-mysql' || dbMeta.opts[0] !== 'mysql' || dbMeta.val !== 'mysql') {
+        throw new Error(`Expected MySQL as #1 default engine, got ${JSON.stringify(dbMeta)}`);
+      }
+      if (!dbMeta.opts.includes('redis') || !dbMeta.opts.includes('elasticsearch')) {
+        throw new Error(`Expected redis & elasticsearch in driver select, got ${JSON.stringify(dbMeta.opts)}`);
+      }
+
+      // Test 1-click Redis URL paste auto-fill
+      await evalInPage(`(() => {
+        const inp = document.querySelector('[data-testid="db-paste-url-input"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'redis://:topsecret@10.0.0.8:6380/3');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(250);
+      const redisFilled = await evalInPage(`({
+        driver: document.querySelector('[data-testid="db-driver-select"]').value,
+        host: document.querySelector('[data-testid="db-host-input"]').value,
+        port: document.querySelector('[data-testid="db-port-input"]').value,
+        db: document.querySelector('[data-testid="db-database-input"]').value,
+        pass: document.querySelector('[data-testid="db-pass-input"]').value,
+      })`);
+      if (redisFilled.driver !== 'redis' || redisFilled.host !== '10.0.0.8' || redisFilled.port !== '6380' || redisFilled.db !== '3' || redisFilled.pass !== 'topsecret') {
+        throw new Error(`Redis URL auto-fill mismatch: ${JSON.stringify(redisFilled)}`);
+      }
+
+      // Test 1-click Elasticsearch URL paste auto-fill
+      await evalInPage(`(() => {
+        const inp = document.querySelector('[data-testid="db-paste-url-input"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'es://elastic:espass@10.0.0.9:9200/orders');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(250);
+      const esFilled = await evalInPage(`({
+        driver: document.querySelector('[data-testid="db-driver-select"]').value,
+        host: document.querySelector('[data-testid="db-host-input"]').value,
+        port: document.querySelector('[data-testid="db-port-input"]').value,
+        db: document.querySelector('[data-testid="db-database-input"]').value,
+        user: document.querySelector('[data-testid="db-user-input"]').value,
+        pass: document.querySelector('[data-testid="db-pass-input"]').value,
+      })`);
+      if (esFilled.driver !== 'elasticsearch' || esFilled.host !== '10.0.0.9' || esFilled.port !== '9200' || esFilled.db !== 'orders' || esFilled.user !== 'elastic' || esFilled.pass !== 'espass') {
+        throw new Error(`Elasticsearch URL auto-fill mismatch: ${JSON.stringify(esFilled)}`);
+      }
+
+      // Close modal
+      await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
+      await sleep(150);
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

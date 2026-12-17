@@ -23,6 +23,14 @@ interface DatabasePanelProps {
   onAISqlRequest?: (schemaSummary: string, naturalPrompt: string) => Promise<string>;
 }
 
+const DB_ENGINES = [
+  { id: 'mysql', label: 'MySQL', badge: '推荐 #1', defaultPort: 3306, defaultUser: 'root', defaultDb: '', defaultName: 'Local MySQL', color: '#4ea1ff' },
+  { id: 'redis', label: 'Redis', badge: 'KV 缓存', defaultPort: 6379, defaultUser: '', defaultDb: '0', defaultName: 'Local Redis', color: '#ff6477' },
+  { id: 'elasticsearch', label: 'Elasticsearch', badge: 'ES 检索', defaultPort: 9200, defaultUser: '', defaultDb: '', defaultName: 'Local Elasticsearch', color: '#38d39f' },
+  { id: 'postgres', label: 'PostgreSQL', badge: 'PG', defaultPort: 5432, defaultUser: 'postgres', defaultDb: '', defaultName: 'Local PostgreSQL', color: '#7ea6ff' },
+  { id: 'sqlite', label: 'SQLite', badge: '本地文件', defaultPort: 0, defaultUser: '', defaultDb: '', defaultName: 'Local SQLite', color: '#f5b95f' },
+] as const;
+
 const CODE_TARGETS = [
   { id: 'java-jpa', label: 'Java JPA + Lombok' },
   { id: 'java-record', label: 'Java 21 Record' },
@@ -49,7 +57,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const [activeId, setActiveId] = useState<string>('');
   const [schemaTree, setSchemaTree] = useState<any>(null);
   const [tableFilter, setTableFilter] = useState('');
-  const [selectedTable, setSelectedTable] = useState<{ schema: string; name: string } | null>(null);
+  const [selectedTable, setSelectedTable] = useState<{ schema: string; name: string; type?: string } | null>(null);
   const [columnsMap, setColumnsMap] = useState<Record<string, any[]>>({});
   const [sql, setSql] = useState('SELECT 1 AS ok;');
   const [result, setResult] = useState<any>(null);
@@ -74,6 +82,39 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     database: '', username: 'root', password: '', sslMode: 'disable', readOnly: false,
   });
   const [testMsg, setTestMsg] = useState('');
+
+  const selectEnginePreset = (drv: string) => {
+    const spec = DB_ENGINES.find((e) => e.id === drv) || DB_ENGINES[0];
+    setForm((prev) => ({
+      ...prev,
+      driver: spec.id,
+      port: spec.defaultPort,
+      username: spec.defaultUser,
+      database: spec.id === 'redis' ? (prev.driver === 'redis' ? prev.database : '0') : (prev.driver === spec.id ? prev.database : spec.defaultDb),
+      sslMode: spec.id === 'elasticsearch' && prev.sslMode === 'require' ? 'require' : 'disable',
+      name: prev.id ? prev.name : spec.defaultName,
+    }));
+  };
+
+  const openNewConnectionModal = (presetDriver = 'mysql') => {
+    const spec = DB_ENGINES.find((e) => e.id === presetDriver) || DB_ENGINES[0];
+    setForm({
+      id: '',
+      name: spec.defaultName,
+      driver: spec.id,
+      host: '127.0.0.1',
+      port: spec.defaultPort,
+      database: spec.defaultDb,
+      username: spec.defaultUser,
+      password: '',
+      sslMode: 'disable',
+      readOnly: false,
+    });
+    setPasteUrl('');
+    setUrlParseMsg('');
+    setTestMsg('');
+    setShowAdd(true);
+  };
 
   const applyParsedUrlClient = (rawInput: string) => {
     const raw = rawInput.trim();
@@ -100,7 +141,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       setUrlParseMsg('✓ 已自动解析 Go MySQL DSN 连接串');
       return;
     }
-    // 2. JDBC or standard URI: jdbc:mysql://... or mysql://... or postgresql://... or sqlite://...
+    // 2. JDBC or standard URI: jdbc:mysql://, mysql://, redis://, rediss://, es://, elasticsearch://, http(s)://, postgresql://, sqlite://
     const work = raw.replace(/^jdbc:/i, '');
     if (/^sqlite3?:/i.test(work)) {
       const p = work.replace(/^sqlite3?:(?:\/\/)?/i, '');
@@ -114,30 +155,60 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       return;
     }
     try {
-      const normalized = /^[a-z0-9+.-]+:\/\//i.test(work) ? work : (work.includes(':3306') || work.includes('/') ? `mysql://${work}` : '');
+      const normalized = /^[a-z0-9+.-]+:\/\//i.test(work)
+        ? work
+        : (work.includes(':3306') || work.includes('/') ? `mysql://${work}` : '');
       if (normalized) {
         const u = new URL(normalized);
         const proto = u.protocol.replace(':', '').toLowerCase();
-        const driver = proto.includes('postgres') || proto === 'pg' ? 'postgres' : 'mysql';
+        let driver = 'mysql';
+        let defaultPort = 3306;
+        let sslMode = 'disable';
+        if (proto === 'redis' || proto === 'rediss') {
+          driver = 'redis';
+          defaultPort = 6379;
+          if (proto === 'rediss') sslMode = 'require';
+        } else if (proto === 'es' || proto === 'elasticsearch' || proto === 'opensearch' || proto === 'http' || proto === 'https') {
+          driver = 'elasticsearch';
+          defaultPort = 9200;
+          if (proto === 'https') sslMode = 'require';
+        } else if (proto.includes('postgres') || proto === 'pg') {
+          driver = 'postgres';
+          defaultPort = 5432;
+        }
         const host = u.hostname || '127.0.0.1';
-        const port = u.port ? Number(u.port) : (driver === 'postgres' ? 5432 : 3306);
-        const database = decodeURIComponent((u.pathname || '').replace(/^\/+/, '').split(';')[0]);
+        const port = u.port ? Number(u.port) : defaultPort;
+        let database = decodeURIComponent((u.pathname || '').replace(/^\/+/, '').split(';')[0]);
+        if (driver === 'redis' && !database) {
+          database = u.searchParams.get('db') || '0';
+        }
         const username = decodeURIComponent(u.username || u.searchParams.get('user') || u.searchParams.get('username') || (driver === 'mysql' ? 'root' : ''));
         const password = decodeURIComponent(u.password || u.searchParams.get('password') || u.searchParams.get('pwd') || '');
+        const labelMap: Record<string, string> = {
+          mysql: 'MySQL',
+          redis: 'Redis',
+          elasticsearch: 'Elasticsearch',
+          postgres: 'Postgres',
+        };
+        const label = labelMap[driver] || driver.toUpperCase();
+        const connName = driver === 'redis'
+          ? `Redis · ${host}:${port}/db${database || '0'}`
+          : (database ? `${label} · ${database}@${host}` : `${label} · ${host}:${port}`);
         setForm((prev) => ({
           ...prev,
           driver,
           host,
           port,
           database,
-          username: username || prev.username,
+          username,
           password: password || prev.password,
-          name: database ? `${driver === 'mysql' ? 'MySQL' : 'Postgres'} · ${database}@${host}` : `${driver === 'mysql' ? 'MySQL' : 'Postgres'} · ${host}:${port}`,
+          sslMode: u.searchParams.get('sslmode') || sslMode,
+          name: connName,
         }));
-        setUrlParseMsg(`✓ 已自动填充 ${driver === 'mysql' ? 'MySQL' : 'PostgreSQL'} 连接信息`);
+        setUrlParseMsg(`✓ 已自动填充 ${label} 连接信息`);
       }
     } catch {}
-    // Also call backend parser asynchronously for CLI commands (`mysql -h ... -u ... -p...`) and full JDBC edge cases
+    // Also call backend parser asynchronously for CLI commands (`mysql -h ...`, `redis-cli -h ...`) and full JDBC edge cases
     api<any>('/api/db/parse-url', { method: 'POST', body: JSON.stringify({ url: raw }) })
       .then((parsed) => {
         if (parsed && parsed.driver) {
@@ -148,7 +219,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
             host: parsed.host || prev.host,
             port: parsed.port || prev.port,
             database: parsed.database ?? prev.database,
-            username: parsed.username || prev.username,
+            username: parsed.username ?? prev.username,
             password: parsed.password || prev.password,
             sslMode: parsed.sslMode || prev.sslMode,
           }));
@@ -250,8 +321,33 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     }
   };
 
+  const activeConn = connections.find((c) => c.id === activeId);
+  const activeDriver = (activeConn?.driver || schemaTree?.driver || 'mysql').toLowerCase();
+  const isRedis = activeDriver === 'redis';
+  const isES = activeDriver === 'elasticsearch';
+  const isNoSQL = isRedis || isES;
+
   useEffect(() => {
-    if (activeId) loadSchema(activeId);
+    const ed = sqlEdRef.current;
+    const model = ed?.getModel();
+    if (model) {
+      monaco.editor.setModelLanguage(model, isRedis ? 'plaintext' : isES ? 'json' : 'sql');
+    }
+    const defaults = new Set([
+      'SELECT 1 AS ok;',
+      'SCAN 0 COUNT 50',
+      'GET /_cat/indices?format=json',
+    ]);
+    if (activeId && defaults.has(sql.trim())) {
+      setSql(isRedis ? 'SCAN 0 COUNT 50' : isES ? 'GET /_cat/indices?format=json' : 'SELECT 1 AS ok;');
+    }
+  }, [activeId, activeDriver]);
+
+  useEffect(() => {
+    if (activeId) {
+      setSelectedTable(null);
+      loadSchema(activeId);
+    }
   }, [activeId]);
 
   const runQuery = async (queryStr = sql) => {
@@ -268,8 +364,8 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       });
       if (safety?.dangerous) {
         const ok = await showConfirm({
-          title: '⚠️ SQL Safety Guard',
-          message: `${safety.reason}\n\nQuery:\n${queryStr.slice(0, 260)}\n\n确定继续执行该 SQL 语句吗？`,
+          title: '⚠️ Database Safety Guard',
+          message: `${safety.reason}\n\nCommand / Query:\n${queryStr.slice(0, 260)}\n\n确定继续执行吗？`,
           confirmText: '确认执行',
           danger: true,
         });
@@ -352,17 +448,38 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     }
   };
 
-  const inspectTable = async (schema: string, name: string) => {
-    setSelectedTable({ schema, name });
+  const inspectTable = async (schema: string, name: string, type = '') => {
+    setSelectedTable({ schema, name, type });
     try {
       const cols = await api<any[]>(`/api/db/columns?id=${encodeURIComponent(activeId)}&schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(name)}`);
       setColumnsMap((prev) => {
         const next = { ...prev, [name]: cols || [] };
-        if (schemaTree) updateSQLSchemaCompletions({ ...schemaTree, columns: next });
+        if (schemaTree && !isNoSQL) updateSQLSchemaCompletions({ ...schemaTree, columns: next });
         return next;
       });
     } catch {}
-    const q = `SELECT * FROM ${name} LIMIT 100;`;
+    let q = `SELECT * FROM ${name} LIMIT 100;`;
+    if (isRedis) {
+      const qKey = /\s/.test(name) ? JSON.stringify(name) : name;
+      switch (type.toUpperCase()) {
+        case 'HASH':
+          q = `HGETALL ${qKey}`;
+          break;
+        case 'LIST':
+          q = `LRANGE ${qKey} 0 50`;
+          break;
+        case 'SET':
+          q = `SMEMBERS ${qKey}`;
+          break;
+        case 'ZSET':
+          q = `ZRANGE ${qKey} 0 50 WITHSCORES`;
+          break;
+        default:
+          q = `GET ${qKey}`;
+      }
+    } else if (isES) {
+      q = `GET /${name}/_search\n{\n  "query": { "match_all": {} },\n  "size": 50\n}`;
+    }
     setSql(q);
     await runQuery(q);
   };
@@ -370,7 +487,8 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const showDDL = async (schema: string, name: string) => {
     try {
       const r = await api<{ ddl: string }>(`/api/db/ddl?id=${encodeURIComponent(activeId)}&schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(name)}`);
-      setDdlModal({ title: `DDL: ${name}`, ddl: r.ddl || '-- No DDL available' });
+      const titlePrefix = isRedis ? 'Redis Key' : isES ? 'ES Mapping & Settings' : 'DDL';
+      setDdlModal({ title: `${titlePrefix}: ${name}`, ddl: r.ddl || '-- No DDL available' });
     } catch (e: any) {
       setError(e.message);
     }
@@ -389,7 +507,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   };
 
   const saveCellEdit = async () => {
-    if (!editingCell || !selectedTable || !result) return;
+    if (!editingCell || !selectedTable || !result || isNoSQL) return;
     const cols = columnsMap[selectedTable.name] || [];
     const pkCols = cols.filter((c) => c.primaryKey).map((c) => c.name);
     const colName = result.columns[editingCell.colIdx];
@@ -425,8 +543,8 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const handleSaveQuerySnippet = async () => {
     if (!sql.trim()) return;
     const name = await showPrompt({
-      title: '保存 SQL 片段 · Save SQL Snippet',
-      message: '为当前 SQL 查询设置书签名称：',
+      title: '保存查询片段 · Save Query Snippet',
+      message: '为当前查询命令设置书签名称：',
       defaultValue: selectedTable ? `Query ${selectedTable.name}` : 'My Query',
     });
     if (!name?.trim()) return;
@@ -450,14 +568,14 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       const tables = schemaTree?.tables || [];
       const summary = tables.map((t: any) => {
         const cols = (columnsMap[t.name] || []).map((c: any) => `${c.name} ${c.type}${c.primaryKey ? ' PK' : ''}`).join(', ');
-        return `Table ${t.name}(${cols})`;
+        return `${t.type || 'Table'} ${t.name}(${cols})`;
       }).join('\n');
       const generated = await onAISqlRequest(summary, aiSqlPrompt);
-      const match = generated.match(/```sql\s*([\s\S]*?)```/i) || generated.match(/```\s*([\s\S]*?)```/);
+      const match = generated.match(/```(?:sql|json|redis)?\s*([\s\S]*?)```/i);
       setSql((match ? match[1] : generated).trim());
       setAiSqlPrompt('');
     } catch (e: any) {
-      setError(`AI SQL error: ${e.message}`);
+      setError(`AI Query error: ${e.message}`);
     } finally {
       setBusy(false);
     }
@@ -496,12 +614,13 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const openEditActiveConnection = () => {
     const cur = connections.find((c) => c.id === activeId);
     if (!cur) return;
+    const spec = DB_ENGINES.find((e) => e.id === cur.driver) || DB_ENGINES[0];
     setForm({
       id: cur.id || '',
       name: cur.name || '',
       driver: cur.driver || 'mysql',
       host: cur.host || '127.0.0.1',
-      port: cur.port || (cur.driver === 'postgres' ? 5432 : 3306),
+      port: cur.port || spec.defaultPort,
       database: cur.database || '',
       username: cur.username || '',
       password: cur.password || '',
@@ -521,14 +640,14 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   return (
     <div style={{ display: 'flex', height: '100%', background: 'var(--bg-editor)' }}>
       {/* Left DB Explorer Sidebar */}
-      <div style={{ width: 266, borderRight: '1px solid var(--border)', background: 'var(--bg-panel)', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+      <div style={{ width: 274, borderRight: '1px solid var(--border)', background: 'var(--bg-panel)', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         <div className="panel-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Database size={14} color="var(--orange)" /> Database</span>
           <div style={{ display: 'flex', gap: 1 }}>
-            <button className="btn btn-ghost btn-sm" title="自动扫描当前工程 application.yml / .env / docker-compose / SQLite" onClick={autoDiscoverProjectDBs}><Radar size={13} color="var(--cyan)" /></button>
-            <button className="btn btn-ghost btn-sm" data-testid="db-new-conn-btn" title="New Connection" onClick={() => { setForm({ id: '', name: 'Local MySQL', driver: 'mysql', host: '127.0.0.1', port: 3306, database: '', username: 'root', password: '', sslMode: 'disable', readOnly: false }); setPasteUrl(''); setUrlParseMsg(''); setShowAdd(true); setTestMsg(''); }}><Plus size={13} /></button>
+            <button className="btn btn-ghost btn-sm" title="自动扫描当前工程 MySQL / Redis / ES / PG / SQLite (application.yml / .env / docker-compose)" onClick={autoDiscoverProjectDBs}><Radar size={13} color="var(--cyan)" /></button>
+            <button className="btn btn-ghost btn-sm" data-testid="db-new-conn-btn" title="New Connection" onClick={() => openNewConnectionModal('mysql')}><Plus size={13} /></button>
             <button className="btn btn-ghost btn-sm" data-testid="db-import-jetbrains-btn" title="一键导入本机 IntelliJ IDEA / DataGrip / 当前工程 .idea 数据库配置" onClick={importIdeaDS}><Upload size={13} color="var(--green-bright)" /></button>
-            <button className="btn btn-ghost btn-sm" title="刷新表结构 (Refresh Schema)" onClick={() => activeId && loadSchema(activeId)}><RefreshCw size={12.5} /></button>
+            <button className="btn btn-ghost btn-sm" title="刷新结构 (Refresh Schema / Keys / Indices)" onClick={() => activeId && loadSchema(activeId)}><RefreshCw size={12.5} /></button>
           </div>
         </div>
 
@@ -575,13 +694,13 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           )}
         </div>
 
-        {/* Quick Table Filter */}
+        {/* Quick Table / Key / Index Filter */}
         {schemaTree?.tables?.length > 0 && (
           <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 5 }}>
             <Search size={12} color="var(--text-muted)" />
             <input
               style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', color: 'var(--text-primary)', fontSize: 12 }}
-              placeholder="Filter tables..."
+              placeholder={isRedis ? 'Filter keys...' : isES ? 'Filter indices...' : 'Filter tables...'}
               value={tableFilter}
               onChange={(e) => setTableFilter(e.target.value)}
             />
@@ -589,29 +708,58 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           </div>
         )}
 
-        {/* Tables & Columns Tree */}
+        {/* Tables / Keys / Indices Tree */}
         <div className="panel-body" style={{ padding: 6 }}>
           {visibleTables.map((t: any) => (
             <div key={`${t.schema}.${t.name}`} style={{ marginBottom: 4 }}>
               <div
                 className={`tree-row ${selectedTable?.name === t.name ? 'selected' : ''}`}
                 style={{ paddingLeft: 4 }}
-                onClick={() => inspectTable(t.schema, t.name)}
+                onClick={() => inspectTable(t.schema, t.name, t.type)}
               >
-                <Table2 size={13} color={t.type === 'VIEW' ? 'var(--accent-text)' : 'var(--cyan)'} />
-                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.name}</span>
-                <button className="btn btn-ghost btn-sm" style={{ padding: '1px 4px' }} title="Generate Entity / Model (Java / Python / Go / TS)" onClick={(e) => { e.stopPropagation(); openEntityGenerator(t.schema, t.name); }}>
-                  <Code2 size={11.5} color="var(--accent-text)" />
-                </button>
-                <button className="btn btn-ghost btn-sm" style={{ padding: '1px 4px' }} title="View DDL" onClick={(e) => { e.stopPropagation(); showDDL(t.schema, t.name); }}>
+                <Table2
+                  size={13}
+                  color={
+                    isRedis ? '#ff6477'
+                      : isES ? '#38d39f'
+                        : t.type === 'VIEW' ? 'var(--accent-text)' : 'var(--cyan)'
+                  }
+                />
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }} title={isES ? `${t.name} (${t.schema})` : t.name}>
+                  {t.name}
+                </span>
+                {isRedis && t.type && (
+                  <span className="pill" style={{ fontSize: 9, padding: '0 4px', opacity: 0.85 }}>{t.type}</span>
+                )}
+                {!isRedis && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '1px 4px' }}
+                    title="Generate Entity / Model (Java / Python / Go / TS)"
+                    onClick={(e) => { e.stopPropagation(); openEntityGenerator(t.schema, t.name); }}
+                  >
+                    <Code2 size={11.5} color="var(--accent-text)" />
+                  </button>
+                )}
+                <button
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '1px 4px' }}
+                  title={isRedis ? 'Inspect Key Value & TTL' : isES ? 'View Mapping & Settings' : 'View DDL'}
+                  onClick={(e) => { e.stopPropagation(); showDDL(t.schema, t.name); }}
+                >
                   <FileCode size={11} />
                 </button>
               </div>
+              {isES && t.schema && (
+                <div style={{ paddingLeft: 22, fontSize: 10, color: 'var(--text-muted)', marginBottom: 2 }}>
+                  {t.schema}
+                </div>
+              )}
               {columnsMap[t.name]?.map((col: any) => (
                 <div key={col.name} style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 22, height: 20, fontSize: 11, color: 'var(--text-secondary)' }}>
                   {col.primaryKey ? <Key size={10} color="var(--yellow)" /> : <Columns size={10} />}
-                  <span style={{ color: 'var(--text-primary)' }}>{col.name}</span>
-                  <span style={{ color: 'var(--text-muted)', marginLeft: 'auto', paddingRight: 6 }}>{col.type}</span>
+                  <span style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{col.name}</span>
+                  <span style={{ color: 'var(--text-muted)', marginLeft: 'auto', paddingRight: 6, flexShrink: 0 }}>{col.type}</span>
                 </div>
               ))}
             </div>
@@ -619,25 +767,33 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
 
           {!activeId && (
             <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.55 }}>
-              <div>纯原生 Go 驱动支持 <b>MySQL / MariaDB / PostgreSQL / SQLite</b> — 零 JDBC 依赖。</div>
+              <div>纯原生 Go 引擎支持 <b>MySQL (推荐) · Redis · Elasticsearch · PostgreSQL · SQLite</b> — 零外部依赖。</div>
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => openNewConnectionModal('mysql')}>
+                  <Plus size={11} /> MySQL
+                </button>
+                <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openNewConnectionModal('redis')}>
+                  <Plus size={11} color="#ff6477" /> Redis
+                </button>
+                <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openNewConnectionModal('elasticsearch')}>
+                  <Plus size={11} color="#38d39f" /> ES
+                </button>
+              </div>
               <button
-                className="btn btn-primary btn-sm"
+                className="btn btn-sm"
                 data-testid="db-empty-import-jetbrains-btn"
                 onClick={importIdeaDS}
                 disabled={busy}
               >
-                <Upload size={12} /> 从 IntelliJ / DataGrip 一键导入
+                <Upload size={12} color="var(--green-bright)" /> 从 IntelliJ / DataGrip 一键导入
               </button>
               <button className="btn btn-sm" onClick={autoDiscoverProjectDBs} disabled={busy}>
-                <Radar size={12} color="var(--cyan)" /> 自动扫描工程 application.yml / .env
-              </button>
-              <button className="btn btn-sm" onClick={() => { setShowAdd(true); setTestMsg(''); }}>
-                <Plus size={12} /> 手动粘贴 MySQL URL / 新建连接...
+                <Radar size={12} color="var(--cyan)" /> 自动扫描工程 yml / .env / compose
               </button>
             </div>
           )}
 
-          {/* Saved SQL Snippets Section */}
+          {/* Saved Queries Section */}
           {savedQueries.length > 0 && (
             <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
               <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)', padding: '0 8px 4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -659,105 +815,126 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         </div>
       </div>
 
-      {/* Right SQL Console + Result Grid */}
+      {/* Right Console + Result Grid */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        {/* SQL Toolbar */}
+        {/* Console Toolbar */}
         <div style={{ padding: '6px 10px', background: 'var(--bg-toolbar)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <button className="btn btn-primary btn-sm" disabled={!activeId || busy} onClick={() => runQuery()}>
             <Play size={12} /> Execute ({fmtShortcut('⌘↵')})
           </button>
-          <div className="toolbar-capsule" style={{ height: 27 }}>
-            <button
-              className="btn btn-ghost btn-sm"
-              disabled={!activeId || busy || !sql.trim()}
-              title="Show Query Execution Plan (EXPLAIN)"
-              onClick={() => {
-                const drv = (schemaTree?.driver || '').toLowerCase();
-                const prefix = drv.includes('sqlite') ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN ';
-                runQuery(prefix + sql.trim().replace(/^EXPLAIN(\s+QUERY\s+PLAN)?\s+/i, ''));
-              }}
-            >
-              <Eye size={12} /> Explain
-            </button>
-            <button
-              className="btn btn-ghost btn-sm"
-              disabled={!sql.trim()}
-              title="Pretty-format SQL"
-              onClick={async () => {
-                try {
-                  const r = await api<{ content: string }>('/api/fs/format', { method: 'POST', body: JSON.stringify({ language: 'sql', content: sql }) });
-                  setSql(r.content);
-                } catch {}
-              }}
-            >
-              Format
-            </button>
-            <button className="btn btn-ghost btn-sm" disabled={!sql.trim()} title="Bookmark this SQL query" onClick={handleSaveQuerySnippet}>
-              <Bookmark size={11.5} /> Save
-            </button>
-            {selectedTable && (
-              <>
-                <button
-                  className="btn btn-ghost btn-sm"
-                  title={`Generate Java / Python / Go / TS Entity for ${selectedTable.name}`}
-                  onClick={() => openEntityGenerator(selectedTable.schema, selectedTable.name)}
-                >
-                  <Code2 size={12} color="var(--accent-text)" /> Gen Entity
-                </button>
-                <button
-                  className="btn btn-ghost btn-sm"
-                  title={`Insert new row into ${selectedTable.name}`}
-                  onClick={async () => {
-                    const cols = columnsMap[selectedTable.name] || [];
-                    const colNames = cols.map((c: any) => c.name);
-                    const raw = await showPrompt({
-                      title: `插入新行 · Insert into ${selectedTable.name}`,
-                      message: `请以 JSON 对象格式输入列值（字段: ${colNames.join(', ')}）：`,
-                      defaultValue: '{}',
-                      multiline: true,
-                      confirmText: '插入数据',
-                    });
-                    if (!raw) return;
-                    try {
-                      const values = JSON.parse(raw);
-                      await api('/api/db/row-edit', {
-                        method: 'POST',
-                        body: JSON.stringify({ connectionId: activeId, schema: selectedTable.schema, table: selectedTable.name, op: 'insert', values }),
+
+          {isRedis ? (
+            <div className="toolbar-capsule" style={{ height: 27 }}>
+              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('SCAN 0 COUNT 50'); runQuery('SCAN 0 COUNT 50'); }}>SCAN</button>
+              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('INFO'); runQuery('INFO'); }}>INFO</button>
+              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('DBSIZE'); runQuery('DBSIZE'); }}>DBSIZE</button>
+              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('KEYS *'); runQuery('KEYS *'); }}>KEYS *</button>
+              <button className="btn btn-ghost btn-sm" disabled={!sql.trim()} title="Bookmark command" onClick={handleSaveQuerySnippet}><Bookmark size={11.5} /> Save</button>
+            </div>
+          ) : isES ? (
+            <div className="toolbar-capsule" style={{ height: 27 }}>
+              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { const q = 'GET /_cat/indices?format=json'; setSql(q); runQuery(q); }}>_cat/indices</button>
+              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { const q = 'GET /_cluster/health'; setSql(q); runQuery(q); }}>_cluster/health</button>
+              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { const idx = selectedTable?.name || activeConn?.database || '_all'; const q = `GET /${idx}/_search\n{\n  "query": { "match_all": {} },\n  "size": 50\n}`; setSql(q); runQuery(q); }}>match_all</button>
+              <button className="btn btn-ghost btn-sm" disabled={!sql.trim()} title="Bookmark ES query" onClick={handleSaveQuerySnippet}><Bookmark size={11.5} /> Save</button>
+            </div>
+          ) : (
+            <div className="toolbar-capsule" style={{ height: 27 }}>
+              <button
+                className="btn btn-ghost btn-sm"
+                disabled={!activeId || busy || !sql.trim()}
+                title="Show Query Execution Plan (EXPLAIN)"
+                onClick={() => {
+                  const drv = (schemaTree?.driver || '').toLowerCase();
+                  const prefix = drv.includes('sqlite') ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN ';
+                  runQuery(prefix + sql.trim().replace(/^EXPLAIN(\s+QUERY\s+PLAN)?\s+/i, ''));
+                }}
+              >
+                <Eye size={12} /> Explain
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                disabled={!sql.trim()}
+                title="Pretty-format SQL"
+                onClick={async () => {
+                  try {
+                    const r = await api<{ content: string }>('/api/fs/format', { method: 'POST', body: JSON.stringify({ language: 'sql', content: sql }) });
+                    setSql(r.content);
+                  } catch {}
+                }}
+              >
+                Format
+              </button>
+              <button className="btn btn-ghost btn-sm" disabled={!sql.trim()} title="Bookmark this SQL query" onClick={handleSaveQuerySnippet}>
+                <Bookmark size={11.5} /> Save
+              </button>
+              {selectedTable && (
+                <>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    title={`Generate Java / Python / Go / TS Entity for ${selectedTable.name}`}
+                    onClick={() => openEntityGenerator(selectedTable.schema, selectedTable.name)}
+                  >
+                    <Code2 size={12} color="var(--accent-text)" /> Gen Entity
+                  </button>
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    title={`Insert new row into ${selectedTable.name}`}
+                    onClick={async () => {
+                      const cols = columnsMap[selectedTable.name] || [];
+                      const colNames = cols.map((c: any) => c.name);
+                      const raw = await showPrompt({
+                        title: `插入新行 · Insert into ${selectedTable.name}`,
+                        message: `请以 JSON 对象格式输入列值（字段: ${colNames.join(', ')}）：`,
+                        defaultValue: '{}',
+                        multiline: true,
+                        confirmText: '插入数据',
                       });
-                      await runQuery(`SELECT * FROM ${selectedTable.name} LIMIT 100;`);
-                    } catch (e: any) {
-                      setError(`Insert failed: ${e.message}`);
-                    }
-                  }}
-                >
-                  <Plus size={12} /> Insert
-                </button>
-              </>
-            )}
-          </div>
+                      if (!raw) return;
+                      try {
+                        const values = JSON.parse(raw);
+                        await api('/api/db/row-edit', {
+                          method: 'POST',
+                          body: JSON.stringify({ connectionId: activeId, schema: selectedTable.schema, table: selectedTable.name, op: 'insert', values }),
+                        });
+                        await runQuery(`SELECT * FROM ${selectedTable.name} LIMIT 100;`);
+                      } catch (e: any) {
+                        setError(`Insert failed: ${e.message}`);
+                      }
+                    }}
+                  >
+                    <Plus size={12} /> Insert
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
           <div className="toolbar-capsule" style={{ height: 27 }}>
             <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('csv')}><Download size={11.5} /> CSV</button>
             <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('json')}><Download size={11.5} /> JSON</button>
-            <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('sql')}><Download size={11.5} /> SQL</button>
+            {!isNoSQL && (
+              <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('sql')}><Download size={11.5} /> SQL</button>
+            )}
           </div>
           {onAISqlRequest && (
             <div style={{ display: 'flex', gap: 4, marginLeft: 'auto', alignItems: 'center' }}>
               <input
                 className="input"
                 style={{ width: 210 }}
-                placeholder="Ask AI to write SQL from schema..."
+                placeholder={isRedis ? 'Ask AI for Redis commands...' : isES ? 'Ask AI for ES DSL query...' : 'Ask AI to write SQL from schema...'}
                 value={aiSqlPrompt}
                 onChange={(e) => setAiSqlPrompt(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleAISql()}
               />
               <button className="btn btn-sm" disabled={busy || !aiSqlPrompt.trim()} onClick={handleAISql}>
-                <Sparkles size={12} color="var(--accent-text)" /> AI SQL
+                <Sparkles size={12} color="var(--accent-text)" /> {isES ? 'AI ES' : isRedis ? 'AI Redis' : 'AI SQL'}
               </button>
             </div>
           )}
         </div>
 
-        {/* Monaco SQL Editor with live Table & Column Autocomplete */}
+        {/* Monaco Console Editor */}
         <div style={{ height: 168, borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}>
           <div ref={sqlHostRef} style={{ flex: 1, minHeight: 0 }} />
           {history.length > 0 && (
@@ -779,14 +956,17 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
           {result && (
             <div style={{ padding: '5px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span className="pill pill-green">
                   {result.isSelect ? `${result.rowCount} row(s)` : result.message}
                 </span>
                 <span className="pill mono">{result.durationMs}ms</span>
+                {result.message && result.isSelect && (
+                  <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{result.message}</span>
+                )}
                 {result.truncated && <span className="pill pill-orange">truncated @ 500</span>}
               </div>
-              {selectedTable && result.isSelect && (
+              {selectedTable && result.isSelect && !isNoSQL && (
                 <span style={{ color: 'var(--cyan)', fontSize: 11 }}>Double-click any cell to UPDATE · Click trash to DELETE</span>
               )}
             </div>
@@ -800,7 +980,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                     {result.columns.map((c: string, i: number) => (
                       <th key={c}>{c} <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: 10 }}>{result.columnTypes?.[i]}</span></th>
                     ))}
-                    {selectedTable && <th style={{ width: 34 }}></th>}
+                    {selectedTable && !isNoSQL && <th style={{ width: 34 }}></th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -808,11 +988,11 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                     <tr key={rIdx}>
                       <td style={{ color: 'var(--text-muted)' }}>{rIdx + 1}</td>
                       {row.map((val: any, cIdx: number) => {
-                        const isEd = editingCell?.rowIdx === rIdx && editingCell?.colIdx === cIdx;
+                        const isEd = !isNoSQL && editingCell?.rowIdx === rIdx && editingCell?.colIdx === cIdx;
                         return (
                           <td
                             key={cIdx}
-                            onDoubleClick={() => selectedTable && setEditingCell({ rowIdx: rIdx, colIdx: cIdx, value: val === null ? '' : String(val) })}
+                            onDoubleClick={() => selectedTable && !isNoSQL && setEditingCell({ rowIdx: rIdx, colIdx: cIdx, value: val === null ? '' : String(val) })}
                           >
                             {isEd ? (
                               <div style={{ display: 'flex', gap: 4 }}>
@@ -835,7 +1015,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                           </td>
                         );
                       })}
-                      {selectedTable && (
+                      {selectedTable && !isNoSQL && (
                         <td style={{ textAlign: 'center' }}>
                           <button
                             className="btn btn-ghost btn-sm"
@@ -881,18 +1061,50 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         </div>
       </div>
 
-      {/* Add Connection Modal */}
+      {/* Add / Edit Connection Modal */}
       {showAdd && (
         <div className="modal-backdrop" onClick={() => setShowAdd(false)}>
-          <div className="modal-box" style={{ width: 510 }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-box" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
             <div className="panel-header">
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Database size={13.5} color="var(--accent-text)" /> 新建数据库连接 (New Database Connection)
+                <Database size={13.5} color="var(--accent-text)" /> {form.id ? '编辑数据库连接 (Edit Connection)' : '新建数据库连接 (New Database Connection)'}
               </span>
               <button className="btn btn-ghost btn-sm" onClick={() => setShowAdd(false)}>✕</button>
             </div>
             <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {/* 1-Click Paste MySQL / JDBC / DSN URL Box */}
+              {/* Quick Engine Selector Strip — MySQL #1! */}
+              <div data-testid="db-engine-pills" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 5 }}>
+                {DB_ENGINES.map((eng) => {
+                  const selected = form.driver === eng.id;
+                  return (
+                    <button
+                      key={eng.id}
+                      type="button"
+                      data-testid={`db-engine-pill-${eng.id}`}
+                      onClick={() => selectEnginePreset(eng.id)}
+                      style={{
+                        padding: '6px 4px',
+                        borderRadius: 7,
+                        border: `1px solid ${selected ? eng.color : 'var(--border)'}`,
+                        background: selected ? 'rgba(59,124,246,0.14)' : 'var(--bg-panel-alt)',
+                        color: 'var(--text-primary)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 2,
+                      }}
+                    >
+                      <span style={{ fontSize: 11.5, fontWeight: selected ? 700 : 500, color: selected ? eng.color : 'var(--text-primary)' }}>
+                        {eng.label}
+                      </span>
+                      <span style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>{eng.badge}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 1-Click Paste MySQL / Redis / ES / JDBC / DSN URL Box */}
               <div
                 style={{
                   padding: '9px 10px',
@@ -904,18 +1116,24 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                   gap: 5,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, gap: 6, flexWrap: 'wrap' }}>
                   <span style={{ fontWeight: 600, color: 'var(--accent-text)' }}>
-                    ⚡ 粘贴 MySQL / JDBC / DSN 连接串一键自动填充
+                    ⚡ 粘贴连接串一键自动填充
                   </span>
-                  <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>支持 jdbc:mysql:// · mysql:// · user:pass@tcp()</span>
+                  <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>MySQL · Redis · ES (http/https/es://) · PG · SQLite</span>
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     className="input mono"
                     data-testid="db-paste-url-input"
                     style={{ flex: 1, fontSize: 11.5 }}
-                    placeholder="例如: jdbc:mysql://root:123456@127.0.0.1:3306/mydb?useSSL=false"
+                    placeholder={
+                      form.driver === 'redis'
+                        ? '例如: redis://:password@127.0.0.1:6379/0 或 redis-cli -h 127.0.0.1 -p 6379 -a pass'
+                        : form.driver === 'elasticsearch'
+                          ? '例如: es://elastic:pass@127.0.0.1:9200 或 https://elastic:pass@host:9200'
+                          : '例如: jdbc:mysql://root:123456@127.0.0.1:3306/mydb?useSSL=false'
+                    }
                     value={pasteUrl}
                     onChange={(e) => {
                       setPasteUrl(e.target.value);
@@ -943,23 +1161,11 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                     className="select"
                     data-testid="db-driver-select"
                     value={form.driver}
-                    onChange={(e) => {
-                      const drv = e.target.value;
-                      setForm({
-                        ...form,
-                        driver: drv,
-                        port: drv === 'mysql' ? 3306 : 5432,
-                        username: drv === 'mysql' ? (form.username || 'root') : (drv === 'postgres' ? (form.username || 'postgres') : ''),
-                        name:
-                          drv === 'mysql'
-                            ? 'Local MySQL'
-                            : drv === 'postgres'
-                              ? 'Local PostgreSQL'
-                              : 'Local SQLite',
-                      });
-                    }}
+                    onChange={(e) => selectEnginePreset(e.target.value)}
                   >
-                    <option value="mysql">MySQL / MariaDB (推荐默认)</option>
+                    <option value="mysql">MySQL / MariaDB (推荐 #1)</option>
+                    <option value="redis">Redis (KV / 缓存)</option>
+                    <option value="elasticsearch">Elasticsearch / OpenSearch (ES)</option>
                     <option value="postgres">PostgreSQL</option>
                     <option value="sqlite">SQLite 3 (本地文件)</option>
                   </select>
@@ -974,7 +1180,9 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
               {form.driver !== 'sqlite' && (
                 <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>主机 (Host)</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {form.driver === 'elasticsearch' ? '主机 / 节点地址 (Host 或 https://...)' : '主机 (Host)'}
+                    </span>
                     <input className="input mono" data-testid="db-host-input" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
                   </label>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -983,38 +1191,101 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                   </label>
                 </div>
               )}
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{form.driver === 'sqlite' ? 'SQLite 文件路径 (不存在则自动创建)' : '数据库名 (Database / Schema)'}</span>
-                <input className="input mono" data-testid="db-database-input" placeholder={form.driver === 'sqlite' ? `${workspaceRoot || '/tmp'}/app.db` : 'mydb (可留空连接实例)'} value={form.database} onChange={(e) => setForm({ ...form, database: e.target.value })} />
-              </label>
+
+              <div style={{ display: 'grid', gridTemplateColumns: (form.driver === 'redis' || form.driver === 'elasticsearch') ? '1.3fr 1fr' : '1fr', gap: 8 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                    {form.driver === 'sqlite'
+                      ? 'SQLite 文件路径 (不存在则自动创建)'
+                      : form.driver === 'redis'
+                        ? 'Redis DB 编号 (0 - 15)'
+                        : form.driver === 'elasticsearch'
+                          ? '默认索引 (可留空浏览全集群索引)'
+                          : '数据库名 (Database / Schema)'}
+                  </span>
+                  <input
+                    className="input mono"
+                    data-testid="db-database-input"
+                    placeholder={
+                      form.driver === 'sqlite'
+                        ? `${workspaceRoot || '/tmp'}/app.db`
+                        : form.driver === 'redis'
+                          ? '0'
+                          : form.driver === 'elasticsearch'
+                            ? '可留空，或填如 orders / logs-*'
+                            : 'mydb (可留空连接实例)'
+                    }
+                    value={form.database}
+                    onChange={(e) => setForm({ ...form, database: e.target.value })}
+                  />
+                </label>
+
+                {(form.driver === 'redis' || form.driver === 'elasticsearch') && (
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {form.driver === 'redis' ? 'TLS / SSL 模式' : '协议 / TLS'}
+                    </span>
+                    <select
+                      className="select"
+                      value={form.sslMode || 'disable'}
+                      onChange={(e) => setForm({ ...form, sslMode: e.target.value })}
+                    >
+                      <option value="disable">{form.driver === 'elasticsearch' ? 'HTTP (明文)' : '普通 TCP'}</option>
+                      <option value="require">{form.driver === 'elasticsearch' ? 'HTTPS (兼容自签名证书)' : 'TLS / rediss://'}</option>
+                      <option value="verify-full">{form.driver === 'elasticsearch' ? 'HTTPS (严格校验证书)' : 'TLS (严格校验)'}</option>
+                    </select>
+                  </label>
+                )}
+              </div>
+
               {form.driver !== 'sqlite' && (
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>用户名 (Username)</span>
-                    <input className="input mono" data-testid="db-user-input" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {form.driver === 'redis'
+                        ? 'ACL 用户名 (Redis 6+ 选填)'
+                        : form.driver === 'elasticsearch'
+                          ? '用户名 (elastic / ApiKey / Bearer，选填)'
+                          : '用户名 (Username)'}
+                    </span>
+                    <input
+                      className="input mono"
+                      data-testid="db-user-input"
+                      placeholder={form.driver === 'elasticsearch' ? '无认证可留空' : form.driver === 'redis' ? '默认可留空' : ''}
+                      value={form.username}
+                      onChange={(e) => setForm({ ...form, username: e.target.value })}
+                    />
                   </label>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>密码 (Password)</span>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                      {form.driver === 'elasticsearch' ? '密码 / API Key (选填)' : '密码 (Password)'}
+                    </span>
                     <input className="input mono" data-testid="db-pass-input" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
                   </label>
                 </div>
               )}
+
               {testMsg && <div style={{ fontSize: 11.5, color: testMsg.startsWith('Error') ? 'var(--red)' : 'var(--green-bright)' }}>{testMsg}</div>}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 4 }}>
-                <button className="btn" onClick={async () => {
-                  try {
-                    const r = await api<{ version: string }>('/api/db/test', { method: 'POST', body: JSON.stringify(form) });
-                    setTestMsg(`Connected: ${r.version}`);
-                  } catch (e: any) {
-                    setTestMsg(`Error: ${e.message}`);
-                  }
-                }}>测试连接 (Test)</button>
-                <button className="btn btn-primary" onClick={async () => {
-                  const saved = await api<any>('/api/db/connections', { method: 'POST', body: JSON.stringify(form) });
-                  await loadConnections();
-                  setActiveId(saved.id);
-                  setShowAdd(false);
-                }}>保存并连接 (Save &amp; Connect)</button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 4 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={form.readOnly} onChange={(e) => setForm({ ...form, readOnly: e.target.checked })} /> 只读保护 (Read-Only)
+                </label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button className="btn" onClick={async () => {
+                    try {
+                      const r = await api<{ version: string }>('/api/db/test', { method: 'POST', body: JSON.stringify(form) });
+                      setTestMsg(`Connected: ${r.version}`);
+                    } catch (e: any) {
+                      setTestMsg(`Error: ${e.message}`);
+                    }
+                  }}>测试连接 (Test)</button>
+                  <button className="btn btn-primary" onClick={async () => {
+                    const saved = await api<any>('/api/db/connections', { method: 'POST', body: JSON.stringify(form) });
+                    await loadConnections();
+                    setActiveId(saved.id);
+                    setShowAdd(false);
+                  }}>保存并连接 (Save &amp; Connect)</button>
+                </div>
               </div>
             </div>
           </div>

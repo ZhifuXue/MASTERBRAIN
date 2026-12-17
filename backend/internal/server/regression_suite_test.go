@@ -1,11 +1,13 @@
 package server_test
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1431,7 +1434,429 @@ public class IntlCoreTrackApplication {
 			}
 		}
 	})
+
+	// ==================== TC-079h: Full AI 2026 Models, Anthropic SSE, Desktop Bridge, Native Redis & Elasticsearch ====================
+	t.Run("TC079h_AIModelsDesktopBridgeAndRedisElasticsearchDB", TestTC079h_AIModelsDesktopBridgeAndRedisElasticsearchDB)
 }
+
+func startMockRedisServer(t *testing.T, expectedPass string) (string, int) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen mock redis: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				w := bufio.NewWriter(c)
+				writeBulk := func(s string) {
+					_, _ = fmt.Fprintf(w, "$%d\r\n%s\r\n", len(s), s)
+				}
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimSpace(line)
+					if !strings.HasPrefix(line, "*") {
+						continue
+					}
+					argc, _ := strconv.Atoi(line[1:])
+					args := make([]string, 0, argc)
+					for i := 0; i < argc; i++ {
+						lenLine, err := r.ReadString('\n')
+						if err != nil {
+							return
+						}
+						n, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(lenLine, "$")))
+						buf := make([]byte, n+2)
+						if _, err := r.Read(buf); err != nil {
+							return
+						}
+						args = append(args, string(buf[:n]))
+					}
+					if len(args) == 0 {
+						continue
+					}
+					cmd := strings.ToUpper(args[0])
+					switch cmd {
+					case "AUTH":
+						if expectedPass != "" && args[len(args)-1] != expectedPass {
+							_, _ = w.WriteString("-ERR invalid password\r\n")
+						} else {
+							_, _ = w.WriteString("+OK\r\n")
+						}
+					case "SELECT":
+						_, _ = w.WriteString("+OK\r\n")
+					case "PING":
+						_, _ = w.WriteString("+PONG\r\n")
+					case "INFO":
+						info := "# Server\r\nredis_version:7.2.4\r\nos:Linux\r\n# Keyspace\r\ndb2:keys=2\r\n"
+						writeBulk(info)
+					case "DBSIZE":
+						_, _ = w.WriteString(":2\r\n")
+					case "SCAN":
+						_, _ = w.WriteString("*2\r\n$1\r\n0\r\n*2\r\n$9\r\nsession:1\r\n$9\r\nuser:1001\r\n")
+					case "TYPE":
+						if len(args) > 1 && args[1] == "user:1001" {
+							_, _ = w.WriteString("+hash\r\n")
+						} else {
+							_, _ = w.WriteString("+string\r\n")
+						}
+					case "TTL":
+						if len(args) > 1 && args[1] == "session:1" {
+							_, _ = w.WriteString(":3600\r\n")
+						} else {
+							_, _ = w.WriteString(":-1\r\n")
+						}
+					case "GET":
+						if len(args) > 1 && args[1] == "session:1" {
+							writeBulk("active-token-xyz")
+						} else {
+							_, _ = w.WriteString("$-1\r\n")
+						}
+					case "HGETALL":
+						_, _ = w.WriteString("*4\r\n$4\r\nname\r\n$5\r\nAlice\r\n$4\r\nrole\r\n$5\r\nadmin\r\n")
+					case "HKEYS":
+						_, _ = w.WriteString("*2\r\n$4\r\nname\r\n$4\r\nrole\r\n")
+					default:
+						_, _ = w.WriteString("+OK\r\n")
+					}
+					_ = w.Flush()
+				}
+			}(conn)
+		}
+	}()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	return addr.IP.String(), addr.Port
+}
+
+func TestTC079h_AIModelsDesktopBridgeAndRedisElasticsearchDB(t *testing.T) {
+	t.Setenv("MASTERBRAIN_CONFIG_DIR", t.TempDir())
+	ws := t.TempDir()
+	tok := "mb-tc079h-token"
+	srv := server.New(ws, tok, "")
+	h := srv.Handler()
+
+	t.Run("AI_2026_Model_Catalogs_And_Anthropic_Native_Headers_SSE", func(t *testing.T) {
+		rr := reqJSON(t, h, http.MethodGet, "/api/ai/providers", nil, tok)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /api/ai/providers failed: %d %s", rr.Code, rr.Body.String())
+		}
+		var provs []struct {
+			ID           string   `json:"id"`
+			Mode         string   `json:"mode"`
+			PresetModels []string `json:"presetModels"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &provs); err != nil {
+			t.Fatalf("decode providers: %v", err)
+		}
+		byID := map[string][]string{}
+		for _, p := range provs {
+			byID[p.ID] = p.PresetModels
+		}
+		requiredProviders := []string{"claude", "codex", "antigravity", "anthropic", "gemini", "lmstudio", "deepseek", "doubao", "minimax", "qwen", "zhipu", "kimi", "siliconflow", "openrouter", "openai-compat", "ollama"}
+		for _, id := range requiredProviders {
+			if _, ok := byID[id]; !ok {
+				t.Fatalf("missing expected AI provider %q", id)
+			}
+		}
+		checkModel := func(pid, want string) {
+			for _, m := range byID[pid] {
+				if m == want {
+					return
+				}
+			}
+			t.Fatalf("provider %q missing flagship model %q in %v", pid, want, byID[pid])
+		}
+		checkModel("claude", "claude-opus-4-6")
+		checkModel("claude", "claude-sonnet-4-6")
+		checkModel("anthropic", "claude-opus-4-6")
+		checkModel("codex", "gpt-5.3-codex")
+		checkModel("codex", "gpt-5.4")
+		checkModel("antigravity", "gemini-2.5-pro")
+		checkModel("gemini", "gemini-2.5-pro")
+		checkModel("minimax", "MiniMax-M2.5")
+		checkModel("qwen", "qwen3-coder-plus")
+		checkModel("zhipu", "glm-4.6")
+
+		// Mock Anthropic API verifying x-api-key + anthropic-version headers on /models & /messages SSE
+		mockAnthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("x-api-key") != "sk-ant-test-key" || r.Header.Get("anthropic-version") != "2023-06-01" {
+				http.Error(w, "missing anthropic headers", http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Path == "/v1/models" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"data":[{"id":"claude-opus-4-6"},{"id":"claude-sonnet-4-6"}]}`))
+				return
+			}
+			if r.URL.Path == "/v1/messages" {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"analyzing\"}}\n\n"))
+				_, _ = w.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello from Claude 4.6\"}}\n\n"))
+				_, _ = w.Write([]byte("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"))
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer mockAnthropic.Close()
+
+		// Save anthropic provider pointing to mock server and test live pull + test + SSE stream
+		saveRR := reqJSON(t, h, http.MethodPost, "/api/ai/providers", map[string]interface{}{
+			"id":      "anthropic",
+			"baseUrl": mockAnthropic.URL + "/v1",
+			"apiKey":  "sk-ant-test-key",
+			"model":   "claude-sonnet-4-6",
+		}, tok)
+		if saveRR.Code != http.StatusOK {
+			t.Fatalf("save anthropic failed: %d %s", saveRR.Code, saveRR.Body.String())
+		}
+
+		pullRR := reqJSON(t, h, http.MethodPost, "/api/ai/models", map[string]interface{}{"id": "anthropic"}, tok)
+		if pullRR.Code != http.StatusOK || !strings.Contains(pullRR.Body.String(), "claude-opus-4-6") || !strings.Contains(pullRR.Body.String(), `"live":true`) {
+			t.Fatalf("Anthropic live /models pull failed: %d %s", pullRR.Code, pullRR.Body.String())
+		}
+
+		testRR := reqJSON(t, h, http.MethodPost, "/api/ai/test", map[string]interface{}{"id": "anthropic"}, tok)
+		if testRR.Code != http.StatusOK || !strings.Contains(testRR.Body.String(), `"ok":true`) {
+			t.Fatalf("Anthropic /api/ai/test failed: %d %s", testRR.Code, testRR.Body.String())
+		}
+
+		streamRR := reqJSON(t, h, http.MethodPost, "/api/ai/stream", map[string]interface{}{
+			"providerId": "anthropic",
+			"model":      "claude-sonnet-4-6",
+			"prompt":     "say hi",
+		}, tok)
+		if streamRR.Code != http.StatusOK || !strings.Contains(streamRR.Body.String(), "Hello from Claude 4.6") || !strings.Contains(streamRR.Body.String(), `"type":"thinking"`) {
+			t.Fatalf("Anthropic /api/ai/stream SSE failed: %d %s", streamRR.Code, streamRR.Body.String())
+		}
+
+		// Desktop apps bridge discovery reports structured bridgeMode & installHint
+		appsRR := reqJSON(t, h, http.MethodGet, "/api/ai/desktop-apps", nil, tok)
+		if appsRR.Code != http.StatusOK || !strings.Contains(appsRR.Body.String(), "bridgeMode") || !strings.Contains(appsRR.Body.String(), "codex") {
+			t.Fatalf("GET /api/ai/desktop-apps missing bridge metadata: %d %s", appsRR.Code, appsRR.Body.String())
+		}
+	})
+
+	t.Run("Native_PureGo_Redis_Engine_E2E", func(t *testing.T) {
+		host, port := startMockRedisServer(t, "secret123")
+
+		// Parse redis:// and redis-cli URLs
+		p1 := reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{
+			"url": fmt.Sprintf("redis://:secret123@%s:%d/2", host, port),
+		}, tok)
+		if p1.Code != http.StatusOK || !strings.Contains(p1.Body.String(), `"driver":"redis"`) || !strings.Contains(p1.Body.String(), `"database":"2"`) {
+			t.Fatalf("redis:// parse-url failed: %d %s", p1.Code, p1.Body.String())
+		}
+
+		p2 := reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{
+			"url": "redis-cli -h 10.0.0.5 -p 6380 -a mypass -n 3 --tls",
+		}, tok)
+		if p2.Code != http.StatusOK || !strings.Contains(p2.Body.String(), `"sslMode":"require"`) || !strings.Contains(p2.Body.String(), `"port":6380`) {
+			t.Fatalf("redis-cli parse-url failed: %d %s", p2.Code, p2.Body.String())
+		}
+
+		// Test connection
+		testRR := reqJSON(t, h, http.MethodPost, "/api/db/test", map[string]interface{}{
+			"driver":   "redis",
+			"host":     host,
+			"port":     port,
+			"database": "2",
+			"password": "secret123",
+		}, tok)
+		if testRR.Code != http.StatusOK || !strings.Contains(testRR.Body.String(), "Redis 7.2.4") {
+			t.Fatalf("Redis /api/db/test failed: %d %s", testRR.Code, testRR.Body.String())
+		}
+
+		// Save read-only Redis connection
+		saveRR := reqJSON(t, h, http.MethodPost, "/api/db/connections", map[string]interface{}{
+			"name":     "Mock Redis",
+			"driver":   "redis",
+			"host":     host,
+			"port":     port,
+			"database": "2",
+			"password": "secret123",
+			"readOnly": true,
+		}, tok)
+		if saveRR.Code != http.StatusOK {
+			t.Fatalf("save Redis conn failed: %d %s", saveRR.Code, saveRR.Body.String())
+		}
+		var saved struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(saveRR.Body.Bytes(), &saved)
+
+		// Schema introspection discovers keys + types
+		schRR := reqJSON(t, h, http.MethodGet, "/api/db/schema?id="+url.QueryEscape(saved.ID), nil, tok)
+		if schRR.Code != http.StatusOK || !strings.Contains(schRR.Body.String(), `"session:1"`) || !strings.Contains(schRR.Body.String(), `"HASH"`) {
+			t.Fatalf("Redis /api/db/schema failed: %d %s", schRR.Code, schRR.Body.String())
+		}
+
+		// Columns & DDL inspection
+		colRR := reqJSON(t, h, http.MethodGet, "/api/db/columns?id="+url.QueryEscape(saved.ID)+"&table=user:1001", nil, tok)
+		if colRR.Code != http.StatusOK || !strings.Contains(colRR.Body.String(), `"hash-field"`) {
+			t.Fatalf("Redis /api/db/columns failed: %d %s", colRR.Code, colRR.Body.String())
+		}
+		ddlRR := reqJSON(t, h, http.MethodGet, "/api/db/ddl?id="+url.QueryEscape(saved.ID)+"&table=user:1001", nil, tok)
+		if ddlRR.Code != http.StatusOK || !strings.Contains(ddlRR.Body.String(), "HSET") {
+			t.Fatalf("Redis /api/db/ddl failed: %d %s", ddlRR.Code, ddlRR.Body.String())
+		}
+
+		// Query GET, HGETALL, INFO
+		q1 := reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": saved.ID,
+			"query":        "GET session:1",
+		}, tok)
+		if q1.Code != http.StatusOK || !strings.Contains(q1.Body.String(), "active-token-xyz") {
+			t.Fatalf("Redis GET query failed: %d %s", q1.Code, q1.Body.String())
+		}
+		q2 := reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": saved.ID,
+			"query":        "HGETALL user:1001",
+		}, tok)
+		if q2.Code != http.StatusOK || !strings.Contains(q2.Body.String(), "Alice") {
+			t.Fatalf("Redis HGETALL query failed: %d %s", q2.Code, q2.Body.String())
+		}
+
+		// Read-only guard blocks SET
+		qBlocked := reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": saved.ID,
+			"query":        "SET foo bar",
+		}, tok)
+		if qBlocked.Code == http.StatusOK {
+			t.Fatalf("expected read-only Redis connection to block SET, got 200")
+		}
+
+		// Safety guard flags FLUSHALL
+		safeRR := reqJSON(t, h, http.MethodPost, "/api/db/check-safety", map[string]string{"query": "FLUSHALL"}, tok)
+		if !strings.Contains(safeRR.Body.String(), `"dangerous":true`) {
+			t.Fatalf("expected FLUSHALL flagged dangerous, got %s", safeRR.Body.String())
+		}
+	})
+
+	t.Run("Native_PureGo_Elasticsearch_Engine_E2E", func(t *testing.T) {
+		mockES := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			u, p, ok := r.BasicAuth()
+			if !ok || u != "elastic" || p != "espass" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.URL.Path == "/":
+				_, _ = w.Write([]byte(`{"cluster_name":"masterbrain-es","version":{"number":"8.15.0"}}`))
+			case r.URL.Path == "/_cat/indices":
+				_, _ = w.Write([]byte(`[{"index":"orders","health":"green","status":"open","docs.count":"128","store.size":"42kb"}]`))
+			case r.URL.Path == "/orders/_mapping":
+				_, _ = w.Write([]byte(`{"orders":{"mappings":{"properties":{"amount":{"type":"double"},"status":{"type":"text","fields":{"keyword":{"type":"keyword"}}},"customer":{"properties":{"name":{"type":"text"}}}}}}}`))
+			case r.URL.Path == "/orders/_settings":
+				_, _ = w.Write([]byte(`{"orders":{"settings":{"index":{"number_of_shards":"1"}}}}`))
+			case r.URL.Path == "/orders/_search":
+				_, _ = w.Write([]byte(`{"took":4,"hits":{"total":{"value":1},"hits":[{"_id":"ord-1","_index":"orders","_score":1.0,"_source":{"amount":99.5,"status":"PAID"}}]}}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer mockES.Close()
+
+		esU, _ := url.Parse(mockES.URL)
+		esPort, _ := strconv.Atoi(esU.Port())
+
+		// Parse es:// and https:// URLs
+		p1 := reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{
+			"url": fmt.Sprintf("es://elastic:espass@%s:%d/orders", esU.Hostname(), esPort),
+		}, tok)
+		if p1.Code != http.StatusOK || !strings.Contains(p1.Body.String(), `"driver":"elasticsearch"`) || !strings.Contains(p1.Body.String(), `"database":"orders"`) {
+			t.Fatalf("es:// parse-url failed: %d %s", p1.Code, p1.Body.String())
+		}
+
+		// Test connection
+		testRR := reqJSON(t, h, http.MethodPost, "/api/db/test", map[string]interface{}{
+			"driver":   "elasticsearch",
+			"host":     esU.Hostname(),
+			"port":     esPort,
+			"username": "elastic",
+			"password": "espass",
+		}, tok)
+		if testRR.Code != http.StatusOK || !strings.Contains(testRR.Body.String(), "Elasticsearch 8.15.0") {
+			t.Fatalf("ES /api/db/test failed: %d %s", testRR.Code, testRR.Body.String())
+		}
+
+		// Save read-only ES connection
+		saveRR := reqJSON(t, h, http.MethodPost, "/api/db/connections", map[string]interface{}{
+			"name":     "Mock ES",
+			"driver":   "elasticsearch",
+			"host":     esU.Hostname(),
+			"port":     esPort,
+			"database": "orders",
+			"username": "elastic",
+			"password": "espass",
+			"readOnly": true,
+		}, tok)
+		var saved struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(saveRR.Body.Bytes(), &saved)
+
+		// Schema, Columns, DDL
+		schRR := reqJSON(t, h, http.MethodGet, "/api/db/schema?id="+url.QueryEscape(saved.ID), nil, tok)
+		if schRR.Code != http.StatusOK || !strings.Contains(schRR.Body.String(), `"orders"`) || !strings.Contains(schRR.Body.String(), `"INDEX"`) {
+			t.Fatalf("ES /api/db/schema failed: %d %s", schRR.Code, schRR.Body.String())
+		}
+		colRR := reqJSON(t, h, http.MethodGet, "/api/db/columns?id="+url.QueryEscape(saved.ID)+"&table=orders", nil, tok)
+		if colRR.Code != http.StatusOK || !strings.Contains(colRR.Body.String(), `"customer.name"`) || !strings.Contains(colRR.Body.String(), `"status.keyword"`) {
+			t.Fatalf("ES /api/db/columns failed: %d %s", colRR.Code, colRR.Body.String())
+		}
+		ddlRR := reqJSON(t, h, http.MethodGet, "/api/db/ddl?id="+url.QueryEscape(saved.ID)+"&table=orders", nil, tok)
+		if ddlRR.Code != http.StatusOK || !strings.Contains(ddlRR.Body.String(), "number_of_shards") {
+			t.Fatalf("ES /api/db/ddl failed: %d %s", ddlRR.Code, ddlRR.Body.String())
+		}
+
+		// Kibana DevTools DSL query
+		q1 := reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": saved.ID,
+			"query":        "GET /orders/_search\n{\"query\":{\"match_all\":{}}}",
+		}, tok)
+		if q1.Code != http.StatusOK || !strings.Contains(q1.Body.String(), "ord-1") || !strings.Contains(q1.Body.String(), "PAID") {
+			t.Fatalf("ES DSL query failed: %d %s", q1.Code, q1.Body.String())
+		}
+
+		// SQL shortcut query auto-translated to ES _search
+		q2 := reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": saved.ID,
+			"query":        "SELECT * FROM orders LIMIT 10",
+		}, tok)
+		if q2.Code != http.StatusOK || !strings.Contains(q2.Body.String(), "ord-1") {
+			t.Fatalf("ES SQL-shortcut query failed: %d %s", q2.Code, q2.Body.String())
+		}
+
+		// Read-only guard blocks DELETE
+		qBlocked := reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": saved.ID,
+			"query":        "DELETE /orders",
+		}, tok)
+		if qBlocked.Code == http.StatusOK {
+			t.Fatalf("expected read-only ES connection to block DELETE, got 200")
+		}
+
+		// Safety guard flags DELETE /orders
+		safeRR := reqJSON(t, h, http.MethodPost, "/api/db/check-safety", map[string]string{"query": "DELETE /orders"}, tok)
+		if !strings.Contains(safeRR.Body.String(), `"dangerous":true`) {
+			t.Fatalf("expected DELETE /orders flagged dangerous, got %s", safeRR.Body.String())
+		}
+	})
+}
+
 
 
 

@@ -2,9 +2,11 @@ package ai
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -19,10 +21,15 @@ type DesktopAppDetection struct {
 	ProviderID       string   `json:"providerId"`
 	Kind             string   `json:"kind"` // "cli-oauth", "config-key", "local-server", "desktop-web"
 	Installed        bool     `json:"installed"`
+	HasDesktopApp    bool     `json:"hasDesktopApp"`
+	DesktopAppPath   string   `json:"desktopAppPath,omitempty"`
+	CLIPath          string   `json:"cliPath,omitempty"`
 	Authenticated    bool     `json:"authenticated"`
-	AuthMode         string   `json:"authMode"` // "oauth-session", "api-key", "local-api", "embedded-login", "not-found"
+	AuthMode         string   `json:"authMode"`   // "oauth-session", "api-key", "local-api", "embedded-login", "not-found"
+	BridgeMode       string   `json:"bridgeMode"` // "desktop-bundled-cli", "cli-oauth", "desktop-config-key", "desktop-app-handoff", "local-server", "embedded-web", "not-found"
 	SourcePath       string   `json:"sourcePath,omitempty"`
 	Detail           string   `json:"detail"`
+	InstallHint      string   `json:"installHint,omitempty"`
 	CanDirectConnect bool     `json:"canDirectConnect"`
 	WebChatURL       string   `json:"webChatUrl,omitempty"`
 	Models           []string `json:"models,omitempty"`
@@ -124,7 +131,11 @@ func probeDesktopAppBundles(macNames []string, winRelPaths []string) string {
 	return ""
 }
 
-var reShellExport = regexp.MustCompile(`(?m)^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,40})\s*=\s*['"]?([^'"#\r\n]+)['"]?`)
+var (
+	reShellExport    = regexp.MustCompile(`(?m)^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,40})\s*=\s*['"]?([^'"#\r\n]+)['"]?`)
+	reTomlModel      = regexp.MustCompile(`(?m)^\s*model\s*=\s*["']([^"']+)["']`)
+	reTomlAPIKey     = regexp.MustCompile(`(?m)^\s*(?:api_key|openai_api_key)\s*=\s*["']([^"']+)["']`)
+)
 
 // scanShellProfileAPIKeys extracts explicitly exported *_API_KEY env vars from user shell rc files
 // (helpful on macOS GUI launches where Finder does not load ~/.zshrc exports).
@@ -134,7 +145,8 @@ func scanShellProfileAPIKeys(home string) map[string]string {
 		"DEEPSEEK_API_KEY": true, "ARK_API_KEY": true, "DOUBAO_API_KEY": true, "VOLC_API_KEY": true,
 		"MINIMAX_API_KEY": true, "DASHSCOPE_API_KEY": true, "QWEN_API_KEY": true,
 		"ZHIPU_API_KEY": true, "BIGMODEL_API_KEY": true, "MOONSHOT_API_KEY": true, "KIMI_API_KEY": true,
-		"SILICONFLOW_API_KEY": true, "OPENROUTER_API_KEY": true, "OPENAI_API_KEY": true, "ANTHROPIC_API_KEY": true,
+		"SILICONFLOW_API_KEY": true, "OPENROUTER_API_KEY": true, "OPENAI_API_KEY": true,
+		"ANTHROPIC_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "GEMINI_API_KEY": true, "GOOGLE_API_KEY": true,
 	}
 	for _, rc := range []string{".zshrc", ".zprofile", ".bashrc", ".bash_profile", ".profile"} {
 		b, err := os.ReadFile(filepath.Join(home, rc))
@@ -155,9 +167,9 @@ func scanShellProfileAPIKeys(home string) map[string]string {
 	return found
 }
 
-// DiscoverDesktopApps inspects locally installed AI desktop applications, authenticated CLIs,
-// local desktop gateways (Ollama / LM Studio), and documented user config files (Codex, Claude,
-// Gemini/Antigravity, Continue, shell exports). Never cracks OS Keychain or encrypted app sandboxes.
+// DiscoverDesktopApps inspects locally installed AI desktop applications (Claude Desktop, Codex Desktop,
+// Antigravity Desktop, Ollama, LM Studio, Doubao, DeepSeek, Kimi, MiniMax), bundled desktop CLIs,
+// OAuth sessions, and user config files. Never cracks OS Keychain or encrypted app sandboxes.
 func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 	home, _ := os.UserHomeDir()
 	var apps []DesktopAppDetection
@@ -169,12 +181,13 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 		credPath := pathExistsAny(
 			filepath.Join(home, ".claude", ".credentials.json"),
 			filepath.Join(home, ".claude.json"),
+			filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
 		)
 		hasOAuth := false
 		if credPath != "" {
 			if b, err := os.ReadFile(credPath); err == nil {
 				txt := string(b)
-				if strings.Contains(txt, "accessToken") || strings.Contains(txt, "oauthAccount") || strings.Contains(txt, "claudeAiOauth") {
+				if strings.Contains(txt, "accessToken") || strings.Contains(txt, "oauthAccount") || strings.Contains(txt, "claudeAiOauth") || strings.Contains(txt, "mcpServers") {
 					hasOAuth = true
 				}
 			}
@@ -194,58 +207,77 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 				claudeBase = strings.TrimSpace(cs.Env["ANTHROPIC_BASE_URL"])
 			}
 		}
+		if claudeKey == "" {
+			claudeKey = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+		}
 
 		det := DesktopAppDetection{
-			ID:         "claude-desktop",
-			Name:       "Claude Desktop / Claude Code",
-			ProviderID: "claude",
-			Kind:       "cli-oauth",
-			Installed:  appPath != "" || cliPath != "" || credPath != "",
-			WebChatURL: "https://claude.ai/",
+			ID:             "claude-desktop",
+			Name:           "Claude Desktop / Claude Code",
+			ProviderID:     "claude",
+			Kind:           "cli-oauth",
+			Installed:      appPath != "" || cliPath != "" || credPath != "",
+			HasDesktopApp:  appPath != "",
+			DesktopAppPath: appPath,
+			CLIPath:        cliPath,
+			InstallHint:    "npm i -g @anthropic-ai/claude-code && claude",
+			WebChatURL:     "https://claude.ai/",
 		}
 		switch {
 		case cliPath != "" && (hasOAuth || claudeKey != ""):
 			det.Authenticated = true
 			det.AuthMode = "oauth-session"
+			det.BridgeMode = "cli-oauth"
+			if strings.Contains(cliPath, ".app/") || strings.Contains(cliPath, "Application Support/Claude") {
+				det.BridgeMode = "desktop-bundled-cli"
+			}
 			det.CanDirectConnect = true
 			det.SourcePath = cliPath
 			det.importedCmd = cliPath
+			det.importedKey = claudeKey
+			det.importedBaseURL = claudeBase
 			det.importedModel = claudeModel
-			det.Detail = "已检测到 Claude 本机登录态，免 API Key 直接复用对话与改代码"
+			det.Detail = fmt.Sprintf("✓ 已直连本机 Claude 引擎 (%s)，免 Key 复用登录态改代码", filepath.Base(cliPath))
 		case cliPath != "":
 			det.Authenticated = true
 			det.AuthMode = "oauth-session"
+			det.BridgeMode = "cli-oauth"
 			det.CanDirectConnect = true
 			det.SourcePath = cliPath
 			det.importedCmd = cliPath
-			det.Detail = "已检测到 Claude Code CLI，可直接调用本机授权会话"
+			det.Detail = fmt.Sprintf("✓ 已发现本机 Claude CLI (%s)，可直接调用或终端登录", cliPath)
 		case claudeKey != "":
 			det.Authenticated = true
 			det.AuthMode = "api-key"
+			det.BridgeMode = "desktop-config-key"
 			det.CanDirectConnect = true
 			det.SourcePath = filepath.Join(home, ".claude", "settings.json")
 			det.importedKey = claudeKey
 			det.importedBaseURL = claudeBase
 			det.importedModel = claudeModel
-			det.Detail = "已读取 ~/.claude/settings.json 授权配置"
+			det.Detail = "✓ 已同步本机 Anthropic / Claude 授权配置，支持原生 Claude API 直连"
 		case appPath != "":
 			det.AuthMode = "embedded-login"
+			det.BridgeMode = "desktop-app-handoff"
+			det.CanDirectConnect = true
 			det.SourcePath = appPath
-			det.Detail = "已安装 Claude Desktop（支持右侧「免Key登录」内嵌会话或安装 claude CLI 直连）"
+			det.Detail = "已检测到 Claude Desktop：可一键唤起客户端带入代码、使用右侧「免Key登录」，或安装 claude CLI 深度直连"
 		default:
 			det.AuthMode = "not-found"
-			det.Detail = "未检测到本机 Claude CLI / Desktop，可切换「免Key登录」登录 claude.ai"
+			det.BridgeMode = "not-found"
+			det.Detail = "未检测到本机 Claude CLI / Desktop，可点「免Key登录」登录 claude.ai 或安装 claude CLI"
 		}
 		apps = append(apps, det)
 	}
 
-	// 2. OpenAI Codex CLI & ChatGPT Desktop
+	// 2. OpenAI Codex Desktop / Codex CLI & ChatGPT Desktop
 	{
-		appPath := probeDesktopAppBundles([]string{"Codex.app", "ChatGPT.app"}, []string{`ChatGPT`, `OpenAI\ChatGPT`})
+		appPath := probeDesktopAppBundles([]string{"Codex.app", "ChatGPT.app"}, []string{`Programs\Codex`, `Codex`, `ChatGPT`, `OpenAI\ChatGPT`})
 		cliPath := findCLIPath("codex")
 		codexAuthPath := filepath.Join(home, ".codex", "auth.json")
+		codexCfgPath := filepath.Join(home, ".codex", "config.toml")
 		hasCodexOAuth := false
-		var codexKey string
+		var codexKey, codexModel string
 		if b, err := os.ReadFile(codexAuthPath); err == nil {
 			var ca struct {
 				OpenAIKey string                 `json:"OPENAI_API_KEY"`
@@ -257,52 +289,87 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 				if ca.Tokens != nil && len(ca.Tokens) > 0 {
 					hasCodexOAuth = true
 				}
-				if strings.Contains(strings.ToLower(ca.AuthMode), "chatgpt") {
+				if strings.Contains(strings.ToLower(ca.AuthMode), "chatgpt") || strings.Contains(strings.ToLower(ca.AuthMode), "oauth") {
 					hasCodexOAuth = true
 				}
 			}
 		}
+		if b, err := os.ReadFile(codexCfgPath); err == nil {
+			txt := string(b)
+			if m := reTomlModel.FindStringSubmatch(txt); len(m) > 1 {
+				codexModel = strings.TrimSpace(m[1])
+			}
+			if codexKey == "" {
+				if m := reTomlAPIKey.FindStringSubmatch(txt); len(m) > 1 {
+					codexKey = strings.TrimSpace(m[1])
+				}
+			}
+		}
+		if codexKey == "" {
+			codexKey = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+		}
 
 		det := DesktopAppDetection{
-			ID:         "codex-desktop",
-			Name:       "Codex / ChatGPT Desktop",
-			ProviderID: "codex",
-			Kind:       "cli-oauth",
-			Installed:  appPath != "" || cliPath != "" || hasCodexOAuth || codexKey != "",
-			WebChatURL: "https://chatgpt.com/",
+			ID:             "codex-desktop",
+			Name:           "Codex Desktop / OpenAI Codex",
+			ProviderID:     "codex",
+			Kind:           "cli-oauth",
+			Installed:      appPath != "" || cliPath != "" || hasCodexOAuth || codexKey != "",
+			HasDesktopApp:  appPath != "",
+			DesktopAppPath: appPath,
+			CLIPath:        cliPath,
+			InstallHint:    "npm i -g @openai/codex && codex login",
+			WebChatURL:     "https://chatgpt.com/",
 		}
 		switch {
 		case cliPath != "" && (hasCodexOAuth || codexKey != ""):
 			det.Authenticated = true
 			det.AuthMode = "oauth-session"
-			det.CanDirectConnect = true
-			det.SourcePath = codexAuthPath
-			det.importedCmd = cliPath
-			det.importedKey = codexKey
-			det.Detail = "已检测到 ~/.codex/auth.json 登录态，免 Key 复用 ChatGPT / Codex 账号直连"
-		case codexKey != "":
-			det.ProviderID = "openai-compat"
-			det.Kind = "config-key"
-			det.Authenticated = true
-			det.AuthMode = "api-key"
-			det.CanDirectConnect = true
-			det.SourcePath = codexAuthPath
-			det.importedKey = codexKey
-			det.Detail = "已从 ~/.codex/auth.json 检测到 OpenAI Key，一键同步即可使用"
-		case cliPath != "":
-			det.Authenticated = true
-			det.AuthMode = "oauth-session"
+			det.BridgeMode = "cli-oauth"
+			if strings.Contains(cliPath, "Codex.app") {
+				det.BridgeMode = "desktop-bundled-cli"
+			}
 			det.CanDirectConnect = true
 			det.SourcePath = cliPath
 			det.importedCmd = cliPath
-			det.Detail = "已检测到 Codex CLI，可直接复用本机登录会话"
+			det.importedKey = codexKey
+			det.importedModel = codexModel
+			if strings.Contains(cliPath, "Codex.app") {
+				det.Detail = "✓ 已自动直连 Codex.app 内置引擎 + ~/.codex/auth.json 免 Key 登录态！"
+			} else {
+				det.Detail = "✓ 已检测到 ~/.codex/auth.json 登录态，免 Key 复用 ChatGPT / Codex 账号直连"
+			}
+		case cliPath != "":
+			det.Authenticated = true
+			det.AuthMode = "oauth-session"
+			det.BridgeMode = "cli-oauth"
+			if strings.Contains(cliPath, "Codex.app") {
+				det.BridgeMode = "desktop-bundled-cli"
+			}
+			det.CanDirectConnect = true
+			det.SourcePath = cliPath
+			det.importedCmd = cliPath
+			det.importedModel = codexModel
+			det.Detail = fmt.Sprintf("✓ 已发现 Codex 引擎 (%s)，支持直接调用与终端 `codex login`", cliPath)
+		case codexKey != "":
+			det.Authenticated = true
+			det.AuthMode = "api-key"
+			det.BridgeMode = "desktop-config-key"
+			det.CanDirectConnect = true
+			det.SourcePath = codexAuthPath
+			det.importedKey = codexKey
+			det.importedModel = codexModel
+			det.Detail = "✓ 已同步本机 OpenAI / Codex Key，支持直接调用 GPT-5 / Codex 系列"
 		case appPath != "":
 			det.AuthMode = "embedded-login"
+			det.BridgeMode = "desktop-app-handoff"
+			det.CanDirectConnect = true
 			det.SourcePath = appPath
-			det.Detail = "已安装 ChatGPT / Codex Desktop，支持右侧「免Key登录」持久会话直连"
+			det.Detail = "已检测到 Codex / ChatGPT Desktop：可一键唤起客户端带入代码、使用右侧「免Key登录」，或运行 `codex login` 深度直连"
 		default:
 			det.AuthMode = "not-found"
-			det.Detail = "未检测到 Codex CLI，可安装 codex 或切换右侧「免Key登录」使用 ChatGPT"
+			det.BridgeMode = "not-found"
+			det.Detail = "未检测到 Codex Desktop/CLI，可安装 Codex 或点击「免Key登录」登录 ChatGPT"
 		}
 		apps = append(apps, det)
 	}
@@ -318,47 +385,75 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 			cliPath = findCLIPath("gemini")
 		}
 		oauthPath := pathExistsAny(
-			filepath.Join(home, ".gemini", "oauth_creds.json"),
 			filepath.Join(home, ".antigravity", "auth.json"),
+			filepath.Join(home, ".gemini", "oauth_creds.json"),
 			filepath.Join(home, ".gemini", "settings.json"),
+			filepath.Join(home, "Library", "Application Support", "Antigravity", "User", "globalStorage", "state.vscdb"),
 		)
 		hasOAuth := false
 		if oauthPath != "" {
-			if b, err := os.ReadFile(oauthPath); err == nil {
+			if strings.HasSuffix(oauthPath, ".vscdb") {
+				hasOAuth = true
+			} else if b, err := os.ReadFile(oauthPath); err == nil {
 				txt := string(b)
 				if strings.Contains(txt, "access_token") || strings.Contains(txt, "refresh_token") || strings.Contains(txt, "oauth") {
 					hasOAuth = true
 				}
 			}
 		}
+		geminiKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+		if geminiKey == "" {
+			geminiKey = strings.TrimSpace(os.Getenv("GOOGLE_API_KEY"))
+		}
 
 		det := DesktopAppDetection{
-			ID:         "antigravity-desktop",
-			Name:       "Antigravity / Gemini CLI",
-			ProviderID: "antigravity",
-			Kind:       "cli-oauth",
-			Installed:  appPath != "" || cliPath != "" || oauthPath != "",
-			WebChatURL: "https://gemini.google.com/",
+			ID:             "antigravity-desktop",
+			Name:           "Antigravity Desktop / CLI (agy)",
+			ProviderID:     "antigravity",
+			Kind:           "cli-oauth",
+			Installed:      appPath != "" || cliPath != "" || oauthPath != "" || geminiKey != "",
+			HasDesktopApp:  appPath != "",
+			DesktopAppPath: appPath,
+			CLIPath:        cliPath,
+			InstallHint:    "在 Antigravity 菜单执行 Install 'agy' command in PATH 或 npm i -g @google/gemini-cli",
+			WebChatURL:     "https://gemini.google.com/",
 		}
 		switch {
 		case cliPath != "":
 			det.Authenticated = true
 			det.AuthMode = "oauth-session"
+			det.BridgeMode = "cli-oauth"
+			if strings.Contains(cliPath, "Antigravity.app") {
+				det.BridgeMode = "desktop-bundled-cli"
+			}
 			det.CanDirectConnect = true
 			det.SourcePath = cliPath
 			det.importedCmd = cliPath
-			if hasOAuth {
-				det.Detail = "已检测到 Antigravity / Gemini 本机 OAuth 登录态，免 Key 直连"
+			det.importedKey = geminiKey
+			if strings.Contains(cliPath, "Antigravity.app") {
+				det.Detail = fmt.Sprintf("✓ 已自动直连 Antigravity.app 内置 CLI (%s)，免 Key 复用登录态", filepath.Base(cliPath))
+			} else if hasOAuth {
+				det.Detail = fmt.Sprintf("✓ 已检测到 Antigravity / Gemini (%s) 本机 OAuth 登录态，免 Key 直连", filepath.Base(cliPath))
 			} else {
-				det.Detail = "已检测到本机 CLI (" + filepath.Base(cliPath) + ")，可直接调用本机授权会话"
+				det.Detail = fmt.Sprintf("✓ 已发现本机 CLI (%s)，可直接调用本机授权会话", filepath.Base(cliPath))
 			}
+		case geminiKey != "":
+			det.Authenticated = true
+			det.AuthMode = "api-key"
+			det.BridgeMode = "desktop-config-key"
+			det.CanDirectConnect = true
+			det.importedKey = geminiKey
+			det.Detail = "✓ 已同步本机 Gemini API Key，支持直接调用 Gemini 2.5 / 3 系列"
 		case appPath != "":
 			det.AuthMode = "embedded-login"
+			det.BridgeMode = "desktop-app-handoff"
+			det.CanDirectConnect = true
 			det.SourcePath = appPath
-			det.Detail = "已安装 Antigravity Desktop（可在终端安装 agy CLI 或使用「免Key登录」）"
+			det.Detail = "已检测到 Antigravity Desktop：支持一键在 Antigravity 中打开当前工程并带入代码，或安装 agy / gemini CLI 深度直连"
 		default:
 			det.AuthMode = "not-found"
-			det.Detail = "未检测到 agy / gemini CLI"
+			det.BridgeMode = "not-found"
+			det.Detail = "未检测到 Antigravity Desktop / agy / gemini CLI"
 		}
 		apps = append(apps, det)
 	}
@@ -373,6 +468,8 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 			ProviderID:       "lmstudio",
 			Kind:             "local-server",
 			Installed:        appPath != "" || running,
+			HasDesktopApp:    appPath != "",
+			DesktopAppPath:   appPath,
 			Authenticated:    running,
 			CanDirectConnect: running,
 			SourcePath:       appPath,
@@ -380,12 +477,15 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 		}
 		if running {
 			det.AuthMode = "local-api"
-			det.Detail = fmt.Sprintf("LM Studio 本地服务运行中（发现 %d 个模型），免 Key 直连", len(models))
+			det.BridgeMode = "local-server"
+			det.Detail = fmt.Sprintf("✓ LM Studio 本地服务运行中（发现 %d 个模型），免 Key 直连", len(models))
 		} else if appPath != "" {
 			det.AuthMode = "not-found"
+			det.BridgeMode = "desktop-app-handoff"
 			det.Detail = "已安装 LM Studio，启动 Local Server (1234 端口) 即可免 Key 直连"
 		} else {
 			det.AuthMode = "not-found"
+			det.BridgeMode = "not-found"
 			det.Detail = "未检测到 LM Studio 本地服务"
 		}
 		apps = append(apps, det)
@@ -402,6 +502,9 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 			ProviderID:       "ollama",
 			Kind:             "local-server",
 			Installed:        appPath != "" || cliPath != "" || running,
+			HasDesktopApp:    appPath != "",
+			DesktopAppPath:   appPath,
+			CLIPath:          cliPath,
 			Authenticated:    running,
 			CanDirectConnect: running,
 			SourcePath:       pathExistsAny(appPath, cliPath),
@@ -409,12 +512,15 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 		}
 		if running {
 			det.AuthMode = "local-api"
-			det.Detail = fmt.Sprintf("Ollama 本地服务运行中（已加载 %d 个模型），免 Key 直连", len(models))
+			det.BridgeMode = "local-server"
+			det.Detail = fmt.Sprintf("✓ Ollama 本地服务运行中（已加载 %d 个模型），免 Key 直连", len(models))
 		} else if det.Installed {
 			det.AuthMode = "not-found"
+			det.BridgeMode = "desktop-app-handoff"
 			det.Detail = "已安装 Ollama，启动后自动免 Key 连接"
 		} else {
 			det.AuthMode = "not-found"
+			det.BridgeMode = "not-found"
 			det.Detail = "未检测到本机 Ollama 服务"
 		}
 		apps = append(apps, det)
@@ -450,9 +556,10 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 						Installed:        true,
 						Authenticated:    true,
 						AuthMode:         "api-key",
+						BridgeMode:       "desktop-config-key",
 						CanDirectConnect: true,
 						SourcePath:       contPath,
-						Detail:           "已从 ~/.continue/config.json 识别有效模型配置，可一键同步",
+						Detail:           "✓ 已从 ~/.continue/config.json 识别有效模型配置，可一键同步",
 						importedKey:      strings.TrimSpace(cm.APIKey),
 						importedBaseURL:  strings.TrimSpace(cm.APIBase),
 						importedModel:    strings.TrimSpace(cm.Model),
@@ -478,9 +585,10 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 							Installed:        true,
 							Authenticated:    true,
 							AuthMode:         "api-key",
+							BridgeMode:       "desktop-config-key",
 							CanDirectConnect: true,
 							SourcePath:       "~/.zshrc (" + ev + ")",
-							Detail:           fmt.Sprintf("已从本机 Shell 环境变量 %s 发现配置，可一键同步", ev),
+							Detail:           fmt.Sprintf("✓ 已从本机 Shell 环境变量 %s 发现配置，可一键同步", ev),
 							importedKey:      val,
 						})
 						break
@@ -490,8 +598,7 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 		}
 	}
 
-	// 7. Popular Chinese & Global Consumer Desktop Apps (Doubao / DeepSeek / Kimi / MiniMax / Cherry Studio)
-	// Their Electron/native cookies are OS-encrypted; MASTERBRAIN detects installation and offers persistent 1-click "免Key登录" right inside the AI sidebar!
+	// 7. Popular Chinese & Global Consumer Desktop Apps (Doubao / DeepSeek / Kimi / MiniMax)
 	webDesktopSpecs := []struct {
 		id         string
 		name       string
@@ -513,14 +620,18 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 			ProviderID:       spec.providerID,
 			Kind:             "desktop-web",
 			Installed:        appPath != "",
+			HasDesktopApp:    appPath != "",
+			DesktopAppPath:   appPath,
 			Authenticated:    false,
 			AuthMode:         "embedded-login",
+			BridgeMode:       "embedded-web",
 			SourcePath:       appPath,
 			CanDirectConnect: true,
 			WebChatURL:       spec.webURL,
 		}
 		if appPath != "" {
-			det.Detail = "已检测到本机桌面客户端 · 点击「免Key登录」在右侧栏持久化登录，支持一键发送当前代码"
+			det.BridgeMode = "desktop-app-handoff"
+			det.Detail = "已检测到本机桌面客户端 · 支持一键唤起或右侧栏「免Key登录」持久对话"
 		} else {
 			det.Detail = "支持右侧栏「免Key登录」直接登录官方账号，免 API Key 持久化对话"
 		}
@@ -533,6 +644,10 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 func mapExternalProviderID(provider, baseURL, title string) string {
 	hay := strings.ToLower(provider + " " + baseURL + " " + title)
 	switch {
+	case strings.Contains(hay, "anthropic") || strings.Contains(hay, "claude"):
+		return "anthropic"
+	case strings.Contains(hay, "gemini") || strings.Contains(hay, "generativelanguage"):
+		return "gemini"
 	case strings.Contains(hay, "deepseek"):
 		return "deepseek"
 	case strings.Contains(hay, "volces") || strings.Contains(hay, "doubao") || strings.Contains(hay, "ark"):
@@ -559,8 +674,50 @@ func mapExternalProviderID(provider, baseURL, title string) string {
 	return ""
 }
 
-// SyncDesktopAuth automatically imports all discovered local CLI OAuth sessions, local desktop servers,
-// and documented config keys into MASTERBRAIN's AI providers without requiring manual API key copy-paste.
+// LaunchDesktopApp opens an installed local AI desktop application (Claude.app / Codex.app / Antigravity.app / etc.),
+// optionally targeting the current workspace directory for IDE-aware apps like Antigravity or Codex.
+func (m *Manager) LaunchDesktopApp(appID, workspacePath string) (string, error) {
+	apps := m.DiscoverDesktopApps()
+	var target *DesktopAppDetection
+	for i := range apps {
+		if apps[i].ID == appID || apps[i].ProviderID == appID {
+			if apps[i].DesktopAppPath != "" {
+				target = &apps[i]
+				break
+			}
+		}
+	}
+	if target == nil || target.DesktopAppPath == "" {
+		return "", errors.New("未在本机检测到对应的桌面客户端应用，请使用右侧「免Key登录」或安装对应 Desktop/CLI")
+	}
+	if os.Getenv("MASTERBRAIN_E2E_CLEAN_BOOT") == "1" {
+		return target.DesktopAppPath, nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		args := []string{"-a", target.DesktopAppPath}
+		if workspacePath != "" && (target.ProviderID == "antigravity" || target.ProviderID == "codex") {
+			if st, err := os.Stat(workspacePath); err == nil && st.IsDir() {
+				args = append(args, workspacePath)
+			}
+		}
+		if err := exec.Command("open", args...).Start(); err != nil {
+			return "", err
+		}
+	case "windows":
+		if err := exec.Command("cmd.exe", "/C", "start", "", target.DesktopAppPath).Start(); err != nil {
+			return "", err
+		}
+	default:
+		if err := exec.Command("xdg-open", target.DesktopAppPath).Start(); err != nil {
+			return "", err
+		}
+	}
+	return target.DesktopAppPath, nil
+}
+
+// SyncDesktopAuth automatically imports all discovered local CLI OAuth sessions, desktop-bundled CLIs,
+// local desktop servers, and documented config keys into MASTERBRAIN's AI providers without requiring manual API key copy-paste.
 func (m *Manager) SyncDesktopAuth() DesktopSyncResult {
 	apps := m.DiscoverDesktopApps()
 	syncedItems := []string{}
@@ -570,6 +727,22 @@ func (m *Manager) SyncDesktopAuth() DesktopSyncResult {
 	byID := map[string]*ProviderConfig{}
 	for i := range m.providers {
 		byID[m.providers[i].ID] = &m.providers[i]
+	}
+
+	syncKeyMirror := func(targetID, key, baseURL, label string) {
+		if key == "" {
+			return
+		}
+		if p2, ok := byID[targetID]; ok && strings.TrimSpace(p2.APIKey) == "" {
+			p2.APIKey = key
+			if baseURL != "" && (targetID == "openai-compat" || targetID == "anthropic") {
+				p2.BaseURL = baseURL
+			}
+			p2.Detected = true
+			p2.AuthSource = "desktop-config"
+			syncedItems = append(syncedItems, label)
+			changed = true
+		}
 	}
 
 	for _, app := range apps {
@@ -585,30 +758,33 @@ func (m *Manager) SyncDesktopAuth() DesktopSyncResult {
 			p.Detected = true
 			if app.importedCmd != "" {
 				p.DetectedPath = app.importedCmd
-				if p.Command == "" {
-					p.Command = app.importedCmd
-				}
+				p.Command = app.importedCmd
 			}
 			p.AuthSource = "desktop-oauth"
-			if app.importedModel != "" && p.Model == "" {
+			if app.BridgeMode == "desktop-bundled-cli" {
+				p.AuthSource = "desktop-bundled"
+			}
+			if app.importedModel != "" {
 				p.Model = app.importedModel
+				p.PresetModels = dedupeKeepOrder([]string{app.importedModel}, p.PresetModels)
 			}
-			// Also sync OpenAI API Key from ~/.codex/auth.json into openai-compat if present
-			if app.importedKey != "" {
-				if oai, ok2 := byID["openai-compat"]; ok2 && strings.TrimSpace(oai.APIKey) == "" {
-					oai.APIKey = app.importedKey
-					oai.Detected = true
-					oai.AuthSource = "desktop-config"
-					syncedItems = append(syncedItems, "OpenAI (来自 ~/.codex/auth.json)")
-				}
+			if app.importedKey != "" && strings.TrimSpace(p.APIKey) == "" {
+				p.APIKey = app.importedKey
 			}
-			syncedItems = append(syncedItems, app.Name+" (本机免 Key 登录态)")
+			if app.ProviderID == "codex" {
+				syncKeyMirror("openai-compat", app.importedKey, "", "OpenAI API (来自 ~/.codex/auth.json)")
+			} else if app.ProviderID == "claude" {
+				syncKeyMirror("anthropic", app.importedKey, app.importedBaseURL, "Anthropic API (来自 ~/.claude/settings.json)")
+			} else if app.ProviderID == "antigravity" {
+				syncKeyMirror("gemini", app.importedKey, "", "Gemini API (来自本机环境)")
+			}
+			syncedItems = append(syncedItems, app.Name+" (本机免 Key 直连)")
 			changed = true
 		case "api-key":
 			if app.importedKey != "" {
 				if strings.TrimSpace(p.APIKey) == "" {
 					p.APIKey = app.importedKey
-					if app.importedBaseURL != "" && p.ID == "openai-compat" {
+					if app.importedBaseURL != "" && (p.ID == "openai-compat" || p.ID == "anthropic" || p.ID == "claude") {
 						p.BaseURL = app.importedBaseURL
 					}
 					if app.importedModel != "" && p.Model == "" {
@@ -619,13 +795,20 @@ func (m *Manager) SyncDesktopAuth() DesktopSyncResult {
 					syncedItems = append(syncedItems, app.Name)
 					changed = true
 				}
+				if app.ProviderID == "claude" {
+					syncKeyMirror("anthropic", app.importedKey, app.importedBaseURL, "Anthropic Claude API")
+				} else if app.ProviderID == "codex" {
+					syncKeyMirror("openai-compat", app.importedKey, "", "OpenAI API")
+				} else if app.ProviderID == "antigravity" {
+					syncKeyMirror("gemini", app.importedKey, "", "Google Gemini API")
+				}
 			}
 		case "local-api":
 			p.Detected = true
 			p.AuthSource = "local"
 			if len(app.Models) > 0 {
-				p.PresetModels = app.Models
-				if p.Model == "" {
+				p.PresetModels = dedupeKeepOrder(app.Models, p.PresetModels)
+				if p.Model == "" || p.Model == "local-model" {
 					p.Model = app.Models[0]
 				}
 			}
@@ -641,9 +824,9 @@ func (m *Manager) SyncDesktopAuth() DesktopSyncResult {
 	copy(providersOut, m.providers)
 	m.mu.Unlock()
 
-	summary := "已扫描本机桌面应用：可直接点击下方「免Key登录」在右侧栏持久化登录任意 AI 账号"
+	summary := "已扫描本机桌面应用：支持直接唤起已安装客户端、或点击「免Key登录」在右侧栏持久化登录"
 	if len(syncedItems) > 0 {
-		summary = fmt.Sprintf("已自动同步 %d 项本机桌面/CLI 授权：%s", len(syncedItems), strings.Join(syncedItems, " · "))
+		summary = fmt.Sprintf("✓ 已自动同步 %d 项本机桌面/CLI 授权：%s", len(syncedItems), strings.Join(dedupeKeepOrder(syncedItems), " · "))
 	}
 	return DesktopSyncResult{
 		OK:          true,

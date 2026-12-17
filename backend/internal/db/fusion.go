@@ -40,18 +40,41 @@ type SQLSafetyReport struct {
 
 var (
 	reJDBCURL    = regexp.MustCompile(`jdbc:(postgresql|postgres|mysql|mariadb|sqlite):([^\s"'` + "`" + `]+)`)
-	reURIURL     = regexp.MustCompile(`(?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|mariadb(?:\+\w+)?|sqlite)://[^\s"'` + "`" + `]+`)
+	reURIURL     = regexp.MustCompile(`(?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|mariadb(?:\+\w+)?|sqlite|rediss?|elasticsearch|es)://[^\s"'` + "`" + `]+`)
 	reSQLiteFile = regexp.MustCompile(`sqlite:///([^\s"'` + "`" + `]+)`)
 	rePropUser   = regexp.MustCompile(`(?im)(?:spring\.datasource\.username|username|db_user|postgres_user|mysql_user)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
 	rePropPass   = regexp.MustCompile(`(?im)(?:spring\.datasource\.password|password|db_pass(?:word)?|postgres_password|mysql_password|mysql_root_password)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
+	reRedisHost  = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.host|redis_host)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
+	reRedisPort  = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.port|redis_port)\s*[:=]\s*["']?(\d+)["']?`)
+	reRedisPass  = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.password|redis_password)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
+	reRedisDB    = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.database|redis_db)\s*[:=]\s*["']?(\d+)["']?`)
+	reESURI      = regexp.MustCompile(`(?im)(?:spring\.elasticsearch\.uris|elasticsearch_url|es_url|opensearch_url)\s*[:=]\s*["']?(https?://[^\s"'#,]+)["']?`)
 	reSkipDirs   = map[string]bool{
 		".git": true, "node_modules": true, "target": true, "dist": true,
 		"build": true, ".venv": true, "venv": true, "__pycache__": true, ".idea": true,
 	}
 )
 
+func driverPriority(drv string) int {
+	switch normalizeDriver(drv) {
+	case "mysql":
+		return 0
+	case "redis":
+		return 1
+	case "elasticsearch":
+		return 2
+	case "postgres":
+		return 3
+	case "sqlite":
+		return 4
+	default:
+		return 5
+	}
+}
+
 // AutoDiscoverProject scans a workspace for Spring Boot configs, .env files,
-// docker-compose services, and local SQLite files to build zero-friction DB connections.
+// docker-compose services, and local SQLite files to build zero-friction DB connections
+// (MySQL, Redis, Elasticsearch, PostgreSQL, SQLite — ordered with MySQL first).
 func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]DiscoveredDatasource, error) {
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return []DiscoveredDatasource{}, nil
@@ -59,10 +82,17 @@ func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]Di
 	var found []DiscoveredDatasource
 	seen := map[string]bool{}
 	addUnique := func(source string, cfg ConnectionConfig) {
-		if cfg.Driver == "" || cfg.Database == "" {
+		cfg.Driver = normalizeDriver(cfg.Driver)
+		if cfg.Driver == "" {
 			return
 		}
-		key := fmt.Sprintf("%s|%s|%d|%s", strings.ToLower(cfg.Driver), cfg.Host, cfg.Port, cfg.Database)
+		if cfg.Driver != "redis" && cfg.Driver != "elasticsearch" && cfg.Database == "" {
+			return
+		}
+		if cfg.Port == 0 {
+			cfg.Port = defaultPortForDriver(cfg.Driver)
+		}
+		key := fmt.Sprintf("%s|%s|%d|%s", cfg.Driver, cfg.Host, cfg.Port, cfg.Database)
 		if seen[key] {
 			return
 		}
@@ -135,10 +165,41 @@ func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]Di
 			addUnique(rel, cfg)
 		}
 
-		// Parse standard DB URIs (DATABASE_URL, SQLALCHEMY_DATABASE_URI, etc.)
+		// Parse standard DB URIs (DATABASE_URL, REDIS_URL, ELASTICSEARCH_URL, SQLALCHEMY_DATABASE_URI, etc.)
 		for _, uri := range reURIURL.FindAllString(content, -1) {
 			if cfg, ok := parseDBURI(uri, workspaceRoot, rel); ok {
 				addUnique(rel, cfg)
+			}
+		}
+
+		// Parse Spring / .env Redis host/port/password keys
+		if rHost := firstSubmatch(reRedisHost, content); rHost != "" && !strings.HasPrefix(rHost, "${") {
+			rPort := 6379
+			if rp := firstSubmatch(reRedisPort, content); rp != "" {
+				if p, err := strconv.Atoi(rp); err == nil {
+					rPort = p
+				}
+			}
+			rPass := firstSubmatch(reRedisPass, content)
+			if strings.HasPrefix(rPass, "${") {
+				rPass = ""
+			}
+			rDB := nonEmpty(firstSubmatch(reRedisDB, content), "0")
+			addUnique(rel, ConnectionConfig{
+				Name:     fmt.Sprintf("Redis · %s:%d (%s)", rHost, rPort, name),
+				Driver:   "redis",
+				Host:     rHost,
+				Port:     rPort,
+				Database: rDB,
+				Password: rPass,
+			})
+		}
+
+		// Parse Spring / .env Elasticsearch URIs
+		for _, mES := range reESURI.FindAllStringSubmatch(content, -1) {
+			if cfg, err := ParseConnectionURL(mES[1]); err == nil && cfg.Driver == "elasticsearch" {
+				cfg.Name = fmt.Sprintf("Elasticsearch · %s:%d (%s)", cfg.Host, cfg.Port, name)
+				addUnique(rel, *cfg)
 			}
 		}
 
@@ -155,7 +216,7 @@ func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]Di
 			})
 		}
 
-		// Parse docker-compose postgres/mysql/mariadb blocks
+		// Parse docker-compose mysql/redis/elasticsearch/postgres blocks
 		if isCompose {
 			for _, cfg := range parseDockerComposeDBs(content) {
 				addUnique(rel, cfg)
@@ -164,16 +225,25 @@ func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]Di
 		return nil
 	})
 
+	// Always sort with MySQL #1, then Redis, Elasticsearch, PostgreSQL, SQLite
+	for i := 0; i < len(found); i++ {
+		for j := i + 1; j < len(found); j++ {
+			if driverPriority(found[j].Config.Driver) < driverPriority(found[i].Config.Driver) {
+				found[i], found[j] = found[j], found[i]
+			}
+		}
+	}
+
 	if autoSave && len(found) > 0 {
 		existing := m.ListConnections()
 		existsKey := map[string]bool{}
 		for _, c := range existing {
-			k := fmt.Sprintf("%s|%s|%d|%s", strings.ToLower(c.Driver), c.Host, c.Port, c.Database)
+			k := fmt.Sprintf("%s|%s|%d|%s", normalizeDriver(c.Driver), c.Host, c.Port, c.Database)
 			existsKey[k] = true
 		}
 		for i := range found {
 			c := found[i].Config
-			k := fmt.Sprintf("%s|%s|%d|%s", strings.ToLower(c.Driver), c.Host, c.Port, c.Database)
+			k := fmt.Sprintf("%s|%s|%d|%s", normalizeDriver(c.Driver), c.Host, c.Port, c.Database)
 			if !existsKey[k] {
 				if saved, err := m.SaveConnection(c); err == nil {
 					found[i].Config = saved
@@ -266,13 +336,23 @@ func parseDBURI(raw, workspaceRoot, source string) (ConnectionConfig, bool) {
 	baseScheme := strings.Split(scheme, "+")[0]
 	var drv string
 	var defaultPort int
+	sslMode := "disable"
 	switch baseScheme {
-	case "postgres", "postgresql":
-		drv = "postgres"
-		defaultPort = 5432
 	case "mysql", "mariadb":
 		drv = "mysql"
 		defaultPort = 3306
+	case "redis", "rediss":
+		drv = "redis"
+		defaultPort = 6379
+		if baseScheme == "rediss" {
+			sslMode = "require"
+		}
+	case "elasticsearch", "es", "opensearch":
+		drv = "elasticsearch"
+		defaultPort = 9200
+	case "postgres", "postgresql":
+		drv = "postgres"
+		defaultPort = 5432
 	case "sqlite":
 		p := strings.TrimPrefix(u.Path, "/")
 		if strings.HasPrefix(raw, "sqlite:////") {
@@ -298,7 +378,9 @@ func parseDBURI(raw, workspaceRoot, source string) (ConnectionConfig, bool) {
 		}
 	}
 	dbName := strings.TrimPrefix(u.Path, "/")
-	if dbName == "" {
+	if drv == "redis" && dbName == "" {
+		dbName = "0"
+	} else if drv != "redis" && drv != "elasticsearch" && dbName == "" {
 		return ConnectionConfig{}, false
 	}
 	user := ""
@@ -307,27 +389,78 @@ func parseDBURI(raw, workspaceRoot, source string) (ConnectionConfig, bool) {
 		user = u.User.Username()
 		pass, _ = u.User.Password()
 	}
+	host := nonEmpty(u.Hostname(), "127.0.0.1")
+	label := fmt.Sprintf("%s (%s · %s)", nonEmpty(dbName, host), drv, filepath.Base(source))
+	if drv == "redis" {
+		label = fmt.Sprintf("Redis · %s:%d/db%d (%s)", host, port, parseRedisDBIndex(dbName), filepath.Base(source))
+	} else if drv == "elasticsearch" {
+		label = fmt.Sprintf("Elasticsearch · %s:%d (%s)", host, port, filepath.Base(source))
+	}
 	return ConnectionConfig{
-		Name:     fmt.Sprintf("%s (%s · %s)", dbName, drv, filepath.Base(source)),
+		Name:     label,
 		Driver:   drv,
-		Host:     nonEmpty(u.Hostname(), "127.0.0.1"),
+		Host:     host,
 		Port:     port,
 		Database: dbName,
 		Username: user,
 		Password: pass,
-		SSLMode:  "disable",
+		SSLMode:  sslMode,
 	}, true
 }
 
 func parseDockerComposeDBs(content string) []ConnectionConfig {
 	var out []ConnectionConfig
 	lower := strings.ToLower(content)
-	rePort := regexp.MustCompile(`["']?(\d{4,5}):(5432|3306)["']?`)
-	portMap := map[string]int{"5432": 5432, "3306": 3306}
+	rePort := regexp.MustCompile(`["']?(\d{4,5}):(3306|6379|9200|5432)["']?`)
+	portMap := map[string]int{"3306": 3306, "6379": 6379, "9200": 9200, "5432": 5432}
 	for _, m := range rePort.FindAllStringSubmatch(content, -1) {
 		if p, err := strconv.Atoi(m[1]); err == nil {
 			portMap[m[2]] = p
 		}
+	}
+	// MySQL first!
+	if strings.Contains(lower, "image: mysql") || strings.Contains(lower, "image: mariadb") || strings.Contains(lower, "mysql_database") {
+		dbName := firstSubmatch(regexp.MustCompile(`(?i)(?:MYSQL|MARIADB)_DATABASE\s*[:=]\s*["']?([^\s"'#]+)`), content)
+		user := firstSubmatch(regexp.MustCompile(`(?i)(?:MYSQL|MARIADB)_USER\s*[:=]\s*["']?([^\s"'#]+)`), content)
+		pass := firstSubmatch(regexp.MustCompile(`(?i)(?:MYSQL|MARIADB)_(?:ROOT_)?PASSWORD\s*[:=]\s*["']?([^\s"'#]+)`), content)
+		if dbName == "" {
+			dbName = "app"
+		}
+		out = append(out, ConnectionConfig{
+			Name:     dbName + " (Docker MySQL)",
+			Driver:   "mysql",
+			Host:     "127.0.0.1",
+			Port:     portMap["3306"],
+			Database: dbName,
+			Username: nonEmpty(user, "root"),
+			Password: pass,
+		})
+	}
+	if strings.Contains(lower, "image: redis") || strings.Contains(lower, "image: \"redis") || strings.Contains(lower, "image: bitnami/redis") {
+		pass := firstSubmatch(regexp.MustCompile(`(?i)(?:REDIS_PASSWORD|--requirepass)\s*[:=\s]\s*["']?([^\s"'#]+)`), content)
+		out = append(out, ConnectionConfig{
+			Name:     fmt.Sprintf("Redis · 127.0.0.1:%d (Docker)", portMap["6379"]),
+			Driver:   "redis",
+			Host:     "127.0.0.1",
+			Port:     portMap["6379"],
+			Database: "0",
+			Password: pass,
+		})
+	}
+	if strings.Contains(lower, "elasticsearch") || strings.Contains(lower, "opensearch") {
+		pass := firstSubmatch(regexp.MustCompile(`(?i)ELASTIC_PASSWORD\s*[:=]\s*["']?([^\s"'#]+)`), content)
+		user := ""
+		if pass != "" {
+			user = "elastic"
+		}
+		out = append(out, ConnectionConfig{
+			Name:     fmt.Sprintf("Elasticsearch · 127.0.0.1:%d (Docker)", portMap["9200"]),
+			Driver:   "elasticsearch",
+			Host:     "127.0.0.1",
+			Port:     portMap["9200"],
+			Username: user,
+			Password: pass,
+		})
 	}
 	if strings.Contains(lower, "image: postgres") || strings.Contains(lower, "image: \"postgres") || strings.Contains(lower, "postgres_db") {
 		dbName := firstSubmatch(regexp.MustCompile(`(?i)POSTGRES_DB\s*[:=]\s*["']?([^\s"'#]+)`), content)
@@ -345,23 +478,6 @@ func parseDockerComposeDBs(content string) []ConnectionConfig {
 			Username: nonEmpty(user, "postgres"),
 			Password: pass,
 			SSLMode:  "disable",
-		})
-	}
-	if strings.Contains(lower, "image: mysql") || strings.Contains(lower, "image: mariadb") || strings.Contains(lower, "mysql_database") {
-		dbName := firstSubmatch(regexp.MustCompile(`(?i)(?:MYSQL|MARIADB)_DATABASE\s*[:=]\s*["']?([^\s"'#]+)`), content)
-		user := firstSubmatch(regexp.MustCompile(`(?i)(?:MYSQL|MARIADB)_USER\s*[:=]\s*["']?([^\s"'#]+)`), content)
-		pass := firstSubmatch(regexp.MustCompile(`(?i)(?:MYSQL|MARIADB)_(?:ROOT_)?PASSWORD\s*[:=]\s*["']?([^\s"'#]+)`), content)
-		if dbName == "" {
-			dbName = "app"
-		}
-		out = append(out, ConnectionConfig{
-			Name:     dbName + " (Docker MySQL)",
-			Driver:   "mysql",
-			Host:     "127.0.0.1",
-			Port:     portMap["3306"],
-			Database: dbName,
-			Username: nonEmpty(user, "root"),
-			Password: pass,
 		})
 	}
 	return out
@@ -860,6 +976,12 @@ func CheckSQLSafety(query string) SQLSafetyReport {
 	}
 	if regexp.MustCompile(`^\s*UPDATE\b`).MatchString(upper) && !strings.Contains(upper, "WHERE") {
 		return SQLSafetyReport{Dangerous: true, Reason: "UPDATE without WHERE clause will modify every row"}
+	}
+	if regexp.MustCompile(`\b(FLUSHALL|FLUSHDB)\b`).MatchString(upper) {
+		return SQLSafetyReport{Dangerous: true, Reason: "Destructive Redis FLUSHALL / FLUSHDB command will wipe keys"}
+	}
+	if regexp.MustCompile(`(?m)^\s*DELETE\s+/[^\s]+`).MatchString(upper) {
+		return SQLSafetyReport{Dangerous: true, Reason: "Destructive Elasticsearch DELETE request detected"}
 	}
 	return SQLSafetyReport{Dangerous: false}
 }

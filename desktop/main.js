@@ -50,9 +50,12 @@ app.commandLine.appendSwitch(
     'CalculateNativeWinOcclusion',
   ].join(',')
 );
-// 3. Tight disk & media caches (local loopback server needs minimal cache)
+// 3. Tight disk, media, raster & Skia tile caches (local loopback server needs minimal cache)
 app.commandLine.appendSwitch('disk-cache-size', '4194304');
 app.commandLine.appendSwitch('media-cache-size', '1048576');
+app.commandLine.appendSwitch('num-raster-threads', '1');
+app.commandLine.appendSwitch('enable-low-end-device-mode');
+app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
 function resolveCoreBinary() {
   const isWin = process.platform === 'win32';
@@ -127,9 +130,17 @@ function buildAugmentedEnv() {
       '/opt/homebrew/sbin',
       '/usr/local/bin',
       '/opt/antigravity/bin',
+      '/Applications/Antigravity.app/Contents/Resources/app/bin',
+      path.join(home, 'Applications', 'Antigravity.app', 'Contents', 'Resources', 'app', 'bin'),
+      '/Applications/Codex.app/Contents/Resources',
+      path.join(home, 'Applications', 'Codex.app', 'Contents', 'Resources'),
       path.join(home, '.antigravity', 'bin'),
+      path.join(home, '.claude', 'local'),
       path.join(home, '.local', 'bin'),
       path.join(home, '.npm-global', 'bin'),
+      path.join(home, 'Library', 'pnpm'),
+      path.join(home, '.local', 'share', 'pnpm'),
+      path.join(home, '.yarn', 'bin'),
       path.join(home, '.volta', 'bin'),
       path.join(home, '.bun', 'bin'),
       path.join(home, '.cargo', 'bin'),
@@ -148,7 +159,7 @@ function buildAugmentedEnv() {
       const nvmDir = path.join(home, '.nvm', 'versions', 'node');
       if (fs.existsSync(nvmDir)) {
         const versions = fs.readdirSync(nvmDir).sort().reverse();
-        if (versions.length > 0) extras.push(path.join(nvmDir, versions[0], 'bin'));
+        for (const v of versions) extras.push(path.join(nvmDir, v, 'bin'));
       }
     } catch {}
     if (!env.LANG) env.LANG = 'en_US.UTF-8';
@@ -496,6 +507,9 @@ function createWindow() {
     setTimeout(async () => {
       try {
         await session.defaultSession.clearCache();
+        if (typeof session.defaultSession.clearCodeCaches === 'function') {
+          await session.defaultSession.clearCodeCaches({});
+        }
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('jetlite:trim-renderer');
           await mainWindow.webContents
@@ -673,8 +687,27 @@ ipcMain.handle('ai:openPersistentWebSession', async (_event, payload) => {
       nodeIntegration: false,
     },
   });
-  const ua = win.webContents.getUserAgent().replace(/Electron\/[^\s]+\s?/g, '').replace(/MASTERBRAIN\/[^\s]+\s?/g, '');
-  win.webContents.setUserAgent(ua);
+  win.webContents.setUserAgent(CLEAN_CHROME_UA);
+  win.webContents.setWindowOpenHandler(({ url: popupUrl }) => {
+    if (!/^https?:\/\//i.test(popupUrl)) return { action: 'deny' };
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: {
+        width: 560,
+        height: 740,
+        autoHideMenuBar: true,
+        backgroundColor: '#0a0e16',
+        webPreferences: {
+          partition: 'persist:masterbrain-ai-web',
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      },
+    };
+  });
+  win.webContents.on('did-create-window', (childWin) => {
+    try { childWin.webContents.setUserAgent(CLEAN_CHROME_UA); } catch {}
+  });
   win.loadURL(url);
   win.on('closed', () => persistentAiWins.delete(key));
   persistentAiWins.set(key, win);
@@ -710,6 +743,45 @@ ipcMain.handle('update:quitAndInstall', () => {
     setTimeout(() => app.quit(), 120);
   }
   return { ok: true };
+});
+
+const CLEAN_CHROME_UA =
+  process.platform === 'darwin'
+    ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+    : process.platform === 'win32'
+      ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+      : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+app.on('web-contents-created', (_event, contents) => {
+  if (contents.getType() === 'webview') {
+    try {
+      contents.setUserAgent(CLEAN_CHROME_UA);
+    } catch {}
+    contents.setWindowOpenHandler(({ url }) => {
+      if (!/^https?:\/\//i.test(url)) {
+        return { action: 'deny' };
+      }
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 560,
+          height: 740,
+          autoHideMenuBar: true,
+          backgroundColor: '#0a0e16',
+          webPreferences: {
+            partition: 'persist:masterbrain-ai-web',
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        },
+      };
+    });
+    contents.on('did-create-window', (childWin) => {
+      try {
+        childWin.webContents.setUserAgent(CLEAN_CHROME_UA);
+      } catch {}
+    });
+  }
 });
 
 app.on('open-file', (event, filePath) => {

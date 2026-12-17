@@ -117,6 +117,38 @@ func (m *Manager) ListConnections() []ConnectionConfig {
 	return out
 }
 
+func normalizeDriver(drv string) string {
+	switch strings.ToLower(strings.TrimSpace(drv)) {
+	case "mysql", "mariadb":
+		return "mysql"
+	case "redis", "rediss":
+		return "redis"
+	case "elasticsearch", "es", "elastic", "opensearch":
+		return "elasticsearch"
+	case "postgres", "postgresql", "pg", "pgx":
+		return "postgres"
+	case "sqlite", "sqlite3":
+		return "sqlite"
+	default:
+		return strings.ToLower(strings.TrimSpace(drv))
+	}
+}
+
+func defaultPortForDriver(drv string) int {
+	switch normalizeDriver(drv) {
+	case "mysql":
+		return 3306
+	case "redis":
+		return 6379
+	case "elasticsearch":
+		return 9200
+	case "postgres":
+		return 5432
+	default:
+		return 0
+	}
+}
+
 func (m *Manager) SaveConnection(cfg ConnectionConfig) (ConnectionConfig, error) {
 	if strings.TrimSpace(cfg.Driver) == "" {
 		if strings.TrimSpace(cfg.Host) != "" {
@@ -125,9 +157,30 @@ func (m *Manager) SaveConnection(cfg ConnectionConfig) (ConnectionConfig, error)
 			cfg.Driver = "sqlite"
 		}
 	}
+	cfg.Driver = normalizeDriver(cfg.Driver)
+	if cfg.Port == 0 {
+		cfg.Port = defaultPortForDriver(cfg.Driver)
+	}
+	if cfg.Driver == "redis" && strings.TrimSpace(cfg.Database) == "" {
+		cfg.Database = "0"
+	}
 	if strings.TrimSpace(cfg.Name) == "" {
-		if cfg.Database != "" {
+		if cfg.Driver == "redis" {
+			host := cfg.Host
+			if host == "" {
+				host = "127.0.0.1"
+			}
+			cfg.Name = fmt.Sprintf("Redis · %s:%d/db%d", host, cfg.Port, parseRedisDBIndex(cfg.Database))
+		} else if cfg.Driver == "elasticsearch" {
+			host := cfg.Host
+			if host == "" {
+				host = "127.0.0.1"
+			}
+			cfg.Name = fmt.Sprintf("Elasticsearch · %s:%d", host, cfg.Port)
+		} else if cfg.Database != "" {
 			cfg.Name = fmt.Sprintf("%s (%s)", filepath.Base(cfg.Database), cfg.Driver)
+		} else if cfg.Host != "" {
+			cfg.Name = fmt.Sprintf("%s · %s:%d", strings.ToUpper(cfg.Driver), cfg.Host, cfg.Port)
 		} else {
 			return cfg, errors.New("connection name is required")
 		}
@@ -170,13 +223,12 @@ func (m *Manager) UpsertImportedConnection(cfg ConnectionConfig) (ConnectionConf
 			cfg.Driver = "sqlite"
 		}
 	}
+	cfg.Driver = normalizeDriver(cfg.Driver)
 	if cfg.Port == 0 {
-		switch cfg.Driver {
-		case "mysql":
-			cfg.Port = 3306
-		case "postgres":
-			cfg.Port = 5432
-		}
+		cfg.Port = defaultPortForDriver(cfg.Driver)
+	}
+	if cfg.Driver == "redis" && strings.TrimSpace(cfg.Database) == "" {
+		cfg.Database = "0"
 	}
 	if strings.TrimSpace(cfg.Name) == "" {
 		if cfg.Database != "" {
@@ -361,6 +413,12 @@ func (m *Manager) getPool(id string) (*sql.DB, ConnectionConfig, error) {
 }
 
 func (m *Manager) TestConnection(cfg ConnectionConfig) (string, error) {
+	switch normalizeDriver(cfg.Driver) {
+	case "redis":
+		return testRedisConnection(cfg)
+	case "elasticsearch":
+		return testElasticsearchConnection(cfg)
+	}
 	drv, dsn, err := buildDSN(cfg)
 	if err != nil {
 		return "", err
@@ -391,6 +449,16 @@ func (m *Manager) TestConnection(cfg ConnectionConfig) (string, error) {
 }
 
 func (m *Manager) IntrospectSchema(id string) (*SchemaTree, error) {
+	cfgRaw, err := m.getConfig(id)
+	if err != nil {
+		return nil, err
+	}
+	switch normalizeDriver(cfgRaw.Driver) {
+	case "redis":
+		return introspectRedisSchema(id, cfgRaw)
+	case "elasticsearch":
+		return introspectElasticsearchSchema(id, cfgRaw)
+	}
 	pool, cfg, err := m.getPool(id)
 	if err != nil {
 		return nil, err
@@ -486,6 +554,16 @@ func quoteIdent(driver, name string) string {
 }
 
 func (m *Manager) GetColumns(id, schema, table string) ([]ColumnInfo, error) {
+	cfgRaw, err := m.getConfig(id)
+	if err != nil {
+		return nil, err
+	}
+	switch normalizeDriver(cfgRaw.Driver) {
+	case "redis":
+		return getRedisKeyColumns(cfgRaw, table)
+	case "elasticsearch":
+		return getElasticsearchColumns(cfgRaw, table)
+	}
 	pool, cfg, err := m.getPool(id)
 	if err != nil {
 		return nil, err
@@ -569,6 +647,16 @@ func (m *Manager) GetColumns(id, schema, table string) ([]ColumnInfo, error) {
 }
 
 func (m *Manager) GetDDL(id, schema, table string) (string, error) {
+	cfgRaw, err := m.getConfig(id)
+	if err != nil {
+		return "", err
+	}
+	switch normalizeDriver(cfgRaw.Driver) {
+	case "redis":
+		return getRedisKeyDDL(cfgRaw, table)
+	case "elasticsearch":
+		return getElasticsearchDDL(cfgRaw, table)
+	}
 	pool, cfg, err := m.getPool(id)
 	if err != nil {
 		return "", err
@@ -619,6 +707,16 @@ func (m *Manager) GetDDL(id, schema, table string) (string, error) {
 }
 
 func (m *Manager) ExecuteQuery(id, query string, maxRows int) (*QueryResult, error) {
+	cfgRaw, err := m.getConfig(id)
+	if err != nil {
+		return nil, err
+	}
+	switch normalizeDriver(cfgRaw.Driver) {
+	case "redis":
+		return executeRedisCommand(cfgRaw, query, maxRows)
+	case "elasticsearch":
+		return executeElasticsearchQuery(cfgRaw, query, maxRows)
+	}
 	pool, cfg, err := m.getPool(id)
 	if err != nil {
 		return nil, err
@@ -925,22 +1023,55 @@ func (m *Manager) ImportFromIdea(workspaceRoot string) ([]ConnectionConfig, erro
 	return imported, nil
 }
 
-// ParseConnectionURL parses JDBC URLs, standard DB URIs, Go MySQL DSNs, and CLI strings:
+// ParseConnectionURL parses JDBC URLs, standard DB URIs, Go MySQL DSNs, Redis/ES URLs, and CLI strings:
 //   - jdbc:mysql://root:pass@127.0.0.1:3306/mydb?useSSL=false
-//   - jdbc:mysql://127.0.0.1:3306/mydb?user=root&password=123
 //   - mysql://root:pass@127.0.0.1:3306/mydb
 //   - root:pass@tcp(127.0.0.1:3306)/mydb?charset=utf8mb4
 //   - mysql -h 127.0.0.1 -P 3306 -u root -p123456 mydb
-//   - jdbc:postgresql://user:pass@localhost:5432/appdb
-//   - postgres://user:pass@localhost:5432/appdb
-//   - jdbc:sqlite:/path/to/app.db / sqlite:///path/to/app.db
+//   - redis://:pass@127.0.0.1:6379/0  |  rediss://user:pass@host:6380/2
+//   - redis-cli -h 127.0.0.1 -p 6379 -a secret -n 2
+//   - es://elastic:pass@127.0.0.1:9200/orders  |  elasticsearch://127.0.0.1:9200  |  https://elastic:pass@host:9200
+//   - jdbc:postgresql://user:pass@localhost:5432/appdb  |  postgres://user:pass@localhost:5432/appdb
+//   - jdbc:sqlite:/path/to/app.db  |  sqlite:///path/to/app.db
 func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 	raw := strings.TrimSpace(rawInput)
 	if raw == "" {
-		return nil, errors.New("请输入数据库连接 URL（例如 jdbc:mysql://root:pass@127.0.0.1:3306/mydb）")
+		return nil, errors.New("请输入数据库连接 URL（支持 MySQL / Redis / Elasticsearch / PostgreSQL / SQLite）")
 	}
 
-	// 1. CLI format: mysql -h 127.0.0.1 -P 3306 -u root -p123456 mydb
+	// 1a. CLI format: redis-cli -h 127.0.0.1 -p 6379 -a pass -n 0 [--tls] [-u redis://...]
+	if strings.HasPrefix(strings.ToLower(raw), "redis-cli ") || strings.EqualFold(raw, "redis-cli") {
+		cfg := &ConnectionConfig{Driver: "redis", Host: "127.0.0.1", Port: 6379, Database: "0"}
+		tokens := strings.Fields(raw)[1:]
+		for i := 0; i < len(tokens); i++ {
+			t := tokens[i]
+			switch {
+			case (t == "-u" || t == "--uri") && i+1 < len(tokens):
+				return ParseConnectionURL(tokens[i+1])
+			case (t == "-h" || t == "--host") && i+1 < len(tokens):
+				i++
+				cfg.Host = tokens[i]
+			case (t == "-p" || t == "--port") && i+1 < len(tokens):
+				i++
+				fmt.Sscanf(tokens[i], "%d", &cfg.Port)
+			case (t == "-a" || t == "--pass") && i+1 < len(tokens):
+				i++
+				cfg.Password = tokens[i]
+			case t == "--user" && i+1 < len(tokens):
+				i++
+				cfg.Username = tokens[i]
+			case t == "-n" && i+1 < len(tokens):
+				i++
+				cfg.Database = tokens[i]
+			case t == "--tls":
+				cfg.SSLMode = "require"
+			}
+		}
+		cfg.Name = fmt.Sprintf("Redis · %s:%d/db%d", cfg.Host, cfg.Port, parseRedisDBIndex(cfg.Database))
+		return cfg, nil
+	}
+
+	// 1b. CLI format: mysql -h 127.0.0.1 -P 3306 -u root -p123456 mydb
 	if strings.HasPrefix(strings.ToLower(raw), "mysql ") {
 		cfg := &ConnectionConfig{Driver: "mysql", Host: "127.0.0.1", Port: 3306, Username: "root"}
 		tokens := strings.Fields(raw)[1:]
@@ -1037,15 +1168,33 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 	scheme := strings.ToLower(u.Scheme)
 	var driver string
 	defaultPort := 3306
+	defaultSSL := ""
 	switch scheme {
 	case "mysql", "mariadb":
 		driver = "mysql"
 		defaultPort = 3306
+	case "redis":
+		driver = "redis"
+		defaultPort = 6379
+	case "rediss":
+		driver = "redis"
+		defaultPort = 6379
+		defaultSSL = "require"
+	case "es", "elasticsearch", "opensearch":
+		driver = "elasticsearch"
+		defaultPort = 9200
+	case "http":
+		driver = "elasticsearch"
+		defaultPort = 9200
+	case "https":
+		driver = "elasticsearch"
+		defaultPort = 9200
+		defaultSSL = "require"
 	case "postgres", "postgresql", "pg", "pgx":
 		driver = "postgres"
 		defaultPort = 5432
 	default:
-		return nil, fmt.Errorf("不支持的数据库协议 %q（支持 mysql / mariadb / postgresql / sqlite）", scheme)
+		return nil, fmt.Errorf("不支持的数据库协议 %q（支持 mysql / redis / elasticsearch(es/http/https) / postgresql / sqlite）", scheme)
 	}
 
 	host := u.Hostname()
@@ -1086,14 +1235,33 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 	if user == "" && driver == "mysql" {
 		user = "root"
 	}
+	if driver == "redis" {
+		if dbName == "" {
+			if qdb := q.Get("db"); qdb != "" {
+				dbName = qdb
+			} else {
+				dbName = "0"
+			}
+		}
+	}
 
 	sslMode := q.Get("sslmode")
+	if sslMode == "" {
+		sslMode = defaultSSL
+	}
 	labelDrv := "MySQL"
-	if driver == "postgres" {
+	switch driver {
+	case "redis":
+		labelDrv = "Redis"
+	case "elasticsearch":
+		labelDrv = "Elasticsearch"
+	case "postgres":
 		labelDrv = "Postgres"
 	}
 	connName := fmt.Sprintf("%s · %s:%d", labelDrv, host, port)
-	if dbName != "" {
+	if driver == "redis" {
+		connName = fmt.Sprintf("Redis · %s:%d/db%d", host, port, parseRedisDBIndex(dbName))
+	} else if dbName != "" {
 		connName = fmt.Sprintf("%s · %s@%s", labelDrv, dbName, host)
 	}
 

@@ -280,6 +280,11 @@ export interface DesktopAppDetection {
   canDirectConnect: boolean;
   webChatUrl?: string;
   models?: string[];
+  hasDesktopApp?: boolean;
+  desktopAppPath?: string;
+  cliPath?: string;
+  bridgeMode?: string;
+  installHint?: string;
 }
 
 export interface DesktopSyncResult {

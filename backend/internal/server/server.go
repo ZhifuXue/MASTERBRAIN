@@ -235,6 +235,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ai/providers", s.handleAIProviders)
 	mux.HandleFunc("/api/ai/desktop-apps", s.handleAIDesktopApps)
 	mux.HandleFunc("/api/ai/desktop-sync", s.handleAIDesktopSync)
+	mux.HandleFunc("/api/ai/desktop-launch", s.handleAIDesktopLaunch)
 	mux.HandleFunc("/api/ai/models", s.handleAIModels)
 	mux.HandleFunc("/api/ai/test", s.handleAITest)
 	mux.HandleFunc("/api/ai/stream", s.handleAIStream)
@@ -2396,6 +2397,30 @@ func (s *Server) handleAIDesktopApps(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAIDesktopSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.AI.SyncDesktopAuth())
+}
+
+func (s *Server) handleAIDesktopLaunch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AppID     string `json:"appId"`
+		Workspace string `json:"workspace"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	ws := strings.TrimSpace(body.Workspace)
+	if ws == "" {
+		ws = s.WS.Root()
+	}
+	launched, err := s.AI.LaunchDesktopApp(body.AppID, ws)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"ok":   true,
+		"path": launched,
+	})
 }
 
 func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {

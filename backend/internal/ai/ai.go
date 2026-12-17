@@ -88,6 +88,97 @@ func NewManager(configDir string) *Manager {
 
 func defaultProviders() []ProviderConfig {
 	return []ProviderConfig{
+		// ===== Desktop App / Local CLI Bridges (Codex / Claude / Antigravity — Zero-Key OAuth Ready) =====
+		{
+			ID:             "claude",
+			Name:           "Claude Desktop / Claude Code",
+			ShortName:      "Claude",
+			Category:       "cli",
+			Mode:           "cli",
+			Command:        "claude",
+			ArgsTemplate:   []string{"-p"},
+			InteractiveCmd: "claude",
+			UseStdin:       true,
+			BaseURL:        "https://api.anthropic.com/v1",
+			Model:          "claude-sonnet-4-6",
+			PresetModels: []string{
+				"claude-opus-4-6",
+				"claude-sonnet-4-6",
+				"claude-opus-4-5",
+				"claude-sonnet-4-5",
+				"claude-haiku-4-5",
+				"claude-opus-4-1",
+				"claude-sonnet-4-0",
+				"claude-3-7-sonnet-latest",
+				"claude-3-5-sonnet-latest",
+				"claude-3-5-haiku-latest",
+			},
+			EnvVars:    []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
+			ConsoleURL: "https://console.anthropic.com/settings/keys",
+			WebChatURL: "https://claude.ai/",
+			ModelHint:  "直连本机 Claude Desktop / Claude Code 登录态，也支持填入 Anthropic API Key 备用直连",
+		},
+		{
+			ID:             "codex",
+			Name:           "Codex Desktop / OpenAI Codex",
+			ShortName:      "Codex",
+			Category:       "cli",
+			Mode:           "cli",
+			Command:        "codex",
+			ArgsTemplate:   []string{"exec", "--skip-git-repo-check", "-"},
+			InteractiveCmd: "codex",
+			UseStdin:       true,
+			BaseURL:        "https://api.openai.com/v1",
+			Model:          "gpt-5.3-codex",
+			PresetModels: []string{
+				"gpt-5.4",
+				"gpt-5.3-codex",
+				"gpt-5.2-codex",
+				"gpt-5.1-codex",
+				"gpt-5.1-codex-mini",
+				"gpt-5-codex",
+				"gpt-5",
+				"gpt-5-mini",
+				"o4-mini",
+				"o3",
+				"o3-pro",
+				"gpt-4.1",
+				"gpt-4.1-mini",
+				"codex-mini-latest",
+			},
+			EnvVars:    []string{"OPENAI_API_KEY"},
+			ConsoleURL: "https://platform.openai.com/api-keys",
+			WebChatURL: "https://chatgpt.com/",
+			ModelHint:  "自动发现 Codex.app 内置引擎与 ~/.codex/auth.json 免 Key 登录态，并支持 OpenAI API Key 备用",
+		},
+		{
+			ID:             "antigravity",
+			Name:           "Antigravity Desktop / CLI (agy)",
+			ShortName:      "Antigravity",
+			Category:       "cli",
+			Mode:           "cli",
+			Command:        "agy",
+			ArgsTemplate:   []string{"chat", "{{prompt}}"},
+			InteractiveCmd: "agy",
+			UseStdin:       false,
+			BaseURL:        "https://generativelanguage.googleapis.com/v1beta/openai",
+			Model:          "gemini-2.5-pro",
+			PresetModels: []string{
+				"gemini-3-pro-preview",
+				"gemini-3-flash-preview",
+				"gemini-2.5-pro",
+				"gemini-2.5-flash",
+				"gemini-2.5-flash-lite",
+				"claude-opus-4-6",
+				"claude-sonnet-4-6",
+				"gpt-5.3-codex",
+				"default",
+			},
+			EnvVars:    []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+			ConsoleURL: "https://aistudio.google.com/apikey",
+			WebChatURL: "https://gemini.google.com/",
+			ModelHint:  "自动发现 Antigravity.app 内置 agy / Gemini CLI 与 OAuth 登录态，支持 Gemini API Key 备用",
+		},
 		// ===== Out-of-the-Box Chinese & Global Cloud LLMs =====
 		{
 			ID:        "deepseek",
@@ -100,11 +191,14 @@ func defaultProviders() []ProviderConfig {
 			PresetModels: []string{
 				"deepseek-chat",
 				"deepseek-reasoner",
+				"deepseek-v3.2",
+				"deepseek-r1",
+				"deepseek-coder",
 			},
 			EnvVars:     []string{"DEEPSEEK_API_KEY"},
 			ConsoleURL:  "https://platform.deepseek.com/api_keys",
 			WebChatURL:  "https://chat.deepseek.com/",
-			ModelHint:   "deepseek-chat (V3) / deepseek-reasoner (R1)",
+			ModelHint:   "deepseek-chat (V3.2) / deepseek-reasoner (R1)",
 			RequiresKey: true,
 		},
 		{
@@ -119,8 +213,8 @@ func defaultProviders() []ProviderConfig {
 				"doubao-seed-1-6-250615",
 				"doubao-seed-1-6-thinking-250615",
 				"doubao-seed-1-6-flash-250615",
-				"doubao-1-5-pro-32k-250115",
 				"doubao-1-5-pro-256k-250115",
+				"doubao-1-5-pro-32k-250115",
 				"doubao-1-5-thinking-pro-250415",
 				"doubao-1-5-lite-32k-250115",
 				"deepseek-r1-250528",
@@ -139,8 +233,11 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.minimax.chat/v1",
-			Model:     "MiniMax-M1",
+			Model:     "MiniMax-M2.5",
 			PresetModels: []string{
+				"MiniMax-M2.5",
+				"MiniMax-M2.1",
+				"MiniMax-M2",
 				"MiniMax-M1",
 				"MiniMax-Text-01",
 				"abab6.5s-chat",
@@ -150,7 +247,7 @@ func defaultProviders() []ProviderConfig {
 			EnvVars:     []string{"MINIMAX_API_KEY"},
 			ConsoleURL:  "https://platform.minimaxi.com/",
 			WebChatURL:  "https://hailuoai.com/",
-			ModelHint:   "MiniMax-M1 / MiniMax-Text-01",
+			ModelHint:   "MiniMax-M2.5 / MiniMax-M2.1 / MiniMax-M1",
 			RequiresKey: true,
 		},
 		{
@@ -160,12 +257,15 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			Model:     "qwen-coder-plus",
+			Model:     "qwen3-coder-plus",
 			PresetModels: []string{
-				"qwen-coder-plus",
-				"qwen-coder-plus-latest",
+				"qwen3-coder-plus",
+				"qwen3-coder-480b-a35b-instruct",
+				"qwen3-max",
 				"qwen3-235b-a22b",
 				"qwen3-32b",
+				"qwen-coder-plus",
+				"qwen-coder-plus-latest",
 				"qwen-max",
 				"qwen-max-latest",
 				"qwen-plus",
@@ -177,7 +277,7 @@ func defaultProviders() []ProviderConfig {
 			EnvVars:     []string{"DASHSCOPE_API_KEY", "QWEN_API_KEY"},
 			ConsoleURL:  "https://bailian.console.aliyun.com/",
 			WebChatURL:  "https://www.tongyi.com/",
-			ModelHint:   "qwen-coder-plus / qwen3-235b-a22b / qwen-max",
+			ModelHint:   "qwen3-coder-plus / qwen3-max / qwen-max",
 			RequiresKey: true,
 		},
 		{
@@ -187,8 +287,12 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://open.bigmodel.cn/api/paas/v4",
-			Model:     "glm-4-plus",
+			Model:     "glm-4.6",
 			PresetModels: []string{
+				"glm-4.6",
+				"glm-4.5",
+				"glm-4.5-air",
+				"glm-4.5-flash",
 				"glm-4-plus",
 				"glm-4-air-250414",
 				"glm-4-flash-250414",
@@ -200,7 +304,7 @@ func defaultProviders() []ProviderConfig {
 			EnvVars:     []string{"ZHIPU_API_KEY", "BIGMODEL_API_KEY"},
 			ConsoleURL:  "https://open.bigmodel.cn/",
 			WebChatURL:  "https://chatglm.cn/",
-			ModelHint:   "glm-4-plus / codegeex-4 / glm-z1-air",
+			ModelHint:   "glm-4.6 / glm-4.5 / codegeex-4",
 			RequiresKey: true,
 		},
 		{
@@ -210,19 +314,71 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.moonshot.cn/v1",
-			Model:     "kimi-k2-0711-preview",
+			Model:     "kimi-k2-0905-preview",
 			PresetModels: []string{
+				"kimi-k2-0905-preview",
+				"kimi-k2-thinking",
+				"kimi-k2-turbo-preview",
 				"kimi-k2-0711-preview",
 				"kimi-latest",
 				"kimi-thinking-preview",
-				"moonshot-v1-8k",
-				"moonshot-v1-32k",
 				"moonshot-v1-128k",
+				"moonshot-v1-32k",
+				"moonshot-v1-8k",
 			},
 			EnvVars:     []string{"MOONSHOT_API_KEY", "KIMI_API_KEY"},
 			ConsoleURL:  "https://platform.moonshot.cn/console/api-keys",
 			WebChatURL:  "https://www.kimi.com/",
-			ModelHint:   "kimi-k2-0711-preview / kimi-latest / moonshot-v1-128k",
+			ModelHint:   "kimi-k2-0905-preview / kimi-k2-thinking / moonshot-v1-128k",
+			RequiresKey: true,
+		},
+		{
+			ID:        "anthropic",
+			Name:      "Anthropic Claude API (官方直连)",
+			ShortName: "Claude API",
+			Category:  "cloud",
+			Mode:      "http",
+			BaseURL:   "https://api.anthropic.com/v1",
+			Model:     "claude-sonnet-4-6",
+			PresetModels: []string{
+				"claude-opus-4-6",
+				"claude-sonnet-4-6",
+				"claude-opus-4-5",
+				"claude-sonnet-4-5",
+				"claude-haiku-4-5",
+				"claude-opus-4-1",
+				"claude-sonnet-4-0",
+				"claude-3-7-sonnet-latest",
+				"claude-3-5-sonnet-latest",
+				"claude-3-5-haiku-latest",
+			},
+			EnvVars:     []string{"ANTHROPIC_API_KEY"},
+			ConsoleURL:  "https://console.anthropic.com/settings/keys",
+			WebChatURL:  "https://claude.ai/",
+			ModelHint:   "原生支持 Anthropic /v1/messages 与 /v1/models 实时拉取",
+			RequiresKey: true,
+		},
+		{
+			ID:        "gemini",
+			Name:      "Google Gemini API (官方直连)",
+			ShortName: "Gemini API",
+			Category:  "cloud",
+			Mode:      "http",
+			BaseURL:   "https://generativelanguage.googleapis.com/v1beta/openai",
+			Model:     "gemini-2.5-pro",
+			PresetModels: []string{
+				"gemini-3-pro-preview",
+				"gemini-3-flash-preview",
+				"gemini-2.5-pro",
+				"gemini-2.5-flash",
+				"gemini-2.5-flash-lite",
+				"gemini-2.0-flash",
+				"gemini-2.0-flash-thinking-exp",
+			},
+			EnvVars:     []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+			ConsoleURL:  "https://aistudio.google.com/apikey",
+			WebChatURL:  "https://gemini.google.com/",
+			ModelHint:   "支持实时拉取 Gemini 全系列模型",
 			RequiresKey: true,
 		},
 		{
@@ -232,12 +388,17 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.siliconflow.cn/v1",
-			Model:     "deepseek-ai/DeepSeek-V3",
+			Model:     "deepseek-ai/DeepSeek-V3.2",
 			PresetModels: []string{
+				"deepseek-ai/DeepSeek-V3.2",
 				"deepseek-ai/DeepSeek-V3",
 				"deepseek-ai/DeepSeek-R1",
-				"Qwen/Qwen2.5-Coder-32B-Instruct",
+				"Qwen/Qwen3-Coder-480B-A35B-Instruct",
+				"Qwen/Qwen3-235B-A22B",
 				"Qwen/Qwen3-32B",
+				"Qwen/Qwen2.5-Coder-32B-Instruct",
+				"zai-org/GLM-4.5",
+				"moonshotai/Kimi-K2-Instruct",
 				"Pro/deepseek-ai/DeepSeek-V3",
 			},
 			EnvVars:     []string{"SILICONFLOW_API_KEY"},
@@ -248,88 +409,32 @@ func defaultProviders() []ProviderConfig {
 		},
 		{
 			ID:        "openrouter",
-			Name:      "OpenRouter (Claude / GPT / Gemini 聚合)",
+			Name:      "OpenRouter (Claude / GPT-5 / Gemini 聚合)",
 			ShortName: "OpenRouter",
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://openrouter.ai/api/v1",
-			Model:     "anthropic/claude-sonnet-4",
+			Model:     "anthropic/claude-sonnet-4.6",
 			PresetModels: []string{
-				"anthropic/claude-sonnet-4",
-				"openai/gpt-4.1",
+				"anthropic/claude-opus-4.6",
+				"anthropic/claude-sonnet-4.6",
+				"anthropic/claude-sonnet-4.5",
+				"openai/gpt-5.3-codex",
+				"openai/gpt-5",
+				"openai/o3",
 				"openai/o4-mini",
+				"openai/gpt-4.1",
 				"google/gemini-2.5-pro",
+				"google/gemini-2.5-flash",
 				"deepseek/deepseek-chat-v3-0324",
+				"deepseek/deepseek-r1",
+				"qwen/qwen3-coder",
 			},
 			EnvVars:     []string{"OPENROUTER_API_KEY"},
 			ConsoleURL:  "https://openrouter.ai/settings/keys",
 			WebChatURL:  "https://openrouter.ai/chat",
-			ModelHint:   "免 Key 即可实时拉取 200+ 全球最新模型列表",
+			ModelHint:   "免 Key 即可实时拉取 250+ 全球最新模型列表",
 			RequiresKey: true,
-		},
-		// ===== Local Authenticated CLIs =====
-		{
-			ID:             "claude",
-			Name:           "Claude Code CLI",
-			ShortName:      "Claude CLI",
-			Category:       "cli",
-			Mode:           "cli",
-			Command:        "claude",
-			ArgsTemplate:   []string{"-p"},
-			InteractiveCmd: "claude",
-			UseStdin:       true,
-			Model:          "claude-sonnet-4-5",
-			PresetModels:   []string{"claude-sonnet-4-5", "claude-opus-4-5", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"},
-			ConsoleURL:     "https://console.anthropic.com/",
-			WebChatURL:     "https://claude.ai/",
-		},
-		{
-			ID:             "codex",
-			Name:           "OpenAI Codex CLI",
-			ShortName:      "Codex CLI",
-			Category:       "cli",
-			Mode:           "cli",
-			Command:        "codex",
-			ArgsTemplate:   []string{"exec", "{{prompt}}"},
-			InteractiveCmd: "codex",
-			UseStdin:       false,
-			Model:          "o4-mini",
-			PresetModels:   []string{"o4-mini", "o3", "gpt-4.1", "codex-mini-latest"},
-			ConsoleURL:     "https://platform.openai.com/api-keys",
-			WebChatURL:     "https://chatgpt.com/",
-		},
-		{
-			ID:             "antigravity",
-			Name:           "Antigravity CLI (agy)",
-			ShortName:      "Antigravity",
-			Category:       "cli",
-			Mode:           "cli",
-			Command:        "agy",
-			ArgsTemplate:   []string{"chat", "{{prompt}}"},
-			InteractiveCmd: "agy",
-			UseStdin:       false,
-			PresetModels:   []string{"default"},
-		},
-		// ===== Local & Custom OpenAI-Compatible =====
-		{
-			ID:        "ollama",
-			Name:      "Ollama 本地模型 (免 Key)",
-			ShortName: "Ollama",
-			Category:  "local",
-			Mode:      "http",
-			BaseURL:   "http://127.0.0.1:11434/v1",
-			Model:     "qwen2.5-coder",
-			PresetModels: []string{
-				"qwen2.5-coder",
-				"qwen2.5-coder:14b",
-				"deepseek-r1:8b",
-				"deepseek-r1:14b",
-				"llama3.3",
-			},
-			ConsoleURL:  "https://ollama.com/library",
-			WebChatURL:  "https://ollama.com/",
-			ModelHint:   "实时探测本机 11434 端口已安装的 Ollama 模型",
-			RequiresKey: false,
 		},
 		{
 			ID:        "openai-compat",
@@ -338,18 +443,68 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.openai.com/v1",
-			Model:     "gpt-4.1",
+			Model:     "gpt-5.3-codex",
 			PresetModels: []string{
+				"gpt-5.4",
+				"gpt-5.3-codex",
+				"gpt-5.2-codex",
+				"gpt-5.1-codex",
+				"gpt-5.1-codex-mini",
+				"gpt-5",
+				"gpt-5-mini",
+				"gpt-5-nano",
+				"o4-mini",
+				"o3",
+				"o3-pro",
 				"gpt-4.1",
 				"gpt-4.1-mini",
 				"gpt-4o",
-				"o3",
-				"o4-mini",
+				"codex-mini-latest",
 			},
 			EnvVars:     []string{"OPENAI_API_KEY"},
 			ConsoleURL:  "https://platform.openai.com/api-keys",
 			WebChatURL:  "https://chatgpt.com/",
-			ModelHint:   "支持任意 OpenAI 协议兼容接口并实时拉取 /models",
+			ModelHint:   "支持 OpenAI 与任意兼容代理并实时拉取 /models",
+			RequiresKey: false,
+		},
+		// ===== Local Desktop Model Servers (Zero-Key) =====
+		{
+			ID:        "ollama",
+			Name:      "Ollama 本地模型 (免 Key)",
+			ShortName: "Ollama",
+			Category:  "local",
+			Mode:      "http",
+			BaseURL:   "http://127.0.0.1:11434/v1",
+			Model:     "qwen3-coder",
+			PresetModels: []string{
+				"qwen3-coder",
+				"qwen2.5-coder:32b",
+				"qwen2.5-coder:14b",
+				"qwen2.5-coder",
+				"deepseek-r1:14b",
+				"deepseek-r1:8b",
+				"llama3.3",
+				"gemma3:27b",
+			},
+			ConsoleURL:  "https://ollama.com/library",
+			WebChatURL:  "https://ollama.com/",
+			ModelHint:   "实时探测本机 11434 端口已安装的 Ollama 模型",
+			RequiresKey: false,
+		},
+		{
+			ID:        "lmstudio",
+			Name:      "LM Studio 本地服务 (免 Key)",
+			ShortName: "LM Studio",
+			Category:  "local",
+			Mode:      "http",
+			BaseURL:   "http://127.0.0.1:1234/v1",
+			Model:     "local-model",
+			PresetModels: []string{
+				"local-model",
+			},
+			ConsoleURL:  "https://lmstudio.ai/",
+			WebChatURL:  "https://lmstudio.ai/",
+			ModelHint:   "启动 LM Studio Local Server (1234 端口) 自动拉取本机已加载模型",
 			RequiresKey: false,
 		},
 	}
@@ -405,6 +560,20 @@ func (m *Manager) loadOrInit() {
 				if saved[i].ModelHint == "" {
 					saved[i].ModelHint = d.ModelHint
 				}
+				if saved[i].BaseURL == "" && d.BaseURL != "" {
+					saved[i].BaseURL = d.BaseURL
+				}
+				// Upgrade legacy codex CLI args template to stdin + --skip-git-repo-check
+				if saved[i].ID == "codex" && saved[i].Mode == "cli" {
+					if len(saved[i].ArgsTemplate) == 2 && saved[i].ArgsTemplate[0] == "exec" && saved[i].ArgsTemplate[1] == "{{prompt}}" {
+						saved[i].ArgsTemplate = d.ArgsTemplate
+						saved[i].UseStdin = true
+					}
+				}
+				if d.ID == "claude" || d.ID == "codex" || d.ID == "antigravity" {
+					saved[i].Name = d.Name
+					saved[i].ShortName = d.ShortName
+				}
 				saved[i].RequiresKey = d.RequiresKey
 			}
 		}
@@ -442,48 +611,166 @@ func (p *ProviderConfig) effectiveAPIKey() string {
 	return k
 }
 
+// findNewestSubdirBinary locates versioned desktop-bundled CLIs like:
+// ~/Library/Application Support/Claude/claude-code/<version>/claude
+func findNewestSubdirBinary(parentDir, binName string) string {
+	entries, err := os.ReadDir(parentDir)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		if !entries[i].IsDir() {
+			continue
+		}
+		for _, sub := range []string{
+			filepath.Join(parentDir, entries[i].Name(), binName),
+			filepath.Join(parentDir, entries[i].Name(), "bin", binName),
+		} {
+			if st, err := os.Stat(sub); err == nil && !st.IsDir() {
+				return sub
+			}
+		}
+	}
+	return ""
+}
+
 func findCLIPath(cmdName string) string {
+	cmdName = strings.TrimSpace(cmdName)
 	if cmdName == "" {
 		return ""
+	}
+	if filepath.IsAbs(cmdName) {
+		if st, err := os.Stat(cmdName); err == nil && !st.IsDir() {
+			return cmdName
+		}
 	}
 	if p, err := exec.LookPath(cmdName); err == nil {
 		return p
 	}
 	home, _ := os.UserHomeDir()
+	var directCandidates []string
 	var dirs []string
+
 	if runtime.GOOS == "windows" {
 		appData := os.Getenv("APPDATA")
 		localApp := os.Getenv("LOCALAPPDATA")
+		switch cmdName {
+		case "codex":
+			directCandidates = append(directCandidates,
+				filepath.Join(localApp, "Programs", "Codex", "resources", "codex.exe"),
+				filepath.Join(localApp, "Codex", "resources", "codex.exe"),
+			)
+		case "claude":
+			directCandidates = append(directCandidates,
+				filepath.Join(home, ".claude", "local", "claude.exe"),
+				filepath.Join(localApp, "AnthropicClaude", "claude.exe"),
+			)
+		case "agy", "antigravity":
+			directCandidates = append(directCandidates,
+				filepath.Join(localApp, "Programs", "Antigravity", "resources", "app", "bin", cmdName+".cmd"),
+				filepath.Join(localApp, "Programs", "Antigravity", "resources", "app", "bin", cmdName+".exe"),
+				filepath.Join(home, ".antigravity", "bin", cmdName+".exe"),
+			)
+		}
 		dirs = []string{
 			filepath.Join(appData, "npm"),
+			filepath.Join(localApp, "pnpm"),
 			filepath.Join(localApp, "Programs"),
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".bun", "bin"),
 			filepath.Join(home, ".cargo", "bin"),
 		}
 	} else {
+		// Desktop-bundled CLI binaries on macOS/Linux (e.g. Codex.app, Claude.app, Antigravity.app!)
+		switch cmdName {
+		case "codex":
+			directCandidates = append(directCandidates,
+				"/Applications/Codex.app/Contents/Resources/codex",
+				filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+				filepath.Join(home, "Library", "Application Support", "Codex", "bin", "codex"),
+			)
+		case "claude":
+			directCandidates = append(directCandidates,
+				filepath.Join(home, ".claude", "local", "claude"),
+				filepath.Join(home, ".claude", "local", "node_modules", ".bin", "claude"),
+				"/Applications/Claude.app/Contents/Resources/claude",
+				filepath.Join(home, "Applications", "Claude.app", "Contents", "Resources", "claude"),
+			)
+			if nested := findNewestSubdirBinary(filepath.Join(home, "Library", "Application Support", "Claude", "claude-code"), "claude"); nested != "" {
+				directCandidates = append(directCandidates, nested)
+			}
+			if nested := findNewestSubdirBinary(filepath.Join(home, ".local", "share", "claude", "versions"), "claude"); nested != "" {
+				directCandidates = append(directCandidates, nested)
+			}
+		case "agy", "antigravity":
+			directCandidates = append(directCandidates,
+				filepath.Join("/Applications/Antigravity.app/Contents/Resources/app/bin", cmdName),
+				filepath.Join(home, "Applications", "Antigravity.app", "Contents", "Resources", "app", "bin", cmdName),
+				filepath.Join(home, ".antigravity", "bin", cmdName),
+				filepath.Join("/opt/antigravity/bin", cmdName),
+			)
+		}
+
+		for _, c := range directCandidates {
+			if st, err := os.Stat(c); err == nil && !st.IsDir() {
+				return c
+			}
+		}
+
 		dirs = []string{
 			"/opt/homebrew/bin",
+			"/opt/homebrew/sbin",
 			"/usr/local/bin",
 			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".claude", "local"),
 			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, "Library", "pnpm"),
+			filepath.Join(home, ".local", "share", "pnpm"),
+			filepath.Join(home, ".yarn", "bin"),
 			filepath.Join(home, ".nvm", "current", "bin"),
 			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".asdf", "shims"),
+			filepath.Join(home, ".local", "share", "mise", "shims"),
 			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".cargo", "bin"),
 			filepath.Join(home, ".antigravity", "bin"),
 			"/opt/antigravity/bin",
 			"/Applications/Antigravity.app/Contents/Resources/app/bin",
+			filepath.Join(home, "Applications", "Antigravity.app", "Contents", "Resources", "app", "bin"),
+			"/Applications/Codex.app/Contents/Resources",
+			filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources"),
 			"/Applications/Cursor.app/Contents/Resources/app/bin",
 		}
-		// Include latest nvm-managed node bin (where npm i -g @anthropic-ai/claude-code or @openai/codex installs)
-		if nvmVers, err := os.ReadDir(filepath.Join(home, ".nvm", "versions", "node")); err == nil && len(nvmVers) > 0 {
+		// Scan ALL nvm & fnm node versions newest-first (user may have installed claude/codex/gemini under any node version!)
+		if nvmVers, err := os.ReadDir(filepath.Join(home, ".nvm", "versions", "node")); err == nil {
 			for i := len(nvmVers) - 1; i >= 0; i-- {
 				if nvmVers[i].IsDir() {
 					dirs = append(dirs, filepath.Join(home, ".nvm", "versions", "node", nvmVers[i].Name(), "bin"))
-					break
+				}
+			}
+		}
+		for _, fnmBase := range []string{
+			filepath.Join(home, "Library", "Application Support", "fnm", "node-versions"),
+			filepath.Join(home, ".local", "share", "fnm", "node-versions"),
+			filepath.Join(home, ".fnm", "node-versions"),
+		} {
+			if fnmVers, err := os.ReadDir(fnmBase); err == nil {
+				for i := len(fnmVers) - 1; i >= 0; i-- {
+					if fnmVers[i].IsDir() {
+						dirs = append(dirs, filepath.Join(fnmBase, fnmVers[i].Name(), "installation", "bin"))
+					}
 				}
 			}
 		}
 	}
+
+	for _, c := range directCandidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+
 	exts := []string{""}
 	if runtime.GOOS == "windows" {
 		exts = []string{".exe", ".cmd", ".bat", ".ps1", ""}
@@ -554,13 +841,19 @@ func (m *Manager) refreshDetections() {
 			if found == "" && p.ID == "antigravity" {
 				found = findCLIPath("antigravity")
 				if found == "" {
+					found = findCLIPath("agy")
+				}
+				if found == "" {
 					found = findCLIPath("gemini")
 				}
 			}
-			p.Detected = found != ""
 			p.DetectedPath = found
 			if found != "" {
+				p.Detected = true
 				p.AuthSource = "cli"
+				if strings.Contains(found, ".app/") {
+					p.AuthSource = "desktop-bundled"
+				}
 				if p.ID == "codex" && pathExistsAny(filepath.Join(home, ".codex", "auth.json")) != "" {
 					p.AuthSource = "desktop-oauth"
 				} else if p.ID == "claude" && pathExistsAny(filepath.Join(home, ".claude", ".credentials.json"), filepath.Join(home, ".claude.json")) != "" {
@@ -569,7 +862,12 @@ func (m *Manager) refreshDetections() {
 					p.AuthSource = "desktop-oauth"
 				}
 				p.DetectedVersion = probeVersion(found)
+			} else if p.effectiveAPIKey() != "" && p.BaseURL != "" {
+				// Seamless HTTP API fallback if user configured/synced an API Key for Claude / Codex / Antigravity!
+				p.Detected = true
+				p.AuthSource = "api-fallback"
 			} else {
+				p.Detected = false
 				p.AuthSource = "none"
 			}
 			continue
@@ -695,22 +993,18 @@ func (m *Manager) UpdateProvider(cfg ProviderConfig) ([]ProviderConfig, error) {
 // TestProvider verifies live API connectivity (and fetches available models when supported).
 func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResult {
 	start := time.Now()
-	if cfg.Mode == "cli" {
-		bin := findCLIPath(cfg.Command)
-		if bin == "" && cfg.ID == "antigravity" {
-			bin = findCLIPath("antigravity")
-		}
-		if bin == "" {
-			return TestResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Message: fmt.Sprintf("CLI `%s` not found in PATH", cfg.Command)}
-		}
-		return TestResult{OK: true, LatencyMs: time.Since(start).Milliseconds(), Message: "Found CLI at " + bin}
-	}
 
-	// Merge saved key or env key if caller passed empty key
-	if strings.TrimSpace(cfg.APIKey) == "" && cfg.ID != "" {
+	// Merge saved key/baseUrl/model/envVars if caller passed partial config
+	if cfg.ID != "" {
 		m.mu.RLock()
 		for _, p := range m.providers {
 			if p.ID == cfg.ID {
+				if cfg.Mode == "" {
+					cfg.Mode = p.Mode
+				}
+				if cfg.Command == "" {
+					cfg.Command = p.Command
+				}
 				if cfg.BaseURL == "" {
 					cfg.BaseURL = p.BaseURL
 				}
@@ -720,12 +1014,37 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 				if len(cfg.EnvVars) == 0 {
 					cfg.EnvVars = p.EnvVars
 				}
-				cfg.APIKey = p.effectiveAPIKey()
+				if strings.TrimSpace(cfg.APIKey) == "" {
+					cfg.APIKey = p.effectiveAPIKey()
+				}
 				break
 			}
 		}
 		m.mu.RUnlock()
 	}
+
+	if cfg.Mode == "cli" {
+		bin := findCLIPath(cfg.Command)
+		if bin == "" && cfg.ID == "antigravity" {
+			if b := findCLIPath("antigravity"); b != "" {
+				bin = b
+			} else if b := findCLIPath("gemini"); b != "" {
+				bin = b
+			}
+		}
+		if bin != "" {
+			return TestResult{OK: true, LatencyMs: time.Since(start).Milliseconds(), Message: "已连接本机 CLI: " + bin}
+		}
+		// Seamless API-key HTTP fallback when desktop/CLI binary isn't installed yet
+		if cfg.effectiveAPIKey() == "" || strings.TrimSpace(cfg.BaseURL) == "" {
+			return TestResult{
+				OK:        false,
+				LatencyMs: time.Since(start).Milliseconds(),
+				Message:   fmt.Sprintf("未检测到本机 `%s` CLI：请安装对应 Desktop/CLI，或使用上方「同步桌面登录 / 备用 API Key / 免Key登录」", cfg.Command),
+			}
+		}
+	}
+
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return TestResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Message: "Base URL 不能为空"}
 	}
@@ -734,17 +1053,28 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 		return TestResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Message: "请先填写 API Key（或配置对应环境变量）"}
 	}
 
+	isAnthropic := isAnthropicProvider(&cfg)
 	tCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: 12 * time.Second}
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 
-	// 1. Try GET /models first (fast, zero-cost on DeepSeek, Qwen, Kimi, Zhipu, OpenAI, Ollama)
+	setAuthHeaders := func(r *http.Request) {
+		if apiKey == "" {
+			return
+		}
+		if isAnthropic {
+			r.Header.Set("x-api-key", apiKey)
+			r.Header.Set("anthropic-version", "2023-06-01")
+		} else {
+			r.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+	}
+
+	// 1. Try GET /models first (fast, zero-cost on Anthropic, OpenAI, Gemini, DeepSeek, Qwen, Kimi, Zhipu, Ollama, LM Studio)
 	req, err := http.NewRequestWithContext(tCtx, http.MethodGet, base+"/models", nil)
 	if err == nil {
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
+		setAuthHeaders(req)
 		if resp, err := client.Do(req); err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == 200 {
@@ -759,13 +1089,17 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 					if d.ID != "" {
 						models = append(models, d.ID)
 					}
-					if len(models) >= 30 {
+					if len(models) >= 40 {
 						break
 					}
 				}
-				msg := fmt.Sprintf("连接成功 (%dms)", time.Since(start).Milliseconds())
+				prefix := "连接成功"
+				if cfg.Mode == "cli" {
+					prefix = "API 直连降级模式就绪"
+				}
+				msg := fmt.Sprintf("%s (%dms)", prefix, time.Since(start).Milliseconds())
 				if len(models) > 0 {
-					msg = fmt.Sprintf("连接成功 · 发现 %d 个可用模型 (%dms)", len(models), time.Since(start).Milliseconds())
+					msg = fmt.Sprintf("%s · 发现 %d 个可用模型 (%dms)", prefix, len(models), time.Since(start).Milliseconds())
 				}
 				return TestResult{OK: true, LatencyMs: time.Since(start).Milliseconds(), Message: msg, Models: models}
 			}
@@ -776,7 +1110,8 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 		}
 	}
 
-	// 2. Fallback: minimal 1-token /chat/completions probe (handles Volcengine Ark / MiniMax where /models may be 404)
+	// 2. Fallback: minimal 1-token probe (Anthropic /messages or OpenAI /chat/completions)
+	endpoint := base + "/chat/completions"
 	payload := map[string]interface{}{
 		"model":      cfg.Model,
 		"max_tokens": 1,
@@ -785,15 +1120,17 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 			{"role": "user", "content": "hi"},
 		},
 	}
+	if isAnthropic {
+		endpoint = base + "/messages"
+		delete(payload, "stream")
+	}
 	bodyBytes, _ := json.Marshal(payload)
-	req2, err := http.NewRequestWithContext(tCtx, http.MethodPost, base+"/chat/completions", bytes.NewReader(bodyBytes))
+	req2, err := http.NewRequestWithContext(tCtx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return TestResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Message: err.Error()}
 	}
 	req2.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req2.Header.Set("Authorization", "Bearer "+apiKey)
-	}
+	setAuthHeaders(req2)
 	resp2, err := client.Do(req2)
 	if err != nil {
 		return TestResult{OK: false, LatencyMs: time.Since(start).Milliseconds(), Message: "网络请求失败: " + err.Error()}
@@ -894,29 +1231,96 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	fullPrompt := buildFullPrompt(req)
 
 	if prov.Mode == "http" {
-		m.streamHTTP(r.Context(), prov, req.History, fullPrompt, send)
+		if isAnthropicProvider(prov) {
+			m.streamAnthropic(r.Context(), prov, req.History, fullPrompt, send)
+		} else {
+			m.streamHTTP(r.Context(), prov, req.History, fullPrompt, send)
+		}
 		return
 	}
 
-	// CLI mode: directly invoke local claude / codex / agy using the user's local login session!
+	// CLI / Desktop Bridge mode: directly invoke local claude / codex / agy / antigravity / gemini using the user's local Desktop/CLI login session!
 	bin := prov.DetectedPath
 	if bin == "" {
 		bin = findCLIPath(prov.Command)
 	}
+	if bin == "" && prov.ID == "antigravity" {
+		if b := findCLIPath("antigravity"); b != "" {
+			bin = b
+		} else if b := findCLIPath("agy"); b != "" {
+			bin = b
+		} else if b := findCLIPath("gemini"); b != "" {
+			bin = b
+		}
+	}
+	// Seamless HTTP API fallback when local CLI binary isn't installed but API Key is configured/synced!
 	if bin == "" {
-		send("error", fmt.Sprintf("Local CLI `%s` was not found in PATH.\n\nInstall `%s` locally and log in once, or switch to DeepSeek / 豆包 / MiniMax / 通义千问 / 智谱 / Kimi right in the AI selector!", prov.Command, prov.Command))
+		if prov.effectiveAPIKey() != "" && prov.BaseURL != "" {
+			if isAnthropicProvider(prov) {
+				m.streamAnthropic(r.Context(), prov, req.History, fullPrompt, send)
+			} else {
+				m.streamHTTP(r.Context(), prov, req.History, fullPrompt, send)
+			}
+			return
+		}
+		hint := ""
+		switch prov.ID {
+		case "claude":
+			hint = "安装 Claude Code CLI (`npm i -g @anthropic-ai/claude-code`) 或填写 Anthropic API Key，也可点右上角「免Key登录」直接登录 claude.ai。"
+		case "codex":
+			hint = "安装 Codex Desktop / CLI (`npm i -g @openai/codex && codex login`) 或填写 OpenAI API Key，也可点右上角「免Key登录」直接登录 ChatGPT。"
+		case "antigravity":
+			hint = "安装 Antigravity Desktop / `agy` / Gemini CLI (`npm i -g @google/gemini-cli`) 或填写 Gemini API Key，也可点右上角「免Key登录」。"
+		default:
+			hint = fmt.Sprintf("请安装 `%s` 并登录一次，或切换其他云端模型 / 「免Key登录」。", prov.Command)
+		}
+		send("error", fmt.Sprintf("未找到本机 `%s` CLI 或桌面内置引擎。\n\n%s", prov.Command, hint))
 		send("done", "")
 		return
 	}
 
-	args := make([]string, 0, len(prov.ArgsTemplate)+1)
+	binBase := strings.ToLower(strings.TrimSuffix(filepath.Base(bin), filepath.Ext(bin)))
+	selectedModel := strings.TrimSpace(prov.Model)
+	if strings.EqualFold(selectedModel, "default") {
+		selectedModel = ""
+	}
+
+	args := make([]string, 0, len(prov.ArgsTemplate)+4)
 	replacedPrompt := false
-	for _, a := range prov.ArgsTemplate {
-		if strings.Contains(a, "{{prompt}}") {
-			args = append(args, strings.ReplaceAll(a, "{{prompt}}", fullPrompt))
-			replacedPrompt = true
-		} else {
-			args = append(args, a)
+	useStdin := prov.UseStdin
+
+	switch {
+	case prov.ID == "claude" || binBase == "claude":
+		args = append(args, "-p")
+		if selectedModel != "" {
+			args = append(args, "--model", selectedModel)
+		}
+		useStdin = true
+	case prov.ID == "codex" || binBase == "codex":
+		args = append(args, "exec", "--skip-git-repo-check")
+		if selectedModel != "" {
+			args = append(args, "-m", selectedModel)
+		}
+		args = append(args, "-")
+		useStdin = true
+	case binBase == "gemini":
+		if selectedModel != "" && strings.HasPrefix(strings.ToLower(selectedModel), "gemini") {
+			args = append(args, "-m", selectedModel)
+		}
+		args = append(args, "-p", fullPrompt)
+		replacedPrompt = true
+		useStdin = false
+	default:
+		for _, a := range prov.ArgsTemplate {
+			if strings.Contains(a, "{{prompt}}") {
+				args = append(args, strings.ReplaceAll(a, "{{prompt}}", fullPrompt))
+				replacedPrompt = true
+			} else {
+				args = append(args, a)
+			}
+		}
+		if (prov.ID == "antigravity" || binBase == "agy" || binBase == "antigravity") && selectedModel != "" {
+			args = append([]string{"--model", selectedModel}, args...)
 		}
 	}
 
@@ -935,8 +1339,8 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 			cmd.Dir = req.Workspace
 		}
 	}
-	cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
-	if prov.UseStdin || !replacedPrompt {
+	cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "NO_COLOR=1", "TERM=dumb")
+	if useStdin || !replacedPrompt {
 		cmd.Stdin = strings.NewReader(fullPrompt)
 	}
 
@@ -993,7 +1397,116 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 		if msg == "" {
 			msg = err.Error()
 		}
-		send("error", fmt.Sprintf("CLI `%s` exited with error:\n%s", prov.Command, msg))
+		send("error", fmt.Sprintf("CLI `%s` exited with error:\n%s", filepath.Base(bin), msg))
+	}
+	send("done", "")
+}
+
+func isAnthropicProvider(prov *ProviderConfig) bool {
+	if prov == nil {
+		return false
+	}
+	if prov.ID == "anthropic" || prov.ID == "claude" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(prov.BaseURL), "api.anthropic.com")
+}
+
+func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, history []ChatTurn, fullPrompt string, send func(evt, text string)) {
+	apiKey := prov.effectiveAPIKey()
+	if apiKey == "" {
+		send("error", fmt.Sprintf("请先配置 %s 的 Anthropic API Key，或安装并登录本机 Claude Code CLI。", prov.Name))
+		send("done", "")
+		return
+	}
+	base := strings.TrimRight(strings.TrimSpace(prov.BaseURL), "/")
+	if base == "" {
+		base = "https://api.anthropic.com/v1"
+	}
+	messages := make([]map[string]string, 0, len(history)+1)
+	start := 0
+	if len(history) > 10 {
+		start = len(history) - 10
+	}
+	for _, h := range history[start:] {
+		if (h.Role == "user" || h.Role == "assistant") && strings.TrimSpace(h.Content) != "" {
+			c := h.Content
+			if len(c) > 8000 {
+				c = c[:8000]
+			}
+			messages = append(messages, map[string]string{"role": h.Role, "content": c})
+		}
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": fullPrompt})
+
+	model := strings.TrimSpace(prov.Model)
+	if model == "" {
+		model = "claude-sonnet-4-6"
+	}
+	payload := map[string]interface{}{
+		"model":      model,
+		"max_tokens": 8192,
+		"stream":     true,
+		"system":     "You are an expert AI coding assistant inside MASTERBRAIN IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks.",
+		"messages":   messages,
+	}
+	bodyBytes, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/messages", bytes.NewReader(bodyBytes))
+	if err != nil {
+		send("error", err.Error())
+		send("done", "")
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		send("error", "Anthropic HTTP request failed: "+err.Error())
+		send("done", "")
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		send("error", fmt.Sprintf("Anthropic 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
+		send("done", "")
+		return
+	}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if data == "" || data == "[DONE]" {
+			continue
+		}
+		var ev struct {
+			Type  string `json:"type"`
+			Delta struct {
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				Thinking string `json:"thinking"`
+			} `json:"delta"`
+		}
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			continue
+		}
+		if ev.Type == "content_block_delta" {
+			if ev.Delta.Thinking != "" {
+				send("thinking", ev.Delta.Thinking)
+			}
+			if ev.Delta.Text != "" {
+				send("chunk", ev.Delta.Text)
+			}
+		}
 	}
 	send("done", "")
 }
@@ -1014,7 +1527,7 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 	messages := make([]map[string]string, 0, len(history)+2)
 	messages = append(messages, map[string]string{
 		"role":    "system",
-		"content": "You are an expert AI coding assistant inside JetLite IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks.",
+		"content": "You are an expert AI coding assistant inside MASTERBRAIN IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks.",
 	})
 	// Include last 10 turns of multi-turn conversation memory
 	start := 0
@@ -1193,7 +1706,7 @@ func dedupeKeepOrder(items ...[]string) []string {
 }
 
 // FetchModels pulls the live list of available models from a provider's remote /models endpoint
-// (or Ollama /api/tags) and merges with known preset models so the dropdown is always complete.
+// (or Ollama /api/tags or Anthropic /v1/models) and merges with known preset models so the dropdown is always complete.
 func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsResult {
 	// Hydrate missing fields from stored provider config if ID matches
 	var stored *ProviderConfig
@@ -1226,17 +1739,6 @@ func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsRes
 		}
 	}
 
-	if cfg.Mode == "cli" {
-		models := dedupeKeepOrder(cfg.PresetModels)
-		return ModelsResult{
-			OK:      true,
-			Live:    false,
-			Source:  "cli-presets",
-			Models:  models,
-			Message: fmt.Sprintf("CLI 内置支持 %d 个模型标识", len(models)),
-		}
-	}
-
 	// Local Ollama: probe /api/tags directly
 	if cfg.ID == "ollama" || strings.Contains(cfg.BaseURL, ":11434") {
 		if live, ok := probeOllamaModels(cfg.BaseURL); ok && len(live) > 0 {
@@ -1254,6 +1756,16 @@ func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsRes
 
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	apiKey := cfg.effectiveAPIKey()
+	if cfg.Mode == "cli" && (apiKey == "" || base == "") {
+		models := dedupeKeepOrder(cfg.PresetModels)
+		return ModelsResult{
+			OK:      true,
+			Live:    false,
+			Source:  "cli-presets",
+			Models:  models,
+			Message: fmt.Sprintf("桌面/CLI 内置完整目录 %d 个模型（支持输入任意自定义模型名）", len(models)),
+		}
+	}
 	if base == "" {
 		return ModelsResult{
 			OK:      false,
@@ -1268,9 +1780,9 @@ func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsRes
 	defer cancel()
 	client := &http.Client{Timeout: 8 * time.Second}
 
-	// Build candidate /models endpoints (handles standard /v1/models and Volcengine / custom roots)
+	isAnthropic := isAnthropicProvider(&cfg)
 	endpoints := []string{base + "/models"}
-	if !strings.HasSuffix(base, "/v1") && !strings.HasSuffix(base, "/v3") && !strings.HasSuffix(base, "/v4") {
+	if !strings.HasSuffix(base, "/v1") && !strings.HasSuffix(base, "/v3") && !strings.HasSuffix(base, "/v4") && !strings.HasSuffix(base, "/openai") {
 		endpoints = append(endpoints, base+"/v1/models")
 	}
 
@@ -1281,7 +1793,12 @@ func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsRes
 			continue
 		}
 		req.Header.Set("Accept", "application/json")
-		if apiKey != "" {
+		if isAnthropic {
+			if apiKey != "" {
+				req.Header.Set("x-api-key", apiKey)
+			}
+			req.Header.Set("anthropic-version", "2023-06-01")
+		} else if apiKey != "" {
 			req.Header.Set("Authorization", "Bearer "+apiKey)
 		}
 		resp, err := client.Do(req)
@@ -1302,7 +1819,7 @@ func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsRes
 					Live:    true,
 					Source:  "remote-api",
 					Models:  merged,
-					Message: fmt.Sprintf("实时从服务端拉取到 %d 个可用模型", len(liveModels)),
+					Message: fmt.Sprintf("实时从服务端拉取到 %d 个可用模型（合并内置共 %d 个）", len(liveModels), len(merged)),
 				}
 			}
 		} else if resp.StatusCode == 401 || resp.StatusCode == 403 {
@@ -1315,7 +1832,7 @@ func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsRes
 	fallback := dedupeKeepOrder(cfg.PresetModels)
 	msg := fmt.Sprintf("已加载内置模型目录 (%d 个)", len(fallback))
 	if apiKey == "" && (stored == nil || stored.RequiresKey) {
-		msg = fmt.Sprintf("填写 API Key 后即可实时拉取远端最新模型（当前展示 %d 个常用预设）", len(fallback))
+		msg = fmt.Sprintf("填写 API Key 后即可实时拉取远端最新模型（当前展示 %d 个内置旗舰模型）", len(fallback))
 	} else if lastErrMsg != "" {
 		msg = fmt.Sprintf("该服务商暂未开放 /models 列表接口 (%s)，已展示 %d 个可用模型且支持手动输入任意模型 ID", lastErrMsg, len(fallback))
 	}

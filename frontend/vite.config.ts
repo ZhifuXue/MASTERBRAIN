@@ -13,10 +13,13 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('monaco-editor')) {
+          if (id.includes('preload-helper') || id.includes('commonjsHelpers')) {
+            return 'vendor-react';
+          }
+          if (id.includes('node_modules/monaco-editor')) {
             return 'vendor-monaco';
           }
-          if (id.includes('@xterm')) {
+          if (id.includes('node_modules/@xterm')) {
             return 'vendor-xterm';
           }
           if (id.includes('node_modules/react') || id.includes('node_modules/scheduler')) {
