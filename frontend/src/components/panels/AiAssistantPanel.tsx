@@ -443,7 +443,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       }
       if (attachGitDiff) {
         try {
-          const d = await api<{ diff: string }>('/api/git/diff-all?staged=false');
+          const d = await api<{ diff: string }>('/api/git/diff-all?staged=false&includeUntracked=true');
           if (d.diff) attachments.push({ kind: 'git-diff', title: 'Working Tree Git Diff', content: d.diff });
         } catch {}
       }

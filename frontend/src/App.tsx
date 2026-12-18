@@ -17,7 +17,7 @@ import { useDialog } from './components/modals/DialogContext';
 import { fmtShortcut } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
-  ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
+  AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
   LiveTemplate, OpenTab, PortProcess, ProjectModel, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
 } from './types';
 
@@ -1504,10 +1504,19 @@ export const App: React.FC = () => {
   };
 
   const runOneShotAI = async (action: string, prompt: string, attachments: any[]): Promise<string> => {
+    let targetProviderId = aiProviderId;
+    try {
+      const list = await api<AIProvider[]>('/api/ai/providers');
+      const cur = (list || []).find((p) => p.id === targetProviderId);
+      if (!cur || !cur.detected) {
+        const ready = (list || []).find((p) => p.detected);
+        if (ready) targetProviderId = ready.id;
+      }
+    } catch {}
     let out = '';
     await streamSSE(
       '/api/ai/stream',
-      { providerId: aiProviderId, action, prompt, workspace: workspaceRoot, attachments },
+      { providerId: targetProviderId, action, prompt, workspace: workspaceRoot, attachments },
       (evt) => {
         if (evt.type === 'chunk') out += evt.data;
         if (evt.type === 'error') throw new Error(evt.data);

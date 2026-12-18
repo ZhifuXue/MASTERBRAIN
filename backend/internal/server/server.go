@@ -156,6 +156,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/git/commit", s.handleGitCommit)
 	mux.HandleFunc("/api/git/diff", s.handleGitDiff)
 	mux.HandleFunc("/api/git/diff-all", s.handleGitDiffAll)
+	mux.HandleFunc("/api/git/draft-commit-msg", s.handleGitDraftCommitMsg)
 	mux.HandleFunc("/api/git/apply-hunk", s.handleGitApplyHunk)
 	mux.HandleFunc("/api/git/branches", s.handleGitBranches)
 	mux.HandleFunc("/api/git/checkout", s.handleGitCheckout)
@@ -1170,12 +1171,45 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGitDiffAll(w http.ResponseWriter, r *http.Request) {
 	staged := r.URL.Query().Get("staged") == "true"
-	diff, err := s.Git.FullWorkingDiff(s.repoDir(r), staged)
+	includeUntracked := r.URL.Query().Get("includeUntracked") == "true"
+	var paths []string
+	if r.Method == http.MethodPost {
+		var body struct {
+			Paths            []string `json:"paths"`
+			Staged           bool     `json:"staged"`
+			IncludeUntracked bool     `json:"includeUntracked"`
+		}
+		if err := decodeJSON(r, &body); err == nil {
+			paths = body.Paths
+			staged = body.Staged
+			includeUntracked = body.IncludeUntracked
+		}
+	}
+	diff, err := s.Git.FullWorkingDiffForPaths(s.repoDir(r), staged, paths, includeUntracked)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	writeJSON(w, map[string]string{"diff": diff})
+}
+
+func (s *Server) handleGitDraftCommitMsg(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Diff  string   `json:"diff"`
+		Paths []string `json:"paths"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	diff := body.Diff
+	if strings.TrimSpace(diff) == "" {
+		if d, err := s.Git.FullWorkingDiffForPaths(s.repoDir(r), false, body.Paths, true); err == nil {
+			diff = d
+		}
+	}
+	msg := git.DraftConventionalCommitMessage(diff, body.Paths)
+	writeJSON(w, map[string]string{"message": msg})
 }
 
 func (s *Server) handleGitApplyHunk(w http.ResponseWriter, r *http.Request) {

@@ -2251,4 +2251,79 @@ export class OAuthProvider implements AuthProvider {
 			t.Fatalf("expected automatic OpenRouter fallback discovering gemini-5-fallback without :batch noise, got %+v", resFB)
 		}
 	})
+
+	// ==================== TC-079k: Checked Unversioned Files Diff Synthesis & Smart Commit Message Drafting ====================
+	t.Run("TC079k_GitSelectedUnversionedDiffAndSmartCommitDraft", func(t *testing.T) {
+		repoDir := t.TempDir()
+		runGit := func(args ...string) {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = repoDir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v %s", args, err, string(out))
+			}
+		}
+		runGit("init")
+		runGit("config", "user.name", "MASTERBRAIN Tester")
+		runGit("config", "user.email", "tester@masterbrain.dev")
+		_ = os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Init\n"), 0644)
+		runGit("add", "README.md")
+		runGit("commit", "-m", "chore: initial commit")
+
+		// Create 3 Unversioned (untracked) files — matching exact user screenshot scenario
+		_ = os.WriteFile(filepath.Join(repoDir, "TRD-customer-experience-QA.md"), []byte("# 客户体验 QA 方案\n\n新增核心体验验收标准。\n"), 0644)
+		_ = os.WriteFile(filepath.Join(repoDir, "TRD-scrap-new-node-QA.md"), []byte("# 报废新节点 QA Checklist\n\n新增节点流转校验用例。\n"), 0644)
+		_ = os.WriteFile(filepath.Join(repoDir, "ducc-track-i18n.json"), []byte("{\"node\":\"scrap\"}\n"), 0644)
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": repoDir}, tok)
+		if openRR.Code != http.StatusOK {
+			t.Fatalf("open git repo failed: %d %s", openRR.Code, openRR.Body.String())
+		}
+
+		// 1. POST /api/git/diff-all with ONLY the 2 checked unversioned files -> synthesizes unified diff excluding unchecked file
+		diffRR := reqJSON(t, h, http.MethodPost, "/api/git/diff-all", map[string]interface{}{
+			"paths":            []string{"TRD-customer-experience-QA.md", "TRD-scrap-new-node-QA.md"},
+			"staged":           false,
+			"includeUntracked": true,
+		}, tok)
+		if diffRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/git/diff-all failed: %d %s", diffRR.Code, diffRR.Body.String())
+		}
+		var diffResp struct {
+			Diff string `json:"diff"`
+		}
+		_ = json.Unmarshal(diffRR.Body.Bytes(), &diffResp)
+		if !strings.Contains(diffResp.Diff, "+++ b/TRD-customer-experience-QA.md") ||
+			!strings.Contains(diffResp.Diff, "+++ b/TRD-scrap-new-node-QA.md") ||
+			!strings.Contains(diffResp.Diff, "new file mode 100644") {
+			t.Fatalf("expected synthesized unified diffs for checked unversioned files, got: %s", diffResp.Diff)
+		}
+		if strings.Contains(diffResp.Diff, "ducc-track-i18n.json") {
+			t.Fatalf("unchecked unversioned file leaked into checked-paths diff: %s", diffResp.Diff)
+		}
+
+		// 2. GET /api/git/diff on an unversioned file also synthesizes unified diff & additions count
+		singleRR := reqJSON(t, h, http.MethodGet, "/api/git/diff?path=TRD-customer-experience-QA.md&staged=false", nil, tok)
+		if singleRR.Code != http.StatusOK || !strings.Contains(singleRR.Body.String(), "+++ b/TRD-customer-experience-QA.md") {
+			t.Fatalf("expected synthesized single-file unified diff for unversioned file, got %d %s", singleRR.Code, singleRR.Body.String())
+		}
+
+		// 3. POST /api/git/draft-commit-msg produces clean Conventional Commit summarizing ONLY the 2 checked files
+		draftRR := reqJSON(t, h, http.MethodPost, "/api/git/draft-commit-msg", map[string]interface{}{
+			"diff":  diffResp.Diff,
+			"paths": []string{"TRD-customer-experience-QA.md", "TRD-scrap-new-node-QA.md"},
+		}, tok)
+		if draftRR.Code != http.StatusOK {
+			t.Fatalf("POST /api/git/draft-commit-msg failed: %d %s", draftRR.Code, draftRR.Body.String())
+		}
+		var draftResp struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(draftRR.Body.Bytes(), &draftResp)
+		if !strings.HasPrefix(draftResp.Message, "docs: add ") ||
+			!strings.Contains(draftResp.Message, "TRD-customer-experience-QA") ||
+			!strings.Contains(draftResp.Message, "TRD-scrap-new-node-QA") ||
+			strings.Contains(draftResp.Message, "ducc-track-i18n.json") {
+			t.Fatalf("unexpected drafted commit message: %q", draftResp.Message)
+		}
+	})
 }

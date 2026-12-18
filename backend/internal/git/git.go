@@ -547,6 +547,72 @@ func parseHunks(filePath, unified string) ([]DiffHunk, int, int) {
 	return hunks, adds, dels
 }
 
+func isBinarySample(data []byte) bool {
+	limit := len(data)
+	if limit > 8000 {
+		limit = 8000
+	}
+	for i := 0; i < limit; i++ {
+		if data[i] == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// synthesizeUntrackedDiff builds a standard unified diff for an unversioned/untracked file
+// so AI Commit Message, AI Code Review, and Hunk preview work seamlessly on newly created files.
+func synthesizeUntrackedDiff(root, relPath string, maxBytes int) string {
+	norm := filepath.ToSlash(strings.TrimSpace(relPath))
+	if norm == "" {
+		return ""
+	}
+	abs := filepath.Join(root, filepath.FromSlash(norm))
+	st, err := os.Stat(abs)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n", norm, norm))
+	if st.Size() == 0 {
+		sb.WriteString("--- /dev/null\n+++ b/" + norm + "\n")
+		return sb.String()
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return sb.String()
+	}
+	defer f.Close()
+
+	if maxBytes <= 0 {
+		maxBytes = 24 * 1024
+	}
+	buf := make([]byte, maxBytes)
+	n, _ := f.Read(buf)
+	data := buf[:n]
+	if isBinarySample(data) {
+		sb.WriteString(fmt.Sprintf("Binary files /dev/null and b/%s differ (%d bytes)\n", norm, st.Size()))
+		return sb.String()
+	}
+
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	const maxLines = 220
+	truncated := int64(n) < st.Size()
+	if len(lines) > maxLines {
+		lines = lines[:maxLines]
+		truncated = true
+	}
+	sb.WriteString(fmt.Sprintf("--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n", norm, len(lines)))
+	for _, l := range lines {
+		sb.WriteString("+" + l + "\n")
+	}
+	if truncated {
+		sb.WriteString(fmt.Sprintf("+... (truncated, total %d bytes)\n", st.Size()))
+	}
+	return sb.String()
+}
+
 func (e *Engine) FileDiff(dir, relPath string, staged bool) (*FileDiff, error) {
 	root, ok := e.RepoRoot(dir)
 	if !ok {
@@ -566,6 +632,9 @@ func (e *Engine) FileDiff(dir, relPath string, staged bool) (*FileDiff, error) {
 			mod = string(data)
 		}
 		unified, _, _ = e.run(nil, root, "", "diff", "--", relPath)
+		if strings.TrimSpace(unified) == "" && orig == "" && mod != "" {
+			unified = synthesizeUntrackedDiff(root, relPath, 64*1024)
+		}
 	}
 	hunks, adds, dels := parseHunks(relPath, unified)
 	return &FileDiff{
@@ -581,15 +650,246 @@ func (e *Engine) FileDiff(dir, relPath string, staged bool) (*FileDiff, error) {
 }
 
 func (e *Engine) FullWorkingDiff(dir string, stagedOnly bool) (string, error) {
-	args := []string{"diff"}
+	return e.FullWorkingDiffForPaths(dir, stagedOnly, nil, false)
+}
+
+// FullWorkingDiffForPaths builds a unified diff scoped to `paths` (if provided) and automatically
+// synthesizes unified new-file diffs for checked or unversioned (untracked) files.
+func (e *Engine) FullWorkingDiffForPaths(dir string, stagedOnly bool, paths []string, includeUntracked bool) (string, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return "", errors.New("not a git repository")
+	}
+
+	const maxTotalBytes = 64 * 1024
+	var sb strings.Builder
+	appendSection := func(chunk string) {
+		chunk = strings.TrimSpace(chunk)
+		if chunk == "" || sb.Len() >= maxTotalBytes {
+			return
+		}
+		if sb.Len() > 0 {
+			sb.WriteString("\n")
+		}
+		rem := maxTotalBytes - sb.Len()
+		if len(chunk) > rem {
+			chunk = chunk[:rem] + "\n... (diff truncated)\n"
+		}
+		sb.WriteString(chunk)
+		sb.WriteString("\n")
+	}
+
+	// Case 1: Specific checked paths selected in IntelliJ Commit panel
+	if len(paths) > 0 {
+		seen := map[string]bool{}
+		for _, raw := range paths {
+			p := filepath.ToSlash(strings.TrimSpace(raw))
+			if p == "" || seen[p] {
+				continue
+			}
+			seen[p] = true
+
+			var gotAny bool
+			if stagedOut, _, err := e.run(nil, root, "", "diff", "--cached", "--", p); err == nil && strings.TrimSpace(stagedOut) != "" {
+				appendSection(stagedOut)
+				gotAny = true
+			}
+			if !stagedOnly {
+				if workOut, _, err := e.run(nil, root, "", "diff", "--", p); err == nil && strings.TrimSpace(workOut) != "" {
+					appendSection(workOut)
+					gotAny = true
+				}
+			}
+			if !gotAny {
+				// Untracked / unversioned file (or brand-new file not yet staged)
+				if syn := synthesizeUntrackedDiff(root, p, 20*1024); syn != "" {
+					appendSection(syn)
+				}
+			}
+		}
+		return sb.String(), nil
+	}
+
+	// Case 2: Whole working tree / index diff
 	if stagedOnly {
-		args = append(args, "--cached")
+		out, _, err := e.run(nil, root, "", "diff", "--cached")
+		if err != nil {
+			return "", err
+		}
+		appendSection(out)
+	} else {
+		if stagedOut, _, err := e.run(nil, root, "", "diff", "--cached"); err == nil && strings.TrimSpace(stagedOut) != "" {
+			appendSection(stagedOut)
+		}
+		if workOut, _, err := e.run(nil, root, "", "diff"); err == nil && strings.TrimSpace(workOut) != "" {
+			appendSection(workOut)
+		}
 	}
-	out, _, err := e.run(nil, dir, "", args...)
-	if err != nil {
-		return "", err
+
+	if includeUntracked && sb.Len() < maxTotalBytes {
+		if stOut, _, err := e.run(nil, root, "", "status", "--porcelain=v1", "-uall"); err == nil {
+			count := 0
+			for _, line := range strings.Split(stOut, "\n") {
+				if !strings.HasPrefix(line, "?? ") {
+					continue
+				}
+				rel := strings.Trim(strings.TrimSpace(line[3:]), `"`)
+				if rel == "" {
+					continue
+				}
+				if syn := synthesizeUntrackedDiff(root, rel, 16*1024); syn != "" {
+					appendSection(syn)
+					count++
+					if count >= 20 || sb.Len() >= maxTotalBytes {
+						break
+					}
+				}
+			}
+		}
 	}
-	return out, nil
+
+	return sb.String(), nil
+}
+
+// DraftConventionalCommitMessage generates a high-signal Conventional Commit message directly from
+// a unified diff & file list as an instant local fallback whenever no AI provider is configured or reachable.
+func DraftConventionalCommitMessage(diff string, paths []string) string {
+	fileOrder := make([]string, 0, len(paths))
+	seen := map[string]bool{}
+	addFile := func(p string) {
+		p = filepath.ToSlash(strings.TrimSpace(p))
+		if p != "" && !seen[p] {
+			seen[p] = true
+			fileOrder = append(fileOrder, p)
+		}
+	}
+	for _, p := range paths {
+		addFile(p)
+	}
+
+	addedFiles := map[string]bool{}
+	deletedFiles := map[string]bool{}
+	headingsByFile := map[string]string{}
+	curFile := ""
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			fields := strings.Fields(line)
+			if len(fields) >= 4 {
+				bPath := strings.TrimPrefix(fields[3], "b/")
+				curFile = bPath
+				addFile(bPath)
+			}
+			continue
+		}
+		if curFile != "" {
+			if strings.HasPrefix(line, "new file mode") {
+				addedFiles[curFile] = true
+			} else if strings.HasPrefix(line, "deleted file mode") {
+				deletedFiles[curFile] = true
+			} else if headingsByFile[curFile] == "" && strings.HasPrefix(line, "+#") {
+				h := strings.TrimSpace(strings.TrimLeft(strings.TrimPrefix(line, "+"), "#"))
+				if h != "" && len(h) <= 72 {
+					headingsByFile[curFile] = h
+				}
+			}
+		}
+	}
+
+	if len(fileOrder) == 0 {
+		return ""
+	}
+
+	allDocs := true
+	allTests := true
+	allConfig := true
+	allAdded := true
+	allDeleted := true
+	for _, f := range fileOrder {
+		low := strings.ToLower(f)
+		ext := strings.ToLower(filepath.Ext(low))
+		if ext != ".md" && ext != ".txt" && ext != ".rst" && !strings.Contains(low, "readme") && !strings.Contains(low, "doc") {
+			allDocs = false
+		}
+		if !strings.Contains(low, "test") && !strings.Contains(low, "spec") {
+			allTests = false
+		}
+		if ext != ".json" && ext != ".yml" && ext != ".yaml" && ext != ".toml" && ext != ".xml" && ext != ".properties" && !strings.Contains(low, "hook") {
+			allConfig = false
+		}
+		if !addedFiles[f] {
+			allAdded = false
+		}
+		if !deletedFiles[f] {
+			allDeleted = false
+		}
+	}
+
+	commitType := "feat"
+	switch {
+	case allDocs:
+		commitType = "docs"
+	case allTests:
+		commitType = "test"
+	case allConfig:
+		commitType = "chore"
+	case strings.Contains(strings.ToLower(diff), "fix ") || strings.Contains(strings.ToLower(diff), "bug"):
+		commitType = "fix"
+	}
+
+	verb := "update"
+	if allAdded {
+		verb = "add"
+	} else if allDeleted {
+		verb = "remove"
+	}
+
+	shortBase := func(p string) string {
+		b := filepath.Base(p)
+		ext := filepath.Ext(b)
+		if ext != "" && len(b) > len(ext)+2 {
+			return strings.TrimSuffix(b, ext)
+		}
+		return b
+	}
+
+	var subject string
+	switch len(fileOrder) {
+	case 1:
+		subject = fmt.Sprintf("%s: %s %s", commitType, verb, shortBase(fileOrder[0]))
+	case 2:
+		subject = fmt.Sprintf("%s: %s %s and %s", commitType, verb, shortBase(fileOrder[0]), shortBase(fileOrder[1]))
+	default:
+		subject = fmt.Sprintf("%s: %s %s and %d more files", commitType, verb, shortBase(fileOrder[0]), len(fileOrder)-1)
+	}
+	if len(subject) > 72 {
+		subject = fmt.Sprintf("%s: %s %d files", commitType, verb, len(fileOrder))
+	}
+
+	var sb strings.Builder
+	sb.WriteString(subject)
+	sb.WriteString("\n")
+	limit := len(fileOrder)
+	if limit > 8 {
+		limit = 8
+	}
+	for i := 0; i < limit; i++ {
+		f := fileOrder[i]
+		action := "Update"
+		if addedFiles[f] {
+			action = "Add"
+		} else if deletedFiles[f] {
+			action = "Remove"
+		}
+		if h := headingsByFile[f]; h != "" {
+			sb.WriteString(fmt.Sprintf("\n- %s %s (%s)", action, f, h))
+		} else {
+			sb.WriteString(fmt.Sprintf("\n- %s %s", action, f))
+		}
+	}
+	if len(fileOrder) > limit {
+		sb.WriteString(fmt.Sprintf("\n- ... and %d more files", len(fileOrder)-limit))
+	}
+	return strings.TrimSpace(sb.String())
 }
 
 func (e *Engine) Branches(dir string) ([]BranchInfo, error) {

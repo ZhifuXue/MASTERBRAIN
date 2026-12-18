@@ -1047,6 +1047,73 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       }
     });
 
+    // TC-103: Git Commit Panel — Checked Unversioned Files Diff & AI Message Generation
+    await step('TC-103', 'Git Commit Panel Checked Unversioned Files Generate Commit Message', async () => {
+      const gitProj = path.join(tmpRoot, 'git-unversioned-commit-e2e');
+      fs.mkdirSync(gitProj, { recursive: true });
+      execFileSync('git', ['init'], { cwd: gitProj });
+      execFileSync('git', ['config', 'user.name', 'E2E User'], { cwd: gitProj });
+      execFileSync('git', ['config', 'user.email', 'e2e@masterbrain.dev'], { cwd: gitProj });
+      fs.writeFileSync(path.join(gitProj, 'README.md'), '# Repo\n');
+      execFileSync('git', ['add', 'README.md'], { cwd: gitProj });
+      execFileSync('git', ['commit', '-m', 'chore: init'], { cwd: gitProj });
+
+      // Create 3 Unversioned Files matching the exact user screenshot scenario
+      fs.writeFileSync(path.join(gitProj, 'TRD-customer-experience-QA.md'), '# 客户体验 QA 方案\n\n新增体验回归清单。\n');
+      fs.writeFileSync(path.join(gitProj, 'TRD-scrap-new-node-QA.md'), '# 报废新节点 QA 文档\n\n补充新节点流转规则。\n');
+      fs.writeFileSync(path.join(gitProj, 'ducc-track-i18n.json'), '{"skip": true}\n');
+
+      const opened = await evalInPage(`(async () => {
+        const tok = window.jetlite?.token || '';
+        const r = await fetch('/api/workspace/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-JetLite-Token': tok },
+          body: JSON.stringify({ path: ${JSON.stringify(gitProj)} })
+        });
+        return r.ok;
+      })()`);
+      if (!opened) throw new Error('Failed to open gitProj workspace');
+      await mainWindow.webContents.reloadIgnoringCache();
+      await waitForSelector('[data-testid="ide-menubar"]', 10000);
+      await sleep(350);
+
+      // Switch left dock to Git Commit panel
+      await evalInPage(`(() => {
+        const btn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => /Commit|Git|提交/i.test(b.title || b.textContent || ''));
+        if (!btn) throw new Error('Git Commit rail button not found');
+        btn.click();
+      })()`);
+      await waitForSelector('[data-testid="git-ai-commit-btn"]', 6000);
+      await waitForSelector('[data-testid="git-file-checkbox"][data-file-path="TRD-customer-experience-QA.md"]', 6000);
+
+      // Check ONLY the 2 TRD-*.md unversioned files (leave ducc-track-i18n.json unchecked)
+      await evalInPage(`(() => {
+        for (const p of ['TRD-customer-experience-QA.md', 'TRD-scrap-new-node-QA.md']) {
+          const cb = document.querySelector('[data-testid="git-file-checkbox"][data-file-path="' + p + '"]');
+          if (!cb) throw new Error('Missing checkbox for ' + p);
+          if (!cb.checked) cb.click();
+        }
+      })()`);
+      await sleep(150);
+
+      // Click "AI Message" and wait for commit textarea to populate
+      await evalInPage(`document.querySelector('[data-testid="git-ai-commit-btn"]').click()`);
+      const start = Date.now();
+      let draft = '';
+      while (Date.now() - start < 8000) {
+        draft = await evalInPage(`document.querySelector('[data-testid="git-commit-textarea"]')?.value || ''`);
+        if (draft.trim().length > 0) break;
+        await sleep(150);
+      }
+      const noticeText = await evalInPage(`document.querySelector('[data-testid="git-commit-notice"]')?.innerText || ''`);
+      if (!draft.trim() || noticeText.includes('No diff changes found')) {
+        throw new Error(`Expected commit message generated for checked unversioned files, got draft=${JSON.stringify(draft)}, notice=${JSON.stringify(noticeText)}`);
+      }
+      if (!draft.includes('TRD-customer-experience-QA') || !draft.includes('TRD-scrap-new-node-QA') || draft.includes('ducc-track-i18n.json')) {
+        throw new Error(`Expected commit draft scoped to the 2 checked TRD docs only, got: ${draft}`);
+      }
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

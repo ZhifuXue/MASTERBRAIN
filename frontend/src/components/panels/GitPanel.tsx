@@ -216,21 +216,59 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     }
   };
 
+  const cleanCommitDraft = (raw: string): string => {
+    let s = (raw || '').trim();
+    const fenceMatch = s.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
+    if (fenceMatch) s = fenceMatch[1].trim();
+    return s;
+  };
+
   const handleAICommitMsg = async () => {
     setBusy(true);
-    setNotice('Generating commit message via AI...');
+    const selected = Array.from(checkedPaths);
+    setNotice(selected.length > 0 ? `正在分析已勾选的 ${selected.length} 个文件 Diff...` : '正在分析当前工作区改动...');
     try {
-      let diffRes = await api<{ diff: string }>('/api/git/diff-all?staged=true');
+      const diffRes = await api<{ diff: string }>('/api/git/diff-all', {
+        method: 'POST',
+        body: JSON.stringify({
+          paths: selected,
+          staged: false,
+          includeUntracked: true,
+        }),
+      });
       if (!diffRes.diff?.trim()) {
-        diffRes = await api<{ diff: string }>('/api/git/diff-all?staged=false');
-      }
-      if (!diffRes.diff?.trim()) {
-        setNotice('No diff changes found to summarize.');
+        setNotice('当前没有可总结的改动（请先修改或勾选文件）。');
         return;
       }
-      const generated = await onAIGenerateCommit(diffRes.diff);
-      if (generated) setMessage(generated.trim());
-      setNotice('AI commit message drafted.');
+      try {
+        const generated = cleanCommitDraft(await onAIGenerateCommit(diffRes.diff));
+        if (generated) {
+          setMessage(generated);
+          setNotice(`✓ 已根据${selected.length > 0 ? `已勾选的 ${selected.length} 个文件` : '工作区改动'}生成 Commit Message`);
+          return;
+        }
+      } catch (aiErr: any) {
+        const draftRes = await api<{ message: string }>('/api/git/draft-commit-msg', {
+          method: 'POST',
+          body: JSON.stringify({ diff: diffRes.diff, paths: selected }),
+        });
+        if (draftRes?.message?.trim()) {
+          setMessage(draftRes.message.trim());
+          setNotice(`✓ 已基于勾选文件 Diff 生成提交说明（AI 未就绪: ${String(aiErr?.message || '').slice(0, 60)}，已自动本地总结）`);
+          return;
+        }
+        throw aiErr;
+      }
+      const draftRes = await api<{ message: string }>('/api/git/draft-commit-msg', {
+        method: 'POST',
+        body: JSON.stringify({ diff: diffRes.diff, paths: selected }),
+      });
+      if (draftRes?.message?.trim()) {
+        setMessage(draftRes.message.trim());
+        setNotice('✓ 已基于勾选文件 Diff 自动生成提交说明');
+      } else {
+        setNotice('未能生成 Commit Message，请重试或手动输入。');
+      }
     } catch (e: any) {
       setNotice(`AI error: ${e.message}`);
     } finally {
@@ -240,13 +278,23 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
 
   const handleAIReview = async () => {
     try {
-      let diffRes = await api<{ diff: string }>('/api/git/diff-all?staged=true');
-      if (!diffRes.diff?.trim()) diffRes = await api<{ diff: string }>('/api/git/diff-all?staged=false');
+      const selected = Array.from(checkedPaths);
+      const diffRes = await api<{ diff: string }>('/api/git/diff-all', {
+        method: 'POST',
+        body: JSON.stringify({
+          paths: selected,
+          staged: false,
+          includeUntracked: true,
+        }),
+      });
       if (!diffRes.diff?.trim()) {
         setNotice('No diff available for review.');
         return;
       }
-      onAICodeReview(diffRes.diff, `Working Tree Diff (${status?.branch || 'HEAD'})`);
+      const title = selected.length > 0
+        ? `Selected ${selected.length} File(s) Diff (${status?.branch || 'HEAD'})`
+        : `Working Tree Diff (${status?.branch || 'HEAD'})`;
+      onAICodeReview(diffRes.diff, title);
     } catch (e: any) {
       setNotice(`Error: ${e.message}`);
     }
@@ -303,6 +351,8 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
       <div key={`${f.path}-${f.indexCode}${f.workCode}`} className="tree-row" style={{ paddingLeft: 6, height: 26 }}>
         <input
           type="checkbox"
+          data-testid="git-file-checkbox"
+          data-file-path={f.path}
           checked={checked}
           onChange={() => toggleCheck(f.path)}
           onClick={(e) => e.stopPropagation()}
@@ -604,13 +654,20 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
             <input type="checkbox" checked={amend} onChange={(e) => setAmend(e.target.checked)} style={{ accentColor: 'var(--accent)' }} />
             Amend last commit
           </label>
-          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={handleAICommitMsg} title="Generate Commit Message using AI">
+          <button
+            className="btn btn-ghost btn-sm"
+            data-testid="git-ai-commit-btn"
+            disabled={busy}
+            onClick={handleAICommitMsg}
+            title="基于已勾选文件（含新增未跟踪文件）智能生成 Commit Message"
+          >
             <Sparkles size={12} color="var(--accent-text)" /> AI Message
           </button>
         </div>
 
         <textarea
           className="textarea"
+          data-testid="git-commit-textarea"
           rows={3}
           placeholder="Commit message (⌘Enter to commit)..."
           value={message}
@@ -633,7 +690,10 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
         </div>
 
         {notice && (
-          <div style={{ fontSize: 11, color: notice.startsWith('Error') || notice.startsWith('AI error') ? 'var(--red)' : 'var(--green-bright)', wordBreak: 'break-word' }}>
+          <div
+            data-testid="git-commit-notice"
+            style={{ fontSize: 11, color: notice.startsWith('Error') || notice.startsWith('AI error') ? 'var(--red)' : 'var(--green-bright)', wordBreak: 'break-word' }}
+          >
             {notice}
           </div>
         )}
