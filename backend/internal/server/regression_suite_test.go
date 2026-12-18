@@ -1855,7 +1855,273 @@ func TestTC079h_AIModelsDesktopBridgeAndRedisElasticsearchDB(t *testing.T) {
 			t.Fatalf("expected DELETE /orders flagged dangerous, got %s", safeRR.Body.String())
 		}
 	})
+
+	// ==================== TC-079i: Java Interface & Method Go-to-Implementation, Multi-line/Transitive/MyBatis XML & Gutter Nav ====================
+	t.Run("TC079i_JavaInterfaceMethodAndMultiLineImplementationJump", func(t *testing.T) {
+		wsRoot := t.TempDir()
+		domainGatewayDir := filepath.Join(wsRoot, "intl-track-domain", "src", "main", "java", "com", "jd", "intl", "track", "standard", "gateway")
+		domainModelDir := filepath.Join(wsRoot, "intl-track-domain", "src", "main", "java", "com", "jd", "intl", "track", "standard", "model")
+		infraImplDir := filepath.Join(wsRoot, "intl-track-infra", "src", "main", "java", "com", "jd", "intl", "track", "standard", "gateway", "impl")
+		mapperDir := filepath.Join(wsRoot, "intl-track-infra", "src", "main", "resources", "mapper")
+		appDir := filepath.Join(wsRoot, "intl-track-app", "src", "main", "java", "com", "jd", "intl", "track", "app")
+		otherDir := filepath.Join(wsRoot, "intl-track-other", "src", "main", "java", "com", "jd", "other")
+		for _, dir := range []string{domainGatewayDir, domainModelDir, infraImplDir, mapperDir, appDir, otherDir} {
+			_ = os.MkdirAll(dir, 0755)
+		}
+
+		boPath := filepath.Join(domainModelDir, "StandardTrackMilestoneBO.java")
+		_ = os.WriteFile(boPath, []byte(`package com.jd.intl.track.standard.model;
+
+public class StandardTrackMilestoneBO {
+    private Long id;
 }
+`), 0644)
+
+		ifacePath := filepath.Join(domainGatewayDir, "StandardTrackMilestoneGateway.java")
+		_ = os.WriteFile(ifacePath, []byte(`package com.jd.intl.track.standard.gateway;
+
+import com.jd.intl.track.standard.model.StandardTrackMilestoneBO;
+import java.util.List;
+
+/**
+ * 标准追踪节点 Gateway 接口
+ */
+public interface StandardTrackMilestoneGateway {
+
+    /**
+     * 根据节点ID查询标准追踪节点
+     */
+    StandardTrackMilestoneBO getById(Long milestoneId);
+
+    List<StandardTrackMilestoneBO> listByTrackNo(
+            String trackNo,
+            int limit
+    );
+}
+`), 0644)
+
+		implPath := filepath.Join(infraImplDir, "StandardTrackMilestoneGatewayImpl.java")
+		_ = os.WriteFile(implPath, []byte(`package com.jd.intl.track.standard.gateway.impl;
+
+import com.jd.intl.track.standard.gateway.StandardTrackMilestoneGateway;
+import com.jd.intl.track.standard.model.StandardTrackMilestoneBO;
+
+public class StandardTrackMilestoneGatewayImpl
+        extends BaseGateway<StandardTrackMilestoneBO>
+        implements StandardTrackMilestoneGateway,
+                   java.io.Serializable {
+
+    @Override
+    public StandardTrackMilestoneBO getById(Long milestoneId) {
+        return new StandardTrackMilestoneBO();
+    }
+
+    @Override
+    public java.util.List<StandardTrackMilestoneBO> listByTrackNo(
+            String trackNo,
+            int limit) {
+        return java.util.Collections.emptyList();
+    }
+}
+`), 0644)
+
+		cachedImplPath := filepath.Join(infraImplDir, "CachedMilestoneGatewayImpl.java")
+		_ = os.WriteFile(cachedImplPath, []byte(`package com.jd.intl.track.standard.gateway.impl;
+
+import com.jd.intl.track.standard.model.StandardTrackMilestoneBO;
+
+public class CachedMilestoneGatewayImpl extends StandardTrackMilestoneGatewayImpl {
+    @Override
+    public StandardTrackMilestoneBO getById(Long milestoneId) {
+        return super.getById(milestoneId);
+    }
+}
+`), 0644)
+
+		xmlPath := filepath.Join(mapperDir, "StandardTrackMilestoneMapper.xml")
+		_ = os.WriteFile(xmlPath, []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="com.jd.intl.track.standard.gateway.StandardTrackMilestoneGateway">
+    <select id="getById" resultType="com.jd.intl.track.standard.model.StandardTrackMilestoneBO">
+        SELECT * FROM standard_track_milestone WHERE id = #{milestoneId}
+    </select>
+</mapper>
+`), 0644)
+
+		servicePath := filepath.Join(appDir, "TrackService.java")
+		_ = os.WriteFile(servicePath, []byte(`package com.jd.intl.track.app;
+
+import com.jd.intl.track.standard.gateway.StandardTrackMilestoneGateway;
+import com.jd.intl.track.standard.model.StandardTrackMilestoneBO;
+
+public class TrackService {
+    private final StandardTrackMilestoneGateway milestoneGateway;
+
+    public StandardTrackMilestoneBO load(Long id) {
+        return milestoneGateway.getById(id);
+    }
+}
+`), 0644)
+
+		// Unrelated interface with identically named getById method to verify scoped precision
+		_ = os.WriteFile(filepath.Join(otherDir, "OtherGateway.java"), []byte(`package com.jd.other;
+public interface OtherGateway {
+    Object getById(Long id);
+}
+`), 0644)
+		_ = os.WriteFile(filepath.Join(otherDir, "OtherGatewayImpl.java"), []byte(`package com.jd.other;
+public class OtherGatewayImpl implements OtherGateway {
+    @Override
+    public Object getById(Long id) { return null; }
+}
+`), 0644)
+
+		// TypeScript interface + implementation
+		tsPath := filepath.Join(wsRoot, "auth.ts")
+		_ = os.WriteFile(tsPath, []byte(`export interface AuthProvider {
+    login(user: string): Promise<boolean>;
+}
+
+export class OAuthProvider implements AuthProvider {
+    async login(user: string): Promise<boolean> {
+        return Boolean(user);
+    }
+}
+`), 0644)
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": wsRoot}, tok)
+		if openRR.Code != http.StatusOK {
+			t.Fatalf("open nav test workspace failed: %d %s", openRR.Code, openRR.Body.String())
+		}
+
+		// 1. Interface declaration -> finds multi-line impl, transitive subclass, and MyBatis XML mapper
+		ifaceImplRR := reqJSON(t, h, http.MethodGet,
+			"/api/symbols/implementations?word=StandardTrackMilestoneGateway&from="+url.QueryEscape(ifacePath)+"&line=9",
+			nil, tok)
+		if ifaceImplRR.Code != http.StatusOK {
+			t.Fatalf("interface implementations failed: %d %s", ifaceImplRR.Code, ifaceImplRR.Body.String())
+		}
+		var ifaceImpls []struct {
+			Name      string `json:"name"`
+			Kind      string `json:"kind"`
+			Container string `json:"container"`
+			Line      int    `json:"line"`
+			RelPath   string `json:"relPath"`
+		}
+		_ = json.Unmarshal(ifaceImplRR.Body.Bytes(), &ifaceImpls)
+		names := map[string]bool{}
+		for _, it := range ifaceImpls {
+			names[it.Name] = true
+		}
+		if !names["StandardTrackMilestoneGatewayImpl"] || !names["CachedMilestoneGatewayImpl"] || !names["StandardTrackMilestoneMapper.xml"] {
+			t.Fatalf("expected direct, transitive & XML mapper impls for StandardTrackMilestoneGateway, got %+v", ifaceImpls)
+		}
+
+		// 2. Interface method `getById` (line 14) -> jumps straight to implementing methods (and NOT OtherGatewayImpl!)
+		methImplRR := reqJSON(t, h, http.MethodGet,
+			"/api/symbols/implementations?word=getById&from="+url.QueryEscape(ifacePath)+"&line=14",
+			nil, tok)
+		if methImplRR.Code != http.StatusOK {
+			t.Fatalf("method implementations failed: %d %s", methImplRR.Code, methImplRR.Body.String())
+		}
+		var methImpls []struct {
+			Name      string `json:"name"`
+			Kind      string `json:"kind"`
+			Container string `json:"container"`
+			Line      int    `json:"line"`
+			RelPath   string `json:"relPath"`
+		}
+		_ = json.Unmarshal(methImplRR.Body.Bytes(), &methImpls)
+		containers := map[string]int{}
+		for _, it := range methImpls {
+			containers[it.Container] = it.Line
+		}
+		if containers["StandardTrackMilestoneGatewayImpl"] != 12 || containers["CachedMilestoneGatewayImpl"] != 7 || containers["StandardTrackMilestoneMapper.xml"] != 3 {
+			t.Fatalf("expected exact getById lines in Impl(12), Cached(7), XML(3), got %+v", methImpls)
+		}
+		if _, polluted := containers["OtherGatewayImpl"]; polluted {
+			t.Fatalf("method implementation lookup leaked unrelated OtherGatewayImpl: %+v", methImpls)
+		}
+
+		// 3. Multi-line interface method `listByTrackNo` (line 16) -> jumps to multi-line impl (line 17)
+		mlRR := reqJSON(t, h, http.MethodGet,
+			"/api/symbols/implementations?word=listByTrackNo&from="+url.QueryEscape(ifacePath)+"&line=16",
+			nil, tok)
+		if mlRR.Code != http.StatusOK || !strings.Contains(mlRR.Body.String(), `"container":"StandardTrackMilestoneGatewayImpl"`) || !strings.Contains(mlRR.Body.String(), `"line":17`) {
+			t.Fatalf("multi-line listByTrackNo implementation jump failed: %d %s", mlRR.Code, mlRR.Body.String())
+		}
+
+		// 4. Call-site `milestoneGateway.getById(id)` in TrackService.java:10 -> Go-to-Implementation & Go-to-Definition
+		callImplRR := reqJSON(t, h, http.MethodGet,
+			"/api/symbols/implementations?word=getById&from="+url.QueryEscape(servicePath)+"&line=10",
+			nil, tok)
+		if callImplRR.Code != http.StatusOK ||
+			!strings.Contains(callImplRR.Body.String(), `"container":"StandardTrackMilestoneGatewayImpl"`) ||
+			strings.Contains(callImplRR.Body.String(), `"OtherGatewayImpl"`) {
+			t.Fatalf("call-site Go-to-Implementation failed: %d %s", callImplRR.Code, callImplRR.Body.String())
+		}
+		callDefRR := reqJSON(t, h, http.MethodGet,
+			"/api/symbols/definition?word=getById&from="+url.QueryEscape(servicePath)+"&line=10",
+			nil, tok)
+		if callDefRR.Code != http.StatusOK ||
+			!strings.Contains(callDefRR.Body.String(), `"container":"StandardTrackMilestoneGateway"`) ||
+			strings.Contains(callDefRR.Body.String(), `"OtherGateway"`) {
+			t.Fatalf("call-site Go-to-Definition failed: %d %s", callDefRR.Code, callDefRR.Body.String())
+		}
+
+		// 5. Gutter Navigation API: interface shows ↓ (implementations) on lines 9, 14, 16; impl shows ↑ (super) on lines 6, 12, 17
+		gIfaceRR := reqJSON(t, h, http.MethodGet, "/api/symbols/gutter-nav?path="+url.QueryEscape(ifacePath), nil, tok)
+		if gIfaceRR.Code != http.StatusOK {
+			t.Fatalf("gutter-nav on interface failed: %d %s", gIfaceRR.Code, gIfaceRR.Body.String())
+		}
+		var gIface []struct {
+			Line      int    `json:"line"`
+			Direction string `json:"direction"`
+			Symbol    string `json:"symbol"`
+			Targets   []struct {
+				Name      string `json:"name"`
+				Container string `json:"container"`
+				Line      int    `json:"line"`
+			} `json:"targets"`
+		}
+		_ = json.Unmarshal(gIfaceRR.Body.Bytes(), &gIface)
+		downLines := map[int]string{}
+		for _, g := range gIface {
+			if g.Direction == "implementations" && len(g.Targets) > 0 {
+				downLines[g.Line] = g.Symbol
+			}
+		}
+		if downLines[9] != "StandardTrackMilestoneGateway" || downLines[14] != "getById" || downLines[16] != "listByTrackNo" {
+			t.Fatalf("expected ↓ gutter nav on lines 9, 14, 16, got %+v", gIface)
+		}
+
+		gImplRR := reqJSON(t, h, http.MethodGet, "/api/symbols/gutter-nav?path="+url.QueryEscape(implPath), nil, tok)
+		if gImplRR.Code != http.StatusOK {
+			t.Fatalf("gutter-nav on impl failed: %d %s", gImplRR.Code, gImplRR.Body.String())
+		}
+		var gImpl []struct {
+			Line      int    `json:"line"`
+			Direction string `json:"direction"`
+			Symbol    string `json:"symbol"`
+		}
+		_ = json.Unmarshal(gImplRR.Body.Bytes(), &gImpl)
+		upLines := map[int]string{}
+		for _, g := range gImpl {
+			if g.Direction == "super" {
+				upLines[g.Line] = g.Symbol
+			}
+		}
+		if upLines[6] != "StandardTrackMilestoneGatewayImpl" || upLines[12] != "getById" || upLines[17] != "listByTrackNo" {
+			t.Fatalf("expected ↑ gutter nav on lines 6, 12, 17, got %+v", gImpl)
+		}
+
+		// 6. TypeScript interface method gutter nav
+		gTSRR := reqJSON(t, h, http.MethodGet, "/api/symbols/gutter-nav?path="+url.QueryEscape(tsPath), nil, tok)
+		if gTSRR.Code != http.StatusOK || !strings.Contains(gTSRR.Body.String(), `"symbol":"login"`) || !strings.Contains(gTSRR.Body.String(), `"container":"OAuthProvider"`) {
+			t.Fatalf("expected TS interface method gutter nav for login -> OAuthProvider, got %d %s", gTSRR.Code, gTSRR.Body.String())
+		}
+	})
+}
+
 
 
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { initMonaco, monaco, monacoThemeForApp } from '../../editor/monacoSetup';
-import { DiagnosticItem, GitBlameLine } from '../../types';
+import { DiagnosticItem, GitBlameLine, GutterNavItem, SymbolItem } from '../../types';
 import { InlineAiOverlay, InlineEditRange } from './InlineAiOverlay';
 
 interface CodeEditorProps {
@@ -13,6 +13,7 @@ interface CodeEditorProps {
   aiProviderId?: string;
   workspaceRoot?: string;
   inlineAiSignal?: number;
+  gutterRefreshNonce?: number;
   fontSize: number;
   fontFamily?: string;
   lineHeight?: number;
@@ -30,7 +31,8 @@ interface CodeEditorProps {
   onCursorChange?: (line: number, col: number, selectedText: string) => void;
   onAIAction?: (action: string, selectedText: string) => void;
   onGoToDefinition?: (word: string, line?: number) => void;
-  onGoToImplementation?: (word: string) => void;
+  onGoToImplementation?: (word: string, line?: number) => void;
+  onJumpToSymbols?: (targets: SymbolItem[], title: string) => void;
   onFileStructure?: () => void;
   onNextDiagnostic?: (reverse?: boolean) => void;
   onFindUsages?: (word: string) => void;
@@ -98,6 +100,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   aiProviderId = 'deepseek',
   workspaceRoot = '',
   inlineAiSignal,
+  gutterRefreshNonce = 0,
   fontSize,
   fontFamily,
   lineHeight,
@@ -116,6 +119,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onAIAction,
   onGoToDefinition,
   onGoToImplementation,
+  onJumpToSymbols,
   onFileStructure,
   onNextDiagnostic,
   onFindUsages,
@@ -133,6 +137,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const decorationsRef = useRef<string[]>([]);
   const aiDecsRef = useRef<string[]>([]);
   const blameLineDecRef = useRef<string[]>([]);
+  const gutterNavDecsRef = useRef<string[]>([]);
+  const gutterNavRef = useRef<Map<number, GutterNavItem>>(new Map());
+  const [gutterNavItems, setGutterNavItems] = useState<GutterNavItem[]>([]);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [inlineAiRange, setInlineAiRange] = useState<InlineEditRange>({ startLine: 1, endLine: 1, selectedText: '', isInsert: true });
 
@@ -147,7 +154,44 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setCachedBlame(blameLines && blameLines.length > 0 ? blameLines : []);
     setBlamePopover(null);
     setBlameError('');
+    gutterNavRef.current = new Map();
+    setGutterNavItems([]);
   }, [path]);
+
+  // Fetch IntelliJ-style ↓ (Implementations) / ↑ (Super) gutter navigation badges for code files
+  useEffect(() => {
+    const cleanPath = (path || '').replace(/#split$/, '');
+    const supportedLangs = new Set(['java', 'kotlin', 'groovy', 'typescript', 'javascript', 'python', 'rust', 'go']);
+    if (!cleanPath || !supportedLangs.has((language || '').toLowerCase())) {
+      gutterNavRef.current = new Map();
+      setGutterNavItems([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const { api } = await import('../../api/client');
+        const items = await api<GutterNavItem[]>(`/api/symbols/gutter-nav?path=${encodeURIComponent(cleanPath)}`);
+        if (cancelled) return;
+        const list = Array.isArray(items) ? items : [];
+        const map = new Map<number, GutterNavItem>();
+        for (const it of list) {
+          map.set(it.line, it);
+        }
+        gutterNavRef.current = map;
+        setGutterNavItems(list);
+      } catch {
+        if (!cancelled) {
+          gutterNavRef.current = new Map();
+          setGutterNavItems([]);
+        }
+      }
+    }, 60);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [path, language, workspaceRoot, gutterRefreshNonce]);
 
   useEffect(() => {
     if (blameLines && blameLines.length > 0) {
@@ -205,13 +249,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const callbacksRef = useRef({
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
-    onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
+    onJumpToSymbols, onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
     onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine,
   });
   callbacksRef.current = {
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
-    onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
+    onJumpToSymbols, onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
     onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine,
   };
@@ -294,6 +338,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       label: 'Go to Declaration or Usages (IntelliJ Cmd+B / Cmd+Click)',
       keybindings: [monaco.KeyCode.F12, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyB],
       contextMenuGroupId: 'navigation',
+      contextMenuOrder: 1.1,
       run: (editor) => {
         const pos = editor.getPosition();
         const model = editor.getModel();
@@ -306,15 +351,41 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // Cmd+Alt+B / Ctrl+Alt+B IntelliJ Go to Implementation(s)
     ed.addAction({
       id: 'jetlite.gotoImplementation',
-      label: 'Go to Implementation(s) (IntelliJ Cmd+Alt+B)',
+      label: 'Go to Implementation(s) / 跳转到实现 (IntelliJ ⌘⌥B / ⌘⌥+Click)',
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyB],
       contextMenuGroupId: 'navigation',
+      contextMenuOrder: 1.2,
       run: (editor) => {
         const pos = editor.getPosition();
         const model = editor.getModel();
         if (!pos || !model) return;
         const w = model.getWordAtPosition(pos);
-        if (w?.word) callbacksRef.current.onGoToImplementation?.(w.word);
+        if (w?.word) callbacksRef.current.onGoToImplementation?.(w.word, pos.lineNumber);
+      },
+    });
+
+    // Cmd+U / Ctrl+U IntelliJ Go to Super Method / Super Class
+    ed.addAction({
+      id: 'jetlite.gotoSuper',
+      label: 'Go to Super Method / Interface / 跳转到父接口 (IntelliJ ⌘U)',
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU],
+      contextMenuGroupId: 'navigation',
+      contextMenuOrder: 1.3,
+      run: (editor) => {
+        const pos = editor.getPosition();
+        if (!pos) return;
+        const nav = gutterNavRef.current.get(pos.lineNumber);
+        if (nav && nav.direction === 'super' && nav.targets.length > 0) {
+          callbacksRef.current.onJumpToSymbols?.(nav.targets, `Go to Super of "${nav.symbol}" (${nav.targets.length})`);
+          return;
+        }
+        // Fallback: jump to class-level super if cursor is inside class body
+        for (const it of gutterNavRef.current.values()) {
+          if (it.direction === 'super' && it.targets.length > 0) {
+            callbacksRef.current.onJumpToSymbols?.(it.targets, `Go to Super of "${it.symbol}" (${it.targets.length})`);
+            return;
+          }
+        }
       },
     });
 
@@ -500,10 +571,26 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       if (pos) callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, txt);
     });
 
-    // 1. Clicking Gutter Line Number -> Instant Git Blame Popover Card!
-    // 2. Cmd+Click / Ctrl+Click on symbol -> IntelliJ Go to Declaration or Usages!
+    // 1. Clicking ↓/↑ glyph icon in Gutter Glyph Margin -> Instant Go to Implementation / Super!
+    // 2. Clicking Gutter Line Number -> Instant Git Blame Popover Card!
+    // 3. Cmd+Alt+Click -> Go to Implementation(s); Cmd+Click -> Go to Declaration / Implementation / Usages!
     const d3 = ed.onMouseDown((e) => {
       const t = e.target.type;
+
+      if (e.event.leftButton && t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) {
+        const ln = e.target.position.lineNumber;
+        const nav = gutterNavRef.current.get(ln);
+        if (nav && nav.targets.length > 0) {
+          setBlamePopover(null);
+          const title =
+            nav.direction === 'implementations'
+              ? `Choose Implementation of "${nav.symbol}" (${nav.targets.length})`
+              : `Go to Super Declaration of "${nav.symbol}" (${nav.targets.length})`;
+          callbacksRef.current.onJumpToSymbols?.(nav.targets, title);
+          return;
+        }
+      }
+
       const isGutterClick =
         t === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS ||
         t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
@@ -528,7 +615,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         if (!model) return;
         const w = model.getWordAtPosition(e.target.position);
         if (w?.word) {
-          callbacksRef.current.onGoToDefinition?.(w.word, e.target.position.lineNumber);
+          if (e.event.altKey) {
+            callbacksRef.current.onGoToImplementation?.(w.word, e.target.position.lineNumber);
+          } else {
+            callbacksRef.current.onGoToDefinition?.(w.word, e.target.position.lineNumber);
+          }
         }
       }
     });
@@ -540,6 +631,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setBlameReady(true);
 
     return () => {
+      gutterNavDecsRef.current = [];
       d1.dispose();
       d2.dispose();
       d3.dispose();
@@ -729,6 +821,31 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     decorationsRef.current = ed.deltaDecorations(decorationsRef.current, decs);
   }, [activeBlameRows, showBlame, blameReady]);
 
+  // IntelliJ-style ↓ (Implementations) & ↑ (Super) clickable glyph-margin icons
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !blameReady) return;
+    if (!gutterNavItems || gutterNavItems.length === 0) {
+      gutterNavDecsRef.current = ed.deltaDecorations(gutterNavDecsRef.current, []);
+      return;
+    }
+    const model = ed.getModel();
+    const maxLine = model ? model.getLineCount() : 0;
+    const decs: monaco.editor.IModelDeltaDecoration[] = gutterNavItems
+      .filter((it) => it.line >= 1 && (maxLine === 0 || it.line <= maxLine))
+      .map((it) => ({
+        range: new monaco.Range(it.line, 1, it.line, 1),
+        options: {
+          isWholeLine: false,
+          glyphMarginClassName: it.direction === 'implementations' ? 'mb-gutter-impl-down' : 'mb-gutter-impl-up',
+          glyphMarginHoverMessage: {
+            value: `**${it.direction === 'implementations' ? '↓' : '↑'} ${it.tooltip}**`,
+          },
+        },
+      }));
+    gutterNavDecsRef.current = ed.deltaDecorations(gutterNavDecsRef.current, decs);
+  }, [gutterNavItems, blameReady, path]);
+
   const activeLineBlame = blamePopover
     ? activeBlameRows.find((r) => r.line === blamePopover.line) || null
     : null;
@@ -745,6 +862,54 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         .ai-edit-target-gutter { border-left: 3px solid #4b85f7; margin-left: 2px; }
         .ai-edit-applied-line { background: rgba(94, 194, 110, 0.22) !important; transition: background 0.4s ease; }
         .ai-edit-applied-gutter { border-left: 3px solid #5ec26e; margin-left: 2px; }
+        .mb-gutter-impl-down, .mb-gutter-impl-up {
+          cursor: pointer !important;
+          display: flex !important;
+          align-items: center;
+          justify-content: center;
+        }
+        .mb-gutter-impl-down::before {
+          content: '↓';
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 15px;
+          height: 15px;
+          border-radius: 4px;
+          font-size: 11px;
+          font-weight: 800;
+          line-height: 1;
+          color: #34d399;
+          background: rgba(16, 185, 129, 0.18);
+          border: 1px solid rgba(52, 211, 153, 0.58);
+          box-shadow: 0 0 6px rgba(16, 185, 129, 0.24);
+          transition: transform 0.12s ease, background 0.12s ease;
+        }
+        .mb-gutter-impl-down:hover::before {
+          background: rgba(16, 185, 129, 0.36);
+          transform: scale(1.12);
+        }
+        .mb-gutter-impl-up::before {
+          content: '↑';
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 15px;
+          height: 15px;
+          border-radius: 4px;
+          font-size: 11px;
+          font-weight: 800;
+          line-height: 1;
+          color: #60a5fa;
+          background: rgba(59, 130, 246, 0.18);
+          border: 1px solid rgba(96, 165, 250, 0.58);
+          box-shadow: 0 0 6px rgba(59, 130, 246, 0.24);
+          transition: transform 0.12s ease, background 0.12s ease;
+        }
+        .mb-gutter-impl-up:hover::before {
+          background: rgba(59, 130, 246, 0.36);
+          transform: scale(1.12);
+        }
       `}</style>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
 

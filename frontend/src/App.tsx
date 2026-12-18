@@ -219,6 +219,7 @@ export const App: React.FC = () => {
   const [gitLogSubTab, setGitLogSubTab] = useState<'log' | 'branches' | 'stash'>('log');
   const [showFileStructure, setShowFileStructure] = useState(false);
   const [symbolPicker, setSymbolPicker] = useState<{ open: boolean; title: string; items: SymbolItem[] }>({ open: false, title: '', items: [] });
+  const [gutterRefreshNonce, setGutterRefreshNonce] = useState(0);
   const [showVcsPopup, setShowVcsPopup] = useState(false);
   const [lastEditLoc, setLastEditLoc] = useState<{ path: string; line: number } | null>(null);
   const [locateTreeSignal, setLocateTreeSignal] = useState(0);
@@ -987,24 +988,62 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleJumpToSymbols = (targets: SymbolItem[], title: string) => {
+    if (!targets || targets.length === 0) return;
+    if (targets.length === 1) {
+      const target = targets[0];
+      openFile(target.path, target.line);
+      const label = target.container ? `${target.container}.${target.name}` : target.name;
+      showToast(`↳ ${label} (${target.relPath}:${target.line})`);
+      return;
+    }
+    setSymbolPicker({
+      open: true,
+      title,
+      items: targets,
+    });
+  };
+
   // Authentic IntelliJ Cmd+B / Cmd+Click:
-  // - If cursor is already ON the sole definition -> auto-opens Find Usages!
+  // - If cursor is already ON an interface/abstract declaration or interface method -> jumps straight to its implementation(s)!
+  // - If cursor is ON a concrete declaration with no subtypes -> auto-opens Find Usages!
   // - If 1 definition -> jumps directly
   // - If multiple definitions -> opens floating Symbol Picker!
-  const handleGoToDefinition = async (word: string, currentLine?: number) => {
+  const handleGoToDefinition = async (word: string, currentLine?: number, fromOverride?: string) => {
     if (!word.trim()) return;
     try {
-      const from = activeTab?.kind === 'file' && activeTab.path ? activeTab.path : '';
+      const from = fromOverride || (activeTab?.kind === 'file' && activeTab.path ? activeTab.path : '');
+      const lineParam = currentLine || 0;
       const defs = await api<SymbolItem[]>(
-        `/api/symbols/definition?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}`,
+        `/api/symbols/definition?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
       );
-      if (defs && defs.length === 1) {
-        const d = defs[0];
-        if (from && d.path === from && currentLine && d.line === currentLine) {
-          await findUsagesForWord(word);
+      const isStandingOnDecl = Boolean(
+        from && lineParam > 0 && defs?.some((d) => d.path === from && Math.abs(d.line - lineParam) <= 1),
+      );
+      if (isStandingOnDecl) {
+        const impls = await api<SymbolItem[]>(
+          `/api/symbols/implementations?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
+        );
+        if (impls && impls.length === 1) {
+          const target = impls[0];
+          openFile(target.path, target.line);
+          const label = target.container ? `${target.container}.${target.name}` : target.name;
+          showToast(`↳ 已跳转到实现: ${label} (按 Alt+F7 查看全部引用)`);
           return;
         }
-        openFile(d.path, d.line);
+        if (impls && impls.length > 1) {
+          setSymbolPicker({
+            open: true,
+            title: `Choose Implementation of "${word}" (${impls.length})`,
+            items: impls,
+          });
+          return;
+        }
+        await findUsagesForWord(word);
+        return;
+      }
+      if (defs && defs.length === 1) {
+        openFile(defs[0].path, defs[0].line);
         return;
       }
       if (defs && defs.length > 1) {
@@ -1015,7 +1054,14 @@ export const App: React.FC = () => {
         });
         return;
       }
-      // Fallback: check usages so Cmd+B on variables/properties is still useful!
+      // Fallback: check implementations first, then usages so Cmd+B never dead-ends!
+      const fallbackImpls = await api<SymbolItem[]>(
+        `/api/symbols/implementations?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
+      );
+      if (fallbackImpls && fallbackImpls.length > 0) {
+        handleJumpToSymbols(fallbackImpls, `Choose Implementation of "${word}" (${fallbackImpls.length})`);
+        return;
+      }
       const usageHits = await api<UsageItem[]>(`/api/symbols/usages?word=${encodeURIComponent(word)}`);
       if (usageHits && usageHits.length > 0) {
         setUsages({ word, items: usageHits });
@@ -1029,12 +1075,19 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleGoToImplementation = async (word: string) => {
+  const handleGoToImplementation = async (word: string, currentLine?: number, fromOverride?: string) => {
     if (!word.trim()) return;
     try {
-      const impls = await api<SymbolItem[]>(`/api/symbols/implementations?word=${encodeURIComponent(word)}`);
+      const from = fromOverride || (activeTab?.kind === 'file' && activeTab.path ? activeTab.path : '');
+      const lineParam = currentLine || cursor.line || 0;
+      const impls = await api<SymbolItem[]>(
+        `/api/symbols/implementations?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
+      );
       if (impls && impls.length === 1) {
-        openFile(impls[0].path, impls[0].line);
+        const target = impls[0];
+        openFile(target.path, target.line);
+        const label = target.container ? `${target.container}.${target.name}` : target.name;
+        showToast(`↳ 已跳转到实现: ${label}`);
       } else if (impls && impls.length > 1) {
         setSymbolPicker({
           open: true,
@@ -1042,7 +1095,7 @@ export const App: React.FC = () => {
           items: impls,
         });
       } else {
-        showToast(`No implementations found for "${word}"`);
+        showToast(`未找到 "${word}" 的实现类或实现方法`);
       }
     } catch (e: any) {
       showToast(`Implementation lookup error: ${e.message}`);
@@ -1173,6 +1226,7 @@ export const App: React.FC = () => {
       setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, content: finalContent, savedContent: finalContent, dirty: false } : x)));
       showToast(`Saved ${t.title} (Local History updated)`);
       runDiagnostics(t.path, finalContent);
+      setGutterRefreshNonce((n) => n + 1);
       refreshGit();
     } catch (e: any) {
       showToast(`Save failed: ${e.message}`);
@@ -3187,6 +3241,7 @@ export const App: React.FC = () => {
                             aiProviderId={aiProviderId}
                             workspaceRoot={workspaceRoot}
                             inlineAiSignal={inlineAiSignal}
+                            gutterRefreshNonce={gutterRefreshNonce}
                             fontSize={fontSize}
                             fontFamily={appState?.fontFamily}
                             lineHeight={appState?.lineHeight}
@@ -3206,6 +3261,7 @@ export const App: React.FC = () => {
                             onOpenCommitDiff={handleOpenCommitDiff}
                             onGoToDefinition={handleGoToDefinition}
                             onGoToImplementation={handleGoToImplementation}
+                            onJumpToSymbols={handleJumpToSymbols}
                             onFileStructure={() => setShowFileStructure(true)}
                             onNextDiagnostic={handleNextDiagnostic}
                             onFindUsages={findUsagesForWord}
@@ -3301,10 +3357,12 @@ export const App: React.FC = () => {
                             insertSpaces={appState?.insertSpaces !== false}
                             wordWrap={appState?.wordWrap || 'off'}
                             minimap={!!appState?.minimap}
+                            gutterRefreshNonce={gutterRefreshNonce}
                             onToggleBlame={() => setShowBlame((v) => !v)}
                             onOpenCommitDiff={handleOpenCommitDiff}
-                            onGoToDefinition={handleGoToDefinition}
-                            onGoToImplementation={handleGoToImplementation}
+                            onGoToDefinition={(w, ln) => handleGoToDefinition(w, ln, splitTab.path)}
+                            onGoToImplementation={(w, ln) => handleGoToImplementation(w, ln, splitTab.path)}
+                            onJumpToSymbols={handleJumpToSymbols}
                             onFileStructure={() => setShowFileStructure(true)}
                             onFindUsages={findUsagesForWord}
                             onRenameSymbol={(w) => setRenameTarget(w)}

@@ -137,6 +137,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/symbols/outline", s.handleSymbolsOutline)
 	mux.HandleFunc("/api/symbols/definition", s.handleSymbolsDefinition)
 	mux.HandleFunc("/api/symbols/implementations", s.handleSymbolsImplementations)
+	mux.HandleFunc("/api/symbols/gutter-nav", s.handleSymbolsGutterNav)
 	mux.HandleFunc("/api/symbols/usages", s.handleSymbolsUsages)
 	mux.HandleFunc("/api/refactor/rename", s.handleRefactorRename)
 	mux.HandleFunc("/api/scratches", s.handleScratches)
@@ -875,7 +876,8 @@ func (s *Server) handleSymbolsOutline(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSymbolsDefinition(w http.ResponseWriter, r *http.Request) {
 	word := r.URL.Query().Get("word")
 	from := r.URL.Query().Get("from")
-	syms, err := s.WS.FindDefinition(word, from)
+	line, _ := strconv.Atoi(r.URL.Query().Get("line"))
+	syms, err := s.WS.FindDefinitionAt(word, from, line)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -885,12 +887,24 @@ func (s *Server) handleSymbolsDefinition(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleSymbolsImplementations(w http.ResponseWriter, r *http.Request) {
 	word := r.URL.Query().Get("word")
-	syms, err := s.WS.FindImplementations(word)
+	from := r.URL.Query().Get("from")
+	line, _ := strconv.Atoi(r.URL.Query().Get("line"))
+	syms, err := s.WS.FindImplementationsAt(word, from, line)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	writeJSON(w, syms)
+}
+
+func (s *Server) handleSymbolsGutterNav(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Query().Get("path")
+	items, err := s.WS.FindFileGutterNav(p)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, items)
 }
 
 func (s *Server) handleBookmarks(w http.ResponseWriter, r *http.Request) {

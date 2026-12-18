@@ -25,6 +25,7 @@ function kindBadge(kind: string): { label: string; cls: string } {
     case 'enum': return { label: 'ENM', cls: 'pill-orange' };
     case 'method': return { label: 'MTD', cls: 'pill-orange' };
     case 'function': return { label: 'FN', cls: 'pill-orange' };
+    case 'mapper': return { label: 'XML', cls: 'pill-green' };
     case 'field': return { label: 'FLD', cls: 'pill' };
     default: return { label: kind.slice(0, 3).toUpperCase(), cls: 'pill' };
   }
@@ -174,7 +175,7 @@ export const SymbolPickerModal: React.FC<SymbolPickerModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 660 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" data-testid="symbol-picker-modal" style={{ width: 660 }} onClick={(e) => e.stopPropagation()}>
         <div className="panel-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <Layers size={14} color="var(--accent-text)" />
@@ -204,6 +205,7 @@ export const SymbolPickerModal: React.FC<SymbolPickerModalProps> = ({
             return (
               <div
                 key={`${s.path}-${s.line}-${i}`}
+                data-testid="symbol-picker-item"
                 className={`tree-row ${i === selIdx ? 'selected' : ''}`}
                 style={{ height: 'auto', padding: '6px 10px', flexDirection: 'column', alignItems: 'stretch', gap: 3 }}
                 onMouseEnter={() => setSelIdx(i)}

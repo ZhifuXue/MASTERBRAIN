@@ -118,6 +118,14 @@ export interface SymbolItem {
   container?: string;
 }
 
+export interface GutterNavItem {
+  line: number;
+  direction: 'implementations' | 'super';
+  symbol: string;
+  tooltip: string;
+  targets: SymbolItem[];
+}
+
 export interface GitRepoSummary {
   root: string;
   relPath: string;

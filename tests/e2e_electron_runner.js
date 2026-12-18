@@ -880,6 +880,116 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await sleep(300);
     });
 
+    // TC-101: IntelliJ-Grade Java Interface & Method Go-to-Implementation + Clickable ↓ / ↑ Gutter Icons
+    await step('TC-101', 'Java Interface & Method Go-to-Implementation + Clickable ↓/↑ Gutter Icons', async () => {
+      const navProj = path.join(tmpRoot, 'intl-track-nav-e2e');
+      const gwDir = path.join(navProj, 'intl-track-domain', 'src', 'main', 'java', 'com', 'jd', 'intl', 'track', 'standard', 'gateway');
+      const implDir = path.join(navProj, 'intl-track-infra', 'src', 'main', 'java', 'com', 'jd', 'intl', 'track', 'standard', 'gateway', 'impl');
+      fs.mkdirSync(gwDir, { recursive: true });
+      fs.mkdirSync(implDir, { recursive: true });
+
+      const gwPath = path.join(gwDir, 'StandardTrackMilestoneGateway.java');
+      const implPath = path.join(implDir, 'StandardTrackMilestoneGatewayImpl.java');
+      fs.writeFileSync(gwPath, [
+        'package com.jd.intl.track.standard.gateway;',
+        '',
+        'public interface StandardTrackMilestoneGateway {',
+        '    Object getById(Long milestoneId);',
+        '}',
+        '',
+      ].join('\n'));
+      fs.writeFileSync(implPath, [
+        'package com.jd.intl.track.standard.gateway.impl;',
+        '',
+        'import com.jd.intl.track.standard.gateway.StandardTrackMilestoneGateway;',
+        '',
+        'public class StandardTrackMilestoneGatewayImpl',
+        '        implements StandardTrackMilestoneGateway {',
+        '    @Override',
+        '    public Object getById(Long milestoneId) {',
+        '        return milestoneId;',
+        '    }',
+        '}',
+        '',
+      ].join('\n'));
+
+      // Open workspace and open StandardTrackMilestoneGateway.java via Go backend + Quick Search / Tree
+      const openOk = await evalInPage(`(async () => {
+        const tok = window.jetlite?.token || '';
+        const r = await fetch('/api/workspace/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-JetLite-Token': tok },
+          body: JSON.stringify({ path: ${JSON.stringify(navProj)} })
+        });
+        return r.ok;
+      })()`);
+      if (!openOk) throw new Error('Failed to open navProj workspace');
+      // Reload UI cleanly so active workspace & session reflect navProj
+      await mainWindow.webContents.reloadIgnoringCache();
+      await waitForSelector('[data-testid="ide-menubar"]', 10000);
+      await sleep(400);
+
+      // Open StandardTrackMilestoneGateway.java via IntelliJ Cmd+Shift+O (Go to File)
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', metaKey: true, ctrlKey: true, shiftKey: true, bubbles: true }))`);
+      await waitForSelector('.modal-box input', 5000);
+      await evalInPage(`(() => {
+        const inp = document.querySelector('.modal-box input');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'StandardTrackMilestoneGateway.java');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(500);
+      await evalInPage(`(() => {
+        const row = Array.from(document.querySelectorAll('.modal-box .tree-row')).find(r => (r.textContent || '').includes('StandardTrackMilestoneGateway.java'));
+        if (!row) throw new Error('Could not find StandardTrackMilestoneGateway.java in Search Everywhere');
+        row.click();
+      })()`);
+
+      // Wait for Monaco editor and BOTH ↓ gutter icons (interface line + getById method line!)
+      await waitForSelector('.monaco-editor .mb-gutter-impl-down', 8000);
+      await sleep(250);
+      const downCount = await evalInPage(`document.querySelectorAll('.monaco-editor .mb-gutter-impl-down').length`);
+      if (downCount < 2) {
+        throw new Error(`Expected >= 2 ↓ gutter implementation icons (interface + getById), got ${downCount}`);
+      }
+
+      // Click the 2nd ↓ gutter icon (getById method line) using real Electron mouse click coordinates
+      const downPos = await evalInPage(`(() => {
+        const els = Array.from(document.querySelectorAll('.monaco-editor .mb-gutter-impl-down'));
+        const sorted = els.map(el => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => a.r.top - b.r.top);
+        const target = sorted[sorted.length - 1];
+        return { x: Math.round(target.r.left + target.r.width / 2), y: Math.round(target.r.top + target.r.height / 2) };
+      })()`);
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: downPos.x, y: downPos.y, button: 'left', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: downPos.x, y: downPos.y, button: 'left', clickCount: 1 });
+
+      // Assert tab jumped straight to StandardTrackMilestoneGatewayImpl.java and renders ↑ super gutter icons!
+      await waitForSelector('.monaco-editor .mb-gutter-impl-up', 8000);
+      await sleep(250);
+      const jumpedInfo = await evalInPage(`({
+        activeTab: document.querySelector('.tab-item.active')?.textContent || '',
+        upCount: document.querySelectorAll('.monaco-editor .mb-gutter-impl-up').length,
+      })`);
+      if (!jumpedInfo.activeTab.includes('StandardTrackMilestoneGatewayImpl.java') || jumpedInfo.upCount < 2) {
+        throw new Error(`Expected jump to StandardTrackMilestoneGatewayImpl.java with >=2 ↑ icons, got ${JSON.stringify(jumpedInfo)}`);
+      }
+
+      // Click the 2nd ↑ gutter icon (getById override) to verify instant round-trip jump back to interface!
+      const upPos = await evalInPage(`(() => {
+        const els = Array.from(document.querySelectorAll('.monaco-editor .mb-gutter-impl-up'));
+        const sorted = els.map(el => ({ el, r: el.getBoundingClientRect() })).sort((a, b) => a.r.top - b.r.top);
+        const target = sorted[sorted.length - 1];
+        return { x: Math.round(target.r.left + target.r.width / 2), y: Math.round(target.r.top + target.r.height / 2) };
+      })()`);
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: upPos.x, y: upPos.y, button: 'left', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: upPos.x, y: upPos.y, button: 'left', clickCount: 1 });
+      await waitForSelector('.monaco-editor .mb-gutter-impl-down', 8000);
+      const backTab = await evalInPage(`document.querySelector('.tab-item.active')?.textContent || ''`);
+      if (!backTab.includes('StandardTrackMilestoneGateway.java')) {
+        throw new Error(`Expected round-trip ↑ jump back to StandardTrackMilestoneGateway.java, got ${backTab}`);
+      }
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);
