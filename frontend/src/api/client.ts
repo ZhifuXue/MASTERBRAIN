@@ -12,6 +12,8 @@ export interface JetLiteDesktopBridge {
   quitForUpdate?: () => Promise<{ ok: boolean }>;
   setNativeTheme?: (opts: { dark: boolean; bgColor: string; symbolColor: string }) => Promise<void>;
   windowControl?: (action: 'minimize' | 'maximize' | 'close') => Promise<void>;
+  reloadWindow?: () => Promise<{ ok: boolean; action?: string }>;
+  verifyHealth?: () => Promise<{ healthy: boolean; recovered: boolean }>;
   onMenuAction: (cb: (action: string) => void) => () => void;
 }
 

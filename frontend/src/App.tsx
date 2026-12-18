@@ -323,6 +323,9 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [workspaceRoot, tabs, activeTabId, splitTabId, leftTool, rightTool, leftWidth, rightWidth]);
 
+  const snapshotBuilderRef = useRef(buildCurrentSessionSnapshot);
+  snapshotBuilderRef.current = buildCurrentSessionSnapshot;
+
   useEffect(() => {
     const onBeforeUnload = () => {
       if (!sessionReadyRef.current) return;
@@ -336,31 +339,48 @@ export const App: React.FC = () => {
             'Content-Type': 'application/json',
             ...(tok ? { 'X-JetLite-Token': tok } : {}),
           },
-          body: JSON.stringify(buildCurrentSessionSnapshot()),
+          body: JSON.stringify(snapshotBuilderRef.current()),
         }).catch(() => {});
       } catch {}
     };
     window.addEventListener('beforeunload', onBeforeUnload);
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  });
+  }, []);
 
-  // Automatic 1-hour (3600s) background dual-comparison update check (Version + BuildTimestamp)
+  // Automatic 1-hour (3600s) background dual-comparison update check (pauses cleanly when hidden/asleep)
   useEffect(() => {
-    const runSilentUpdateCheck = async () => {
+    let lastCheckedAt = 0;
+    let inFlight = false;
+    const runSilentUpdateCheck = async (force = false) => {
+      if (inFlight) return;
+      if (!force && document.hidden) return;
+      if (!force && lastCheckedAt > 0 && Date.now() - lastCheckedAt < 3500 * 1000) return;
+      inFlight = true;
       try {
         const st = await api<UpdateStatus>('/api/update/check', {
           method: 'POST',
           body: JSON.stringify({}),
         });
+        lastCheckedAt = Date.now();
         if (st) setUpdateStatus(st);
-      } catch {}
+      } catch {
+      } finally {
+        inFlight = false;
+      }
     };
-    // Defer initial check by 7.5s so cold-boot memory & startup latency stay untouched (<96MB)
-    const initTimer = setTimeout(runSilentUpdateCheck, 7500);
-    const hourlyTimer = setInterval(runSilentUpdateCheck, 3600 * 1000);
+    const onVis = () => {
+      if (!document.hidden && lastCheckedAt > 0 && Date.now() - lastCheckedAt >= 3600 * 1000) {
+        runSilentUpdateCheck(false);
+      }
+    };
+    // Defer initial check by 7.5s so cold-boot memory & startup latency stay untouched (<90MB)
+    const initTimer = setTimeout(() => runSilentUpdateCheck(true), 7500);
+    const hourlyTimer = setInterval(() => runSilentUpdateCheck(false), 3600 * 1000);
+    document.addEventListener('visibilitychange', onVis);
     return () => {
       clearTimeout(initTimer);
       clearInterval(hourlyTimer);
+      document.removeEventListener('visibilitychange', onVis);
     };
   }, []);
 
@@ -663,16 +683,22 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const pollMetrics = async () => {
+  const metricsBusyRef = useRef(false);
+  const pollMetrics = async (force = false) => {
+    if (metricsBusyRef.current) return null;
+    if (!force && document.hidden) return null;
+    metricsBusyRef.current = true;
     try {
       const m = await api<any>('/api/metrics');
       const el = window.jetlite?.getMemoryInfo ? await window.jetlite.getMemoryInfo() : { electronMB: 0 };
-      const coreVal = m.activeMB ?? m.heapAllocMB ?? m.sysMB ?? 0;
-      const uiVal = el.privateMB ?? el.electronMB ?? 0;
-      setMetrics({ coreMB: Math.round(coreVal * 10) / 10, electronMB: Math.round(uiVal) });
-      return { coreMB: Math.round(coreVal * 10) / 10, electronMB: Math.round(uiVal) };
+      const coreVal = Math.round((m.activeMB ?? m.heapAllocMB ?? m.sysMB ?? 0) * 10) / 10;
+      const uiVal = Math.round(el.privateMB ?? el.electronMB ?? 0);
+      setMetrics((prev) => (prev.coreMB === coreVal && prev.electronMB === uiVal ? prev : { coreMB: coreVal, electronMB: uiVal }));
+      return { coreMB: coreVal, electronMB: uiVal };
     } catch {
       return null;
+    } finally {
+      metricsBusyRef.current = false;
     }
   };
 
@@ -682,7 +708,7 @@ export const App: React.FC = () => {
       if (window.jetlite?.trimMemory) {
         await window.jetlite.trimMemory();
       }
-      const latest = await pollMetrics();
+      const latest = await pollMetrics(true);
       if (latest) {
         const total = Math.round((latest.coreMB + latest.electronMB) * 10) / 10;
         showToast(`⚡ 已释放空闲内存（总占用 ${total}MB · Core ${latest.coreMB}M${latest.electronMB > 0 ? ` · UI ${latest.electronMB}M` : ''}）`);
@@ -695,9 +721,18 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    pollMetrics();
-    const id = setInterval(pollMetrics, 5000);
-    return () => clearInterval(id);
+    pollMetrics(true);
+    const id = setInterval(() => {
+      if (!document.hidden) pollMetrics(false);
+    }, 10000);
+    const onVis = () => {
+      if (!document.hidden) pollMetrics(false);
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, []);
 
   const activeTab = tabs.find((t) => t.id === activeTabId);

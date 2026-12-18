@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('jetlite', {
   quitForUpdate: () => ipcRenderer.invoke('update:quitAndInstall'),
   setNativeTheme: (opts) => ipcRenderer.invoke('theme:set', opts),
   windowControl: (action) => ipcRenderer.invoke('window:control', action),
+  reloadWindow: () => ipcRenderer.invoke('app:reloadWindow'),
+  verifyHealth: () => ipcRenderer.invoke('app:verifyHealth'),
   onMenuAction: (cb) => {
     const handler = (_evt, action) => cb(action);
     ipcRenderer.on('jetlite:menu-action', handler);

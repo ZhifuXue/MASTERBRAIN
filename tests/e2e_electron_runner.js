@@ -12,7 +12,7 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemoryMB }) {
+async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemoryMB, verifyWindowHealthy }) {
   const results = [];
   const consoleErrors = [];
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'masterbrain-e2e-'));
@@ -854,6 +854,30 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       // Close modal
       await evalInPage(`document.querySelector('.modal-backdrop')?.click()`);
       await sleep(150);
+    });
+
+    // TC-100: Long-Idle White-Screen Self-Healing Watchdog (macOS Sleep/Wake & Blank-DOM Recovery)
+    await step('TC-100', 'Long-Idle White-Screen Prevention & Automatic Blank-DOM Self-Healing Watchdog', async () => {
+      if (typeof verifyWindowHealthy !== 'function') {
+        throw new Error('verifyWindowHealthy watchdog was not exposed from desktop/main.js');
+      }
+      // 1. Live healthy DOM should report healthy without reloading
+      const okCheck = await verifyWindowHealthy('e2e-healthy', true);
+      if (!okCheck || okCheck.healthy !== true || okCheck.recovered !== false) {
+        throw new Error(`Expected healthy check before blank simulation, got ${JSON.stringify(okCheck)}`);
+      }
+      // 2. Simulate an overnight white-screen / unmounted React root (#root empty)
+      await evalInPage(`(() => { const r = document.getElementById('root'); if (r) r.innerHTML = ''; })()`);
+      await sleep(80);
+      // 3. Trigger the exact same sleep-wake / focus health watchdog used on macOS resume
+      const healed = await verifyWindowHealthy('e2e-simulated-whitescreen', true);
+      if (!healed || healed.healthy !== false || healed.recovered !== true) {
+        throw new Error(`Expected watchdog to detect blank DOM and auto-recover, got ${JSON.stringify(healed)}`);
+      }
+      // 4. Confirm the IDE reloaded cleanly back to an interactive MenuBar & StatusBar
+      await waitForSelector('[data-testid="ide-menubar"]', 10000);
+      await waitForSelector('[data-testid="status-mem-indicator"]', 10000);
+      await sleep(300);
     });
 
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors

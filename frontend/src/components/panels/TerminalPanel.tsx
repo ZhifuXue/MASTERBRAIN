@@ -82,30 +82,39 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
     ws.binaryType = 'arraybuffer';
     wsRef.current = ws;
 
+    let disposed = false;
     ws.onopen = () => {
+      if (disposed) return;
       try {
         fit.fit();
         ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
       } catch {}
     };
     ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(ev.data));
-      } else {
-        term.write(String(ev.data));
-      }
+      if (disposed) return;
+      try {
+        if (ev.data instanceof ArrayBuffer) {
+          term.write(new Uint8Array(ev.data));
+        } else {
+          term.write(String(ev.data));
+        }
+      } catch {}
     };
     ws.onclose = () => {
-      term.write('\r\n\x1b[90m[终端会话已结束 / Session ended]\x1b[0m\r\n');
+      if (disposed) return;
+      try {
+        term.write('\r\n\x1b[90m[终端会话已结束 / Session ended]\x1b[0m\r\n');
+      } catch {}
     };
 
     const disp = term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (!disposed && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'input', data }));
       }
     });
 
     const onResize = () => {
+      if (disposed) return;
       try {
         fit.fit();
         if (ws.readyState === WebSocket.OPEN) {
@@ -116,11 +125,12 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
     window.addEventListener('resize', onResize);
 
     return () => {
+      disposed = true;
       window.removeEventListener('resize', onResize);
       disp.dispose();
-      ws.close();
+      try { ws.close(); } catch {}
       wsRef.current = null;
-      term.dispose();
+      try { term.dispose(); } catch {}
     };
   }, [tab.id]);
 

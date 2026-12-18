@@ -1,6 +1,7 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, powerMonitor, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
 const readline = require('readline');
@@ -9,20 +10,31 @@ let mainWindow = null;
 let coreProc = null;
 let corePort = 0;
 let pendingOpenPath = '';
+let lastWorkspaceArg = '';
+let isQuitting = false;
+let coreRestartPromise = null;
+let recoveryTimestamps = [];
+let lastHealthCheckAt = 0;
+let lastBlurAt = 0;
 const sessionToken = crypto.randomBytes(24).toString('hex');
 
 // Default native OS chrome to dark mode immediately (eliminates white flash / white Win32 chrome)
 nativeTheme.themeSource = 'dark';
 
-// ==================== ULTRA-LOW MEMORY (<100MB) CHROMIUM ARCHITECTURE ====================
-// 1. Optimize V8 for compact code size, skip eager baseline Sparkplug JIT on cold init code, cap nursery to 1MB, and expose manual GC
+// ==================== ULTRA-LOW MEMORY (<100MB) & LONG-IDLE RESILIENT CHROMIUM ARCHITECTURE ====================
+// 1. Keep cold-boot V8 compact (~84MB) while giving long-running 24h+ sessions a safe 512MB heap ceiling
+//    (V8 only commits pages as used — prevents overnight OOM white-screen crashes when Monaco/XTerm stay open!)
 app.commandLine.appendSwitch(
   'js-flags',
-  '--max-old-space-size=192 --max-semi-space-size=1 --optimize-for-size --no-sparkplug --expose-gc'
+  '--max-old-space-size=512 --max-semi-space-size=1 --optimize-for-size --no-sparkplug --expose-gc'
 );
-// 2. Collapse NetworkService, StorageService, GPU, and spare renderers into minimal process count
+// 2. Keep process count tight while preserving native out-of-process Metal/D3D GPU recovery on macOS & Windows.
+//    NOTE: Never enable in-process-gpu or enable-low-end-device-mode on macOS/Windows — both are known to cause
+//    permanent solid-white BrowserWindow framebuffers after overnight display sleep / lid-close / App Nap!
 app.commandLine.appendSwitch('renderer-process-limit', '1');
-app.commandLine.appendSwitch('in-process-gpu');
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('in-process-gpu');
+}
 app.commandLine.appendSwitch('disable-site-isolation-trials');
 app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess');
 app.commandLine.appendSwitch('disable-extensions');
@@ -50,11 +62,13 @@ app.commandLine.appendSwitch(
     'CalculateNativeWinOcclusion',
   ].join(',')
 );
-// 3. Tight disk, media, raster & Skia tile caches (local loopback server needs minimal cache)
+// 3. Tight disk, media & shader caches (local loopback server needs minimal cache)
 app.commandLine.appendSwitch('disk-cache-size', '4194304');
 app.commandLine.appendSwitch('media-cache-size', '1048576');
 app.commandLine.appendSwitch('num-raster-threads', '1');
-app.commandLine.appendSwitch('enable-low-end-device-mode');
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('enable-low-end-device-mode');
+}
 app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 
 function resolveCoreBinary() {
@@ -206,7 +220,33 @@ function resolveRendererDir() {
 
 let activeStaticDir = '';
 
-function startCoreBackend(initialWorkspace) {
+function getAppURL() {
+  if (activeStaticDir && corePort > 0) {
+    return `http://127.0.0.1:${corePort}/`;
+  }
+  return `http://127.0.0.1:5173/?port=${corePort}&token=${sessionToken}`;
+}
+
+function pingCoreHealth(port, timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    if (!port || port <= 0) return resolve(false);
+    const req = http.get(
+      { host: '127.0.0.1', port, path: '/api/health', timeout: timeoutMs },
+      (res) => {
+        res.resume();
+        resolve(res.statusCode === 200);
+      }
+    );
+    req.on('error', () => resolve(false));
+    req.on('timeout', () => {
+      try { req.destroy(); } catch {}
+      resolve(false);
+    });
+  });
+}
+
+function startCoreBackend(initialWorkspace, preferredPort = 0) {
+  if (initialWorkspace) lastWorkspaceArg = initialWorkspace;
   return new Promise((resolve, reject) => {
     const binPath = resolveCoreBinary();
     if (process.platform !== 'win32') {
@@ -215,7 +255,7 @@ function startCoreBackend(initialWorkspace) {
       } catch {}
     }
 
-    const args = ['--host', '127.0.0.1', '--port', '0', '--token', sessionToken];
+    const args = ['--host', '127.0.0.1', '--port', String(preferredPort || 0), '--token', sessionToken];
     const wsDir = resolveWorkspaceArg(initialWorkspace);
     if (wsDir) {
       args.push('--workspace', wsDir);
@@ -227,21 +267,27 @@ function startCoreBackend(initialWorkspace) {
 
     const env = buildAugmentedEnv();
 
-    coreProc = spawn(binPath, args, {
+    const proc = spawn(binPath, args, {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    coreProc = proc;
 
+    let settled = false;
     const timeout = setTimeout(() => {
-      reject(new Error('Timed out waiting for jetlite-core to start'));
+      if (!settled) {
+        settled = true;
+        reject(new Error('Timed out waiting for jetlite-core to start'));
+      }
     }, 15000);
 
-    const rl = readline.createInterface({ input: coreProc.stdout });
+    const rl = readline.createInterface({ input: proc.stdout });
     rl.on('line', (line) => {
       try {
         const msg = JSON.parse(line);
-        if (msg.event === 'ready' && msg.port) {
+        if (msg.event === 'ready' && msg.port && !settled) {
+          settled = true;
           clearTimeout(timeout);
           corePort = msg.port;
           resolve(msg.port);
@@ -249,22 +295,160 @@ function startCoreBackend(initialWorkspace) {
       } catch {}
     });
 
-    coreProc.stderr.on('data', (chunk) => {
+    proc.stderr.on('data', (chunk) => {
       console.error('[jetlite-core]', chunk.toString());
     });
 
-    coreProc.on('error', (err) => {
-      clearTimeout(timeout);
-      reject(err);
+    proc.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(err);
+      }
     });
 
-    coreProc.on('exit', (code) => {
-      if (corePort === 0) {
+    proc.on('exit', (code, signal) => {
+      if (!settled) {
+        settled = true;
         clearTimeout(timeout);
-        reject(new Error(`jetlite-core exited early with code ${code}`));
+        reject(new Error(`jetlite-core exited early with code ${code} (${signal || 'none'})`));
+        return;
+      }
+      if (coreProc === proc) {
+        coreProc = null;
+      }
+      // Self-heal if jetlite-core dies unexpectedly during a long-running desktop session
+      if (!isQuitting && !process.env.MASTERBRAIN_E2E_SCRIPT && corePort > 0) {
+        console.error(`[masterbrain] jetlite-core exited unexpectedly (code=${code}, signal=${signal}); restarting...`);
+        setTimeout(() => {
+          ensureCoreAlive().then((res) => {
+            if (res.restarted) {
+              recoverRenderer('core-restarted', res.portChanged);
+            }
+          }).catch(() => {});
+        }, 600);
       }
     });
   });
+}
+
+async function ensureCoreAlive() {
+  if (isQuitting) return { ok: false, restarted: false, portChanged: false };
+  if (coreProc && !coreProc.killed && (await pingCoreHealth(corePort, 1800))) {
+    return { ok: true, restarted: false, portChanged: false };
+  }
+  if (coreRestartPromise) return coreRestartPromise;
+  const prevPort = corePort;
+  coreRestartPromise = (async () => {
+    try {
+      terminateCore();
+      let newPort = 0;
+      if (prevPort > 0) {
+        try {
+          newPort = await startCoreBackend(lastWorkspaceArg, prevPort);
+        } catch {
+          newPort = await startCoreBackend(lastWorkspaceArg, 0);
+        }
+      } else {
+        newPort = await startCoreBackend(lastWorkspaceArg, 0);
+      }
+      return { ok: true, restarted: true, portChanged: prevPort > 0 && newPort !== prevPort };
+    } catch (err) {
+      console.error('[masterbrain] Failed to restart jetlite-core:', err);
+      return { ok: false, restarted: false, portChanged: false };
+    } finally {
+      coreRestartPromise = null;
+    }
+  })();
+  return coreRestartPromise;
+}
+
+async function recoverRenderer(reason, forceRecreate = false) {
+  if (isQuitting) return { ok: false, reason: 'quitting' };
+  const now = Date.now();
+  recoveryTimestamps = recoveryTimestamps.filter((t) => now - t < 60000);
+  if (recoveryTimestamps.length >= 5) {
+    console.error(`[masterbrain] Recovery throttled after 5 attempts in 60s (last reason: ${reason})`);
+    return { ok: false, reason: 'throttled' };
+  }
+  recoveryTimestamps.push(now);
+  console.warn(`[masterbrain] Auto-recovering window (${reason})...`);
+
+  const coreState = await ensureCoreAlive();
+  if (!coreState.ok) {
+    return { ok: false, reason: 'core-unavailable' };
+  }
+
+  if (forceRecreate || coreState.portChanged || !mainWindow || mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.destroy();
+      } catch {}
+    }
+    mainWindow = null;
+    createWindow();
+    return { ok: true, action: 'recreated', reason };
+  }
+
+  try {
+    mainWindow.setBackgroundColor('#05070b');
+    await mainWindow.loadURL(getAppURL());
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.invalidate();
+    }
+    return { ok: true, action: 'reloaded', reason };
+  } catch (err) {
+    console.error('[masterbrain] loadURL during recovery failed, recreating BrowserWindow:', err);
+    try { mainWindow.destroy(); } catch {}
+    mainWindow = null;
+    createWindow();
+    return { ok: true, action: 'recreated-after-error', reason };
+  }
+}
+
+async function verifyWindowHealthy(trigger = 'manual', force = false) {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed()) {
+    return { healthy: false, recovered: false, trigger };
+  }
+  const now = Date.now();
+  if (!force && now - lastHealthCheckAt < 3000) {
+    return { healthy: true, skipped: true, trigger };
+  }
+  lastHealthCheckAt = now;
+
+  // 1. Ensure Go core backend survived OS sleep/wake
+  const coreState = await ensureCoreAlive();
+  if (coreState.restarted && coreState.portChanged) {
+    await recoverRenderer(`core-port-changed:${trigger}`, true);
+    return { healthy: false, recovered: true, trigger };
+  }
+
+  // 2. Check renderer liveness & non-blank React root (guards against macOS/Chromium white-screen)
+  let domAlive = false;
+  try {
+    domAlive = await Promise.race([
+      mainWindow.webContents.executeJavaScript(
+        'Boolean(document.getElementById("root") && document.getElementById("root").childElementCount > 0)',
+        true
+      ),
+      new Promise((resolve) => setTimeout(() => resolve(false), 2500)),
+    ]);
+  } catch {
+    domAlive = false;
+  }
+
+  if (!domAlive) {
+    const rec = await recoverRenderer(`blank-or-dead-renderer:${trigger}`, false);
+    return { healthy: false, recovered: Boolean(rec.ok), trigger };
+  }
+
+  // 3. Force compositor repaint on macOS/Windows wake/restore to clear stale white/frozen Metal/D3D layers
+  try {
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.invalidate();
+    }
+  } catch {}
+  return { healthy: true, recovered: false, trigger };
 }
 
 function terminateCore() {
@@ -470,7 +654,7 @@ function createWindow() {
       nodeIntegration: false,
       webviewTag: true,
       spellcheck: false,
-      backgroundThrottling: true,
+      backgroundThrottling: false,
       v8CacheOptions: 'none',
       enableWebSQL: false,
       additionalArguments: [`--jetlite-port=${corePort}`, `--jetlite-token=${sessionToken}`],
@@ -496,11 +680,60 @@ function createWindow() {
     return { action: 'allow' };
   });
 
-  if (activeStaticDir && corePort > 0) {
-    mainWindow.loadURL(`http://127.0.0.1:${corePort}/`);
-  } else {
-    mainWindow.loadURL(`http://127.0.0.1:5173/?port=${corePort}&token=${sessionToken}`);
-  }
+  // Self-healing renderer & load failure guards (eliminates overnight background white screens!)
+  mainWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (isQuitting || details.reason === 'clean-exit') return;
+    if (process.env.MASTERBRAIN_E2E_SCRIPT) return;
+    console.error(`[masterbrain] Renderer process gone (${details.reason}, exitCode=${details.exitCode}); auto-recovering...`);
+    setTimeout(() => {
+      recoverRenderer(`render-process-gone:${details.reason}`, false).catch(() => {});
+    }, 300);
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || isQuitting) return;
+    console.error(`[masterbrain] Main frame load failed (${errorCode}: ${errorDescription}); retrying...`);
+    setTimeout(() => {
+      recoverRenderer(`did-fail-load:${errorCode}`, false).catch(() => {});
+    }, 600);
+  });
+
+  mainWindow.on('unresponsive', () => {
+    if (isQuitting || process.env.MASTERBRAIN_E2E_SCRIPT) return;
+    console.warn('[masterbrain] Window became unresponsive; scheduling liveness check...');
+    setTimeout(() => {
+      verifyWindowHealthy('unresponsive', true).catch(() => {});
+    }, 8000);
+  });
+
+  mainWindow.on('blur', () => {
+    lastBlurAt = Date.now();
+  });
+
+  mainWindow.on('focus', () => {
+    if (isQuitting || process.env.MASTERBRAIN_E2E_SCRIPT) return;
+    // After sitting in background > 20s (or overnight), verify renderer + core are healthy & repaint compositor
+    const idleMs = lastBlurAt > 0 ? Date.now() - lastBlurAt : 0;
+    if (idleMs > 20000) {
+      verifyWindowHealthy('focus-after-idle', true).catch(() => {});
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      try { mainWindow.webContents.invalidate(); } catch {}
+    }
+  });
+
+  mainWindow.on('restore', () => {
+    if (isQuitting || process.env.MASTERBRAIN_E2E_SCRIPT) return;
+    verifyWindowHealthy('restore', true).catch(() => {});
+  });
+
+  mainWindow.on('show', () => {
+    if (isQuitting || process.env.MASTERBRAIN_E2E_SCRIPT) return;
+    if (lastBlurAt > 0 && Date.now() - lastBlurAt > 15000) {
+      verifyWindowHealthy('show', false).catch(() => {});
+    }
+  });
+
+  mainWindow.loadURL(getAppURL());
 
   // Run post-hydration memory trim once initial React mount + /api/workspace fetches settle (~850ms)
   mainWindow.webContents.once('did-finish-load', () => {
@@ -528,7 +761,7 @@ function createWindow() {
       if (process.env.MASTERBRAIN_E2E_SCRIPT && fs.existsSync(process.env.MASTERBRAIN_E2E_SCRIPT)) {
         const e2eMod = require(path.resolve(process.env.MASTERBRAIN_E2E_SCRIPT));
         if (typeof e2eMod.run === 'function') {
-          e2eMod.run({ app, mainWindow, corePort, sessionToken, computePrivateMemoryMB });
+          e2eMod.run({ app, mainWindow, corePort, sessionToken, computePrivateMemoryMB, verifyWindowHealthy, recoverRenderer });
         }
       }
     }, 850);
@@ -740,9 +973,18 @@ ipcMain.handle('metrics:trim', async () => {
 
 ipcMain.handle('update:quitAndInstall', () => {
   if (!process.env.MASTERBRAIN_E2E_SCRIPT) {
+    isQuitting = true;
     setTimeout(() => app.quit(), 120);
   }
   return { ok: true };
+});
+
+ipcMain.handle('app:verifyHealth', async () => {
+  return verifyWindowHealthy('ipc', true);
+});
+
+ipcMain.handle('app:reloadWindow', async () => {
+  return recoverRenderer('manual-reload', false);
 });
 
 const CLEAN_CHROME_UA =
@@ -784,6 +1026,16 @@ app.on('web-contents-created', (_event, contents) => {
   }
 });
 
+// Recover smoothly if GPU or NetworkService child process dies during OS sleep / driver reset
+app.on('child-process-gone', (_event, details) => {
+  if (isQuitting || process.env.MASTERBRAIN_E2E_SCRIPT) return;
+  if (details.reason === 'clean-exit') return;
+  console.warn(`[masterbrain] Child process gone (${details.type}, reason=${details.reason}); verifying window health...`);
+  setTimeout(() => {
+    verifyWindowHealthy(`child-gone:${details.type}`, true).catch(() => {});
+  }, 400);
+});
+
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
   pendingOpenPath = filePath;
@@ -802,6 +1054,20 @@ app.whenReady().then(async () => {
       Menu.setApplicationMenu(null);
     }
     createWindow();
+
+    // macOS / Windows overnight sleep-wake & screen-unlock compositor/renderer self-healing!
+    if (!process.env.MASTERBRAIN_E2E_SCRIPT && powerMonitor) {
+      powerMonitor.on('resume', () => {
+        setTimeout(() => {
+          verifyWindowHealthy('power-resume', true).catch(() => {});
+        }, 500);
+      });
+      powerMonitor.on('unlock-screen', () => {
+        setTimeout(() => {
+          verifyWindowHealthy('unlock-screen', true).catch(() => {});
+        }, 400);
+      });
+    }
   } catch (err) {
     dialog.showErrorBox('MASTERBRAIN Core Startup Error', String(err));
     app.quit();
@@ -811,10 +1077,13 @@ app.whenReady().then(async () => {
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0 && corePort > 0) {
     createWindow();
+  } else if (!process.env.MASTERBRAIN_E2E_SCRIPT && mainWindow && !mainWindow.isDestroyed()) {
+    verifyWindowHealthy('activate', false).catch(() => {});
   }
 });
 
 app.on('before-quit', () => {
+  isQuitting = true;
   terminateCore();
 });
 
