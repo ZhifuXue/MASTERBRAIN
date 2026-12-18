@@ -73,9 +73,15 @@ type TestResult struct {
 }
 
 type Manager struct {
-	mu         sync.RWMutex
-	configPath string
-	providers  []ProviderConfig
+	mu                  sync.RWMutex
+	configPath          string
+	providers           []ProviderConfig
+	regMu               sync.Mutex
+	modelsDevURL        string
+	openRouterModelsURL string
+	liveCatalogCache    map[string][]ModelCatalogItem
+	liveCatalogSource   string
+	liveCatalogFetched  time.Time
 }
 
 func NewManager(configDir string) *Manager {
@@ -100,23 +106,24 @@ func defaultProviders() []ProviderConfig {
 			InteractiveCmd: "claude",
 			UseStdin:       true,
 			BaseURL:        "https://api.anthropic.com/v1",
-			Model:          "claude-sonnet-4-6",
+			Model:          "claude-sonnet-5-5",
 			PresetModels: []string{
+				"claude-fable-5-2",
+				"claude-opus-5-5",
+				"claude-sonnet-5-5",
+				"claude-haiku-5-5",
+				"claude-opus-5",
+				"claude-sonnet-5",
 				"claude-opus-4-6",
 				"claude-sonnet-4-6",
 				"claude-opus-4-5",
 				"claude-sonnet-4-5",
 				"claude-haiku-4-5",
-				"claude-opus-4-1",
-				"claude-sonnet-4-0",
-				"claude-3-7-sonnet-latest",
-				"claude-3-5-sonnet-latest",
-				"claude-3-5-haiku-latest",
 			},
 			EnvVars:    []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"},
 			ConsoleURL: "https://console.anthropic.com/settings/keys",
 			WebChatURL: "https://claude.ai/",
-			ModelHint:  "直连本机 Claude Desktop / Claude Code 登录态，也支持填入 Anthropic API Key 备用直连",
+			ModelHint:  "直连本机 Claude Desktop / Claude Code 登录态，自动实时同步最新 Claude 模型列表",
 		},
 		{
 			ID:             "codex",
@@ -129,27 +136,27 @@ func defaultProviders() []ProviderConfig {
 			InteractiveCmd: "codex",
 			UseStdin:       true,
 			BaseURL:        "https://api.openai.com/v1",
-			Model:          "gpt-5.3-codex",
+			Model:          "gpt-6.3-astra",
 			PresetModels: []string{
+				"gpt-6.3-astra",
+				"gpt-6.2-astra",
+				"gpt-6.2-sol",
+				"gpt-6.1-terra",
+				"gpt-6.1-sol",
+				"gpt-6-luna",
+				"gpt-5.6-sol",
 				"gpt-5.4",
 				"gpt-5.3-codex",
 				"gpt-5.2-codex",
 				"gpt-5.1-codex",
-				"gpt-5.1-codex-mini",
 				"gpt-5-codex",
-				"gpt-5",
-				"gpt-5-mini",
 				"o4-mini",
 				"o3",
-				"o3-pro",
-				"gpt-4.1",
-				"gpt-4.1-mini",
-				"codex-mini-latest",
 			},
 			EnvVars:    []string{"OPENAI_API_KEY"},
 			ConsoleURL: "https://platform.openai.com/api-keys",
 			WebChatURL: "https://chatgpt.com/",
-			ModelHint:  "自动发现 Codex.app 内置引擎与 ~/.codex/auth.json 免 Key 登录态，并支持 OpenAI API Key 备用",
+			ModelHint:  "自动发现 Codex.app 内置引擎与 ~/.codex/auth.json 免 Key 登录态，并实时同步最新 OpenAI/Codex 模型",
 		},
 		{
 			ID:             "antigravity",
@@ -162,22 +169,27 @@ func defaultProviders() []ProviderConfig {
 			InteractiveCmd: "agy",
 			UseStdin:       false,
 			BaseURL:        "https://generativelanguage.googleapis.com/v1beta/openai",
-			Model:          "gemini-2.5-pro",
+			Model:          "gemini-4-neon",
 			PresetModels: []string{
+				"gemini-4-neon",
+				"gemini-4-hydrogen",
+				"gemini-4-carbon",
+				"gemini-4-argon",
+				"gemini-3.8-flash",
+				"gemini-3.7-flash",
 				"gemini-3-pro-preview",
-				"gemini-3-flash-preview",
 				"gemini-2.5-pro",
-				"gemini-2.5-flash",
-				"gemini-2.5-flash-lite",
-				"claude-opus-4-6",
-				"claude-sonnet-4-6",
+				"claude-fable-5-2",
+				"claude-opus-5-5",
+				"claude-sonnet-5-5",
+				"gpt-6.3-astra",
 				"gpt-5.3-codex",
 				"default",
 			},
 			EnvVars:    []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 			ConsoleURL: "https://aistudio.google.com/apikey",
 			WebChatURL: "https://gemini.google.com/",
-			ModelHint:  "自动发现 Antigravity.app 内置 agy / Gemini CLI 与 OAuth 登录态，支持 Gemini API Key 备用",
+			ModelHint:  "自动发现 Antigravity.app 内置 agy / Gemini CLI，免 Key 自动实时拉取 Gemini 4 / Claude / GPT 最新模型",
 		},
 		// ===== Out-of-the-Box Chinese & Global Cloud LLMs =====
 		{
@@ -187,18 +199,20 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.deepseek.com/v1",
-			Model:     "deepseek-chat",
+			Model:     "deepseek-v4-flash",
 			PresetModels: []string{
+				"deepseek-v4-flash",
+				"deepseek-flash",
+				"deepseek-v4-pro",
 				"deepseek-chat",
 				"deepseek-reasoner",
 				"deepseek-v3.2",
 				"deepseek-r1",
-				"deepseek-coder",
 			},
 			EnvVars:     []string{"DEEPSEEK_API_KEY"},
 			ConsoleURL:  "https://platform.deepseek.com/api_keys",
 			WebChatURL:  "https://chat.deepseek.com/",
-			ModelHint:   "deepseek-chat (V3.2) / deepseek-reasoner (R1)",
+			ModelHint:   "实时同步最新 DeepSeek V4 / Flash / Pro / Chat / Reasoner 模型",
 			RequiresKey: true,
 		},
 		{
@@ -208,22 +222,19 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://ark.cn-beijing.volces.com/api/v3",
-			Model:     "doubao-seed-1-6-250615",
+			Model:     "doubao-seed-2-2-turbo-261215",
 			PresetModels: []string{
+				"doubao-seed-2-2-turbo-261215",
+				"doubao-seed-2-1-lite-260915",
 				"doubao-seed-1-6-250615",
 				"doubao-seed-1-6-thinking-250615",
-				"doubao-seed-1-6-flash-250615",
 				"doubao-1-5-pro-256k-250115",
-				"doubao-1-5-pro-32k-250115",
-				"doubao-1-5-thinking-pro-250415",
-				"doubao-1-5-lite-32k-250115",
-				"deepseek-r1-250528",
-				"deepseek-v3-250324",
+				"deepseek-v4-1-flash-261214",
 			},
 			EnvVars:     []string{"ARK_API_KEY", "DOUBAO_API_KEY", "VOLC_API_KEY"},
 			ConsoleURL:  "https://console.volcengine.com/ark",
 			WebChatURL:  "https://www.doubao.com/chat/",
-			ModelHint:   "支持实时拉取模型列表或填写接入点 ID (ep-...)",
+			ModelHint:   "支持实时拉取最新火山方舟模型列表或填写接入点 ID (ep-...)",
 			RequiresKey: true,
 		},
 		{
@@ -233,21 +244,21 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.minimax.chat/v1",
-			Model:     "MiniMax-M2.5",
+			Model:     "MiniMax-M4-Highspeed",
 			PresetModels: []string{
+				"MiniMax-M4-Highspeed",
+				"MiniMax-M4",
+				"MiniMax-M3.1-Flash",
+				"MiniMax-M3",
+				"MiniMax-M2.7",
 				"MiniMax-M2.5",
 				"MiniMax-M2.1",
-				"MiniMax-M2",
 				"MiniMax-M1",
-				"MiniMax-Text-01",
-				"abab6.5s-chat",
-				"abab6.5g-chat",
-				"MiniMax-VL-01",
 			},
 			EnvVars:     []string{"MINIMAX_API_KEY"},
 			ConsoleURL:  "https://platform.minimaxi.com/",
 			WebChatURL:  "https://hailuoai.com/",
-			ModelHint:   "MiniMax-M2.5 / MiniMax-M2.1 / MiniMax-M1",
+			ModelHint:   "实时同步最新 MiniMax-M4 / M3 / M2.7 全系列模型",
 			RequiresKey: true,
 		},
 		{
@@ -257,27 +268,23 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			Model:     "qwen3-coder-plus",
+			Model:     "qwen4-max",
 			PresetModels: []string{
+				"qwen4-max",
+				"qwen4-35b-a3b",
+				"qwen3.8-max",
+				"qwen3.8-flash",
+				"qwen3.7-max",
 				"qwen3-coder-plus",
 				"qwen3-coder-480b-a35b-instruct",
 				"qwen3-max",
-				"qwen3-235b-a22b",
-				"qwen3-32b",
-				"qwen-coder-plus",
-				"qwen-coder-plus-latest",
-				"qwen-max",
 				"qwen-max-latest",
-				"qwen-plus",
-				"qwen-turbo",
-				"qwen2.5-coder-32b-instruct",
 				"qwq-plus",
-				"qwq-32b",
 			},
 			EnvVars:     []string{"DASHSCOPE_API_KEY", "QWEN_API_KEY"},
 			ConsoleURL:  "https://bailian.console.aliyun.com/",
 			WebChatURL:  "https://www.tongyi.com/",
-			ModelHint:   "qwen3-coder-plus / qwen3-max / qwen-max",
+			ModelHint:   "实时同步最新 Qwen4 / Qwen3.8 / Qwen3-Coder 模型",
 			RequiresKey: true,
 		},
 		{
@@ -287,24 +294,21 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://open.bigmodel.cn/api/paas/v4",
-			Model:     "glm-4.6",
+			Model:     "glm-5.4",
 			PresetModels: []string{
+				"glm-5.4",
+				"glm-5.3-flashx",
+				"glm-5.3-flash",
+				"glm-5.3",
+				"glm-5.2",
 				"glm-4.6",
 				"glm-4.5",
-				"glm-4.5-air",
-				"glm-4.5-flash",
-				"glm-4-plus",
-				"glm-4-air-250414",
-				"glm-4-flash-250414",
-				"glm-z1-air",
-				"glm-z1-flash",
 				"codegeex-4",
-				"glm-4-long",
 			},
 			EnvVars:     []string{"ZHIPU_API_KEY", "BIGMODEL_API_KEY"},
 			ConsoleURL:  "https://open.bigmodel.cn/",
 			WebChatURL:  "https://chatglm.cn/",
-			ModelHint:   "glm-4.6 / glm-4.5 / codegeex-4",
+			ModelHint:   "实时同步最新 GLM-5.4 / GLM-5.3 / CodeGeeX 模型",
 			RequiresKey: true,
 		},
 		{
@@ -314,22 +318,20 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.moonshot.cn/v1",
-			Model:     "kimi-k2-0905-preview",
+			Model:     "kimi-k3.1-pro",
 			PresetModels: []string{
+				"kimi-k3.1-pro-highspeed",
+				"kimi-k3.1-pro",
+				"kimi-k3",
+				"kimi-k2.7-code",
 				"kimi-k2-0905-preview",
 				"kimi-k2-thinking",
-				"kimi-k2-turbo-preview",
-				"kimi-k2-0711-preview",
 				"kimi-latest",
-				"kimi-thinking-preview",
-				"moonshot-v1-128k",
-				"moonshot-v1-32k",
-				"moonshot-v1-8k",
 			},
 			EnvVars:     []string{"MOONSHOT_API_KEY", "KIMI_API_KEY"},
 			ConsoleURL:  "https://platform.moonshot.cn/console/api-keys",
 			WebChatURL:  "https://www.kimi.com/",
-			ModelHint:   "kimi-k2-0905-preview / kimi-k2-thinking / moonshot-v1-128k",
+			ModelHint:   "实时同步最新 Kimi K3.1 / K3 / K2.7 Code 模型",
 			RequiresKey: true,
 		},
 		{
@@ -339,23 +341,23 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.anthropic.com/v1",
-			Model:     "claude-sonnet-4-6",
+			Model:     "claude-sonnet-5-5",
 			PresetModels: []string{
+				"claude-fable-5-2",
+				"claude-opus-5-5",
+				"claude-sonnet-5-5",
+				"claude-haiku-5-5",
+				"claude-opus-5",
+				"claude-sonnet-5",
 				"claude-opus-4-6",
 				"claude-sonnet-4-6",
 				"claude-opus-4-5",
 				"claude-sonnet-4-5",
-				"claude-haiku-4-5",
-				"claude-opus-4-1",
-				"claude-sonnet-4-0",
-				"claude-3-7-sonnet-latest",
-				"claude-3-5-sonnet-latest",
-				"claude-3-5-haiku-latest",
 			},
 			EnvVars:     []string{"ANTHROPIC_API_KEY"},
 			ConsoleURL:  "https://console.anthropic.com/settings/keys",
 			WebChatURL:  "https://claude.ai/",
-			ModelHint:   "原生支持 Anthropic /v1/messages 与 /v1/models 实时拉取",
+			ModelHint:   "原生支持 Anthropic /v1/models 与实时模型库双路自动拉取",
 			RequiresKey: true,
 		},
 		{
@@ -365,20 +367,23 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://generativelanguage.googleapis.com/v1beta/openai",
-			Model:     "gemini-2.5-pro",
+			Model:     "gemini-4-neon",
 			PresetModels: []string{
+				"gemini-4-neon",
+				"gemini-4-hydrogen",
+				"gemini-4-carbon",
+				"gemini-4-argon",
+				"gemini-flash-latest",
+				"gemini-3.8-flash",
+				"gemini-3.7-flash",
 				"gemini-3-pro-preview",
-				"gemini-3-flash-preview",
 				"gemini-2.5-pro",
 				"gemini-2.5-flash",
-				"gemini-2.5-flash-lite",
-				"gemini-2.0-flash",
-				"gemini-2.0-flash-thinking-exp",
 			},
 			EnvVars:     []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
 			ConsoleURL:  "https://aistudio.google.com/apikey",
 			WebChatURL:  "https://gemini.google.com/",
-			ModelHint:   "支持实时拉取 Gemini 全系列模型",
+			ModelHint:   "原生直连 Google /v1beta/models + 实时模型库自动同步最新 Gemini 4+ 系列",
 			RequiresKey: true,
 		},
 		{
@@ -388,52 +393,47 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.siliconflow.cn/v1",
-			Model:     "deepseek-ai/DeepSeek-V3.2",
+			Model:     "deepseek-ai/DeepSeek-V4.1-Flash",
 			PresetModels: []string{
+				"deepseek-ai/DeepSeek-V4.1-Flash",
+				"zai-org/GLM-5.3",
+				"Qwen/Qwen3.8-27B",
+				"moonshotai/Kimi-K2.7-Code",
 				"deepseek-ai/DeepSeek-V3.2",
-				"deepseek-ai/DeepSeek-V3",
-				"deepseek-ai/DeepSeek-R1",
 				"Qwen/Qwen3-Coder-480B-A35B-Instruct",
-				"Qwen/Qwen3-235B-A22B",
-				"Qwen/Qwen3-32B",
-				"Qwen/Qwen2.5-Coder-32B-Instruct",
-				"zai-org/GLM-4.5",
-				"moonshotai/Kimi-K2-Instruct",
-				"Pro/deepseek-ai/DeepSeek-V3",
 			},
 			EnvVars:     []string{"SILICONFLOW_API_KEY"},
 			ConsoleURL:  "https://cloud.siliconflow.cn/account/ak",
 			WebChatURL:  "https://cloud.siliconflow.cn/",
-			ModelHint:   "支持一键实时拉取 SiliconFlow 全量模型库",
+			ModelHint:   "支持一键实时拉取 SiliconFlow 最新全量模型库",
 			RequiresKey: true,
 		},
 		{
 			ID:        "openrouter",
-			Name:      "OpenRouter (Claude / GPT-5 / Gemini 聚合)",
+			Name:      "OpenRouter (Gemini 4 / Claude 5 / GPT-6 聚合)",
 			ShortName: "OpenRouter",
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://openrouter.ai/api/v1",
-			Model:     "anthropic/claude-sonnet-4.6",
+			Model:     "google/gemini-4-neon",
 			PresetModels: []string{
-				"anthropic/claude-opus-4.6",
-				"anthropic/claude-sonnet-4.6",
-				"anthropic/claude-sonnet-4.5",
+				"google/gemini-4-neon",
+				"google/gemini-4-hydrogen",
+				"google/gemini-4-carbon",
+				"anthropic/claude-fable-5.2",
+				"anthropic/claude-sonnet-5.5",
+				"openai/gpt-6.3-astra",
 				"openai/gpt-5.3-codex",
-				"openai/gpt-5",
-				"openai/o3",
-				"openai/o4-mini",
-				"openai/gpt-4.1",
-				"google/gemini-2.5-pro",
-				"google/gemini-2.5-flash",
-				"deepseek/deepseek-chat-v3-0324",
-				"deepseek/deepseek-r1",
-				"qwen/qwen3-coder",
+				"deepseek/deepseek-v4.1-flash-1214",
+				"qwen/qwen4-max",
+				"minimax/minimax-m4",
+				"z-ai/glm-5.4",
+				"moonshotai/kimi-k3.1-pro",
 			},
 			EnvVars:     []string{"OPENROUTER_API_KEY"},
 			ConsoleURL:  "https://openrouter.ai/settings/keys",
 			WebChatURL:  "https://openrouter.ai/chat",
-			ModelHint:   "免 Key 即可实时拉取 250+ 全球最新模型列表",
+			ModelHint:   "免 Key 即可实时拉取 400+ 全球最新模型列表",
 			RequiresKey: true,
 		},
 		{
@@ -443,23 +443,19 @@ func defaultProviders() []ProviderConfig {
 			Category:  "cloud",
 			Mode:      "http",
 			BaseURL:   "https://api.openai.com/v1",
-			Model:     "gpt-5.3-codex",
+			Model:     "gpt-6.3-astra",
 			PresetModels: []string{
+				"gpt-6.3-astra",
+				"gpt-6.2-astra",
+				"gpt-6.2-sol",
+				"gpt-6.1-terra",
+				"gpt-5.6-sol",
 				"gpt-5.4",
 				"gpt-5.3-codex",
-				"gpt-5.2-codex",
-				"gpt-5.1-codex",
-				"gpt-5.1-codex-mini",
 				"gpt-5",
-				"gpt-5-mini",
-				"gpt-5-nano",
 				"o4-mini",
 				"o3",
-				"o3-pro",
 				"gpt-4.1",
-				"gpt-4.1-mini",
-				"gpt-4o",
-				"codex-mini-latest",
 			},
 			EnvVars:     []string{"OPENAI_API_KEY"},
 			ConsoleURL:  "https://platform.openai.com/api-keys",
@@ -573,6 +569,9 @@ func (m *Manager) loadOrInit() {
 				if d.ID == "claude" || d.ID == "codex" || d.ID == "antigravity" {
 					saved[i].Name = d.Name
 					saved[i].ShortName = d.ShortName
+				}
+				if (d.ID == "antigravity" || d.ID == "gemini") && (saved[i].Model == "gemini-2.5-pro" || saved[i].Model == "gemini-3-pro-preview") {
+					saved[i].Model = d.Model
 				}
 				saved[i].RequiresKey = d.RequiresKey
 			}
@@ -1683,11 +1682,13 @@ func emitTextWithThinkTags(txt string, inThink *bool, send func(evt, text string
 }
 
 type ModelsResult struct {
-	OK      bool     `json:"ok"`
-	Live    bool     `json:"live"`
-	Source  string   `json:"source"` // "remote-api", "ollama-local", "preset-catalog"
-	Models  []string `json:"models"`
-	Message string   `json:"message"`
+	OK           bool               `json:"ok"`
+	Live         bool               `json:"live"`
+	Source       string             `json:"source"` // "remote-api", "models.dev", "openrouter", "ollama-local", "preset-catalog"
+	Models       []string           `json:"models"`
+	ModelDetails []ModelCatalogItem `json:"modelDetails,omitempty"`
+	SyncedAt     string             `json:"syncedAt,omitempty"`
+	Message      string             `json:"message"`
 }
 
 func dedupeKeepOrder(items ...[]string) []string {
@@ -1705,144 +1706,10 @@ func dedupeKeepOrder(items ...[]string) []string {
 	return out
 }
 
-// FetchModels pulls the live list of available models from a provider's remote /models endpoint
-// (or Ollama /api/tags or Anthropic /v1/models) and merges with known preset models so the dropdown is always complete.
+// FetchModels pulls the live list of available models using the 4-tier discovery pipeline
+// (direct upstream /models -> local CLI -> zero-key live global registry -> fresh presets).
 func (m *Manager) FetchModels(ctx context.Context, cfg ProviderConfig) ModelsResult {
-	// Hydrate missing fields from stored provider config if ID matches
-	var stored *ProviderConfig
-	if cfg.ID != "" {
-		m.mu.RLock()
-		for i := range m.providers {
-			if m.providers[i].ID == cfg.ID {
-				cp := m.providers[i]
-				stored = &cp
-				break
-			}
-		}
-		m.mu.RUnlock()
-	}
-	if stored != nil {
-		if cfg.Mode == "" {
-			cfg.Mode = stored.Mode
-		}
-		if cfg.BaseURL == "" {
-			cfg.BaseURL = stored.BaseURL
-		}
-		if strings.TrimSpace(cfg.APIKey) == "" {
-			cfg.APIKey = stored.effectiveAPIKey()
-		}
-		if len(cfg.EnvVars) == 0 {
-			cfg.EnvVars = stored.EnvVars
-		}
-		if len(cfg.PresetModels) == 0 {
-			cfg.PresetModels = stored.PresetModels
-		}
-	}
-
-	// Local Ollama: probe /api/tags directly
-	if cfg.ID == "ollama" || strings.Contains(cfg.BaseURL, ":11434") {
-		if live, ok := probeOllamaModels(cfg.BaseURL); ok && len(live) > 0 {
-			merged := dedupeKeepOrder(live, cfg.PresetModels)
-			m.cachePulledModels(cfg.ID, merged)
-			return ModelsResult{
-				OK:      true,
-				Live:    true,
-				Source:  "ollama-local",
-				Models:  merged,
-				Message: fmt.Sprintf("实时探测到本机 Ollama %d 个模型", len(live)),
-			}
-		}
-	}
-
-	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	apiKey := cfg.effectiveAPIKey()
-	if cfg.Mode == "cli" && (apiKey == "" || base == "") {
-		models := dedupeKeepOrder(cfg.PresetModels)
-		return ModelsResult{
-			OK:      true,
-			Live:    false,
-			Source:  "cli-presets",
-			Models:  models,
-			Message: fmt.Sprintf("桌面/CLI 内置完整目录 %d 个模型（支持输入任意自定义模型名）", len(models)),
-		}
-	}
-	if base == "" {
-		return ModelsResult{
-			OK:      false,
-			Live:    false,
-			Source:  "preset-catalog",
-			Models:  dedupeKeepOrder(cfg.PresetModels),
-			Message: "未配置 Base URL，已加载内置预设模型列表",
-		}
-	}
-
-	fCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	client := &http.Client{Timeout: 8 * time.Second}
-
-	isAnthropic := isAnthropicProvider(&cfg)
-	endpoints := []string{base + "/models"}
-	if !strings.HasSuffix(base, "/v1") && !strings.HasSuffix(base, "/v3") && !strings.HasSuffix(base, "/v4") && !strings.HasSuffix(base, "/openai") {
-		endpoints = append(endpoints, base+"/v1/models")
-	}
-
-	var lastErrMsg string
-	for _, ep := range endpoints {
-		req, err := http.NewRequestWithContext(fCtx, http.MethodGet, ep, nil)
-		if err != nil {
-			continue
-		}
-		req.Header.Set("Accept", "application/json")
-		if isAnthropic {
-			if apiKey != "" {
-				req.Header.Set("x-api-key", apiKey)
-			}
-			req.Header.Set("anthropic-version", "2023-06-01")
-		} else if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErrMsg = err.Error()
-			continue
-		}
-		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-		resp.Body.Close()
-
-		if resp.StatusCode == 200 {
-			liveModels := parseModelsResponseJSON(bodyBytes)
-			if len(liveModels) > 0 {
-				merged := dedupeKeepOrder(liveModels, cfg.PresetModels)
-				m.cachePulledModels(cfg.ID, merged)
-				return ModelsResult{
-					OK:      true,
-					Live:    true,
-					Source:  "remote-api",
-					Models:  merged,
-					Message: fmt.Sprintf("实时从服务端拉取到 %d 个可用模型（合并内置共 %d 个）", len(liveModels), len(merged)),
-				}
-			}
-		} else if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			lastErrMsg = fmt.Sprintf("需有效 API Key 才可拉取远端模型 (HTTP %d)", resp.StatusCode)
-		} else {
-			lastErrMsg = fmt.Sprintf("HTTP %d", resp.StatusCode)
-		}
-	}
-
-	fallback := dedupeKeepOrder(cfg.PresetModels)
-	msg := fmt.Sprintf("已加载内置模型目录 (%d 个)", len(fallback))
-	if apiKey == "" && (stored == nil || stored.RequiresKey) {
-		msg = fmt.Sprintf("填写 API Key 后即可实时拉取远端最新模型（当前展示 %d 个内置旗舰模型）", len(fallback))
-	} else if lastErrMsg != "" {
-		msg = fmt.Sprintf("该服务商暂未开放 /models 列表接口 (%s)，已展示 %d 个可用模型且支持手动输入任意模型 ID", lastErrMsg, len(fallback))
-	}
-	return ModelsResult{
-		OK:      true,
-		Live:    false,
-		Source:  "preset-catalog",
-		Models:  fallback,
-		Message: msg,
-	}
+	return m.FetchModelsWithOptions(ctx, cfg, false)
 }
 
 func parseModelsResponseJSON(body []byte) []string {

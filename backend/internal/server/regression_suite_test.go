@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -2120,10 +2121,134 @@ export class OAuthProvider implements AuthProvider {
 			t.Fatalf("expected TS interface method gutter nav for login -> OAuthProvider, got %d %s", gTSRR.Code, gTSRR.Body.String())
 		}
 	})
+
+	// ==================== TC-079j: Live Zero-Key Dynamic Model Discovery (models.dev + OpenRouter Fallback + forceRefresh) ====================
+	t.Run("TC079j_LiveZeroKeyModelDiscoveryFutureModelsAndForceRefresh", func(t *testing.T) {
+		var publishFutureV2 bool
+		var mu sync.Mutex
+
+		mockModelsDev := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			v2 := publishFutureV2
+			mu.Unlock()
+			googleModels := map[string]interface{}{
+				"gemini-5-quantum": map[string]interface{}{
+					"id": "gemini-5-quantum", "name": "Gemini 5 Quantum", "release_date": "2027-03-01",
+					"limit": map[string]int{"context": 2000000},
+				},
+				"gemini-4-neon": map[string]interface{}{
+					"id": "gemini-4-neon", "name": "Gemini 4 Neon", "release_date": "2026-11-18",
+					"limit": map[string]int{"context": 1048576},
+				},
+				"text-embedding-005": map[string]interface{}{
+					"id": "text-embedding-005", "name": "Embedding Noise", "release_date": "2027-03-02",
+				},
+				"gemini-1.0-deprecated": map[string]interface{}{
+					"id": "gemini-1.0-deprecated", "name": "Old Deprecated", "release_date": "2024-01-01", "status": "deprecated",
+				},
+			}
+			if v2 {
+				googleModels["gemini-5.5-supernova"] = map[string]interface{}{
+					"id": "gemini-5.5-supernova", "name": "Gemini 5.5 Supernova", "release_date": "2027-06-01",
+					"limit": map[string]int{"context": 4000000},
+				}
+			}
+			payload := map[string]interface{}{
+				"google": map[string]interface{}{"models": googleModels},
+				"anthropic": map[string]interface{}{"models": map[string]interface{}{
+					"claude-fable-6": map[string]interface{}{"id": "claude-fable-6", "name": "Claude Fable 6", "release_date": "2027-02-15"},
+				}},
+				"openai": map[string]interface{}{"models": map[string]interface{}{
+					"gpt-7-codex":            map[string]interface{}{"id": "gpt-7-codex", "name": "GPT-7 Codex", "release_date": "2027-02-20"},
+					"gpt-7-codex-healthcare": map[string]interface{}{"id": "gpt-7-codex-healthcare", "name": "Healthcare Noise", "release_date": "2027-02-21"},
+				}},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(payload)
+		}))
+		defer mockModelsDev.Close()
+
+		mockOpenRouter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"data": []map[string]interface{}{
+					{"id": "google/gemini-5-fallback", "name": "Google: Gemini 5 Fallback", "created": time.Now().Unix(), "context_length": 1000000},
+					{"id": "google/gemini-5-fallback:batch", "name": "Batch Noise", "created": time.Now().Unix()},
+				},
+			})
+		}))
+		defer mockOpenRouter.Close()
+
+		srv.AI.SetLiveRegistryURLs(mockModelsDev.URL, mockOpenRouter.URL)
+		defer srv.AI.SetLiveRegistryURLs("", "")
+
+		// 1. Zero-Key CLI provider (`antigravity`) pulls brand-new future models sorted newest-first and filters noise!
+		r1 := reqJSON(t, h, http.MethodPost, "/api/ai/models", map[string]interface{}{"id": "antigravity", "forceRefresh": true}, tok)
+		if r1.Code != http.StatusOK {
+			t.Fatalf("POST /api/ai/models (antigravity) failed: %d %s", r1.Code, r1.Body.String())
+		}
+		var res1 struct {
+			OK           bool     `json:"ok"`
+			Live         bool     `json:"live"`
+			Source       string   `json:"source"`
+			Models       []string `json:"models"`
+			SyncedAt     string   `json:"syncedAt"`
+			ModelDetails []struct {
+				ID          string `json:"id"`
+				ReleaseDate string `json:"releaseDate"`
+				ContextLen  int    `json:"contextLen"`
+			} `json:"modelDetails"`
+		}
+		_ = json.Unmarshal(r1.Body.Bytes(), &res1)
+		if !res1.OK || !res1.Live || res1.Source != "models.dev" || res1.SyncedAt == "" {
+			t.Fatalf("expected live models.dev discovery for zero-key antigravity, got %+v", res1)
+		}
+		if len(res1.Models) == 0 || res1.Models[0] != "gemini-5-quantum" {
+			t.Fatalf("expected newest future model gemini-5-quantum at #1, got %v", res1.Models)
+		}
+		body1 := r1.Body.String()
+		if !strings.Contains(body1, `"claude-fable-6"`) || !strings.Contains(body1, `"gpt-7-codex"`) {
+			t.Fatalf("expected multi-vendor future models in antigravity catalog, got %s", body1)
+		}
+		if strings.Contains(body1, "text-embedding-005") || strings.Contains(body1, "gemini-1.0-deprecated") || strings.Contains(body1, "healthcare") {
+			t.Fatalf("expected embedding/deprecated/healthcare noise filtered out, got %s", body1)
+		}
+
+		// 2. When a new model launches upstream, `forceRefresh: true` (and GET ?refresh=1) immediately pulls it!
+		mu.Lock()
+		publishFutureV2 = true
+		mu.Unlock()
+
+		rCached := reqJSON(t, h, http.MethodPost, "/api/ai/models", map[string]interface{}{"id": "antigravity", "forceRefresh": false}, tok)
+		if strings.Contains(rCached.Body.String(), "gemini-5.5-supernova") {
+			t.Fatalf("expected cached call without forceRefresh to serve 30m cache before refresh")
+		}
+		rForced := reqJSON(t, h, http.MethodGet, "/api/ai/models?id=antigravity&refresh=1", nil, tok)
+		var resForced struct {
+			Live   bool     `json:"live"`
+			Models []string `json:"models"`
+		}
+		_ = json.Unmarshal(rForced.Body.Bytes(), &resForced)
+		if !resForced.Live || len(resForced.Models) == 0 || resForced.Models[0] != "gemini-5.5-supernova" {
+			t.Fatalf("expected GET ?refresh=1 to immediately discover newly launched gemini-5.5-supernova at #1, got %+v", resForced)
+		}
+
+		// 3. Automatic OpenRouter fallback when primary models.dev endpoint is down!
+		brokenPrimary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+		}))
+		defer brokenPrimary.Close()
+		srv.AI.SetLiveRegistryURLs(brokenPrimary.URL, mockOpenRouter.URL)
+
+		rFallback := reqJSON(t, h, http.MethodPost, "/api/ai/models", map[string]interface{}{"id": "gemini", "forceRefresh": true}, tok)
+		var resFB struct {
+			Live   bool     `json:"live"`
+			Source string   `json:"source"`
+			Models []string `json:"models"`
+		}
+		_ = json.Unmarshal(rFallback.Body.Bytes(), &resFB)
+		if !resFB.Live || resFB.Source != "openrouter" || len(resFB.Models) == 0 || resFB.Models[0] != "gemini-5-fallback" || strings.Contains(rFallback.Body.String(), ":batch") {
+			t.Fatalf("expected automatic OpenRouter fallback discovering gemini-5-fallback without :batch noise, got %+v", resFB)
+		}
+	})
 }
-
-
-
-
-
-

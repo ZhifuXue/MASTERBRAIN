@@ -2443,17 +2443,26 @@ func (s *Server) handleAIDesktopLaunch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAIModels(w http.ResponseWriter, r *http.Request) {
-	var cfg ai.ProviderConfig
+	var req struct {
+		ai.ProviderConfig
+		ForceRefresh bool `json:"forceRefresh"`
+	}
 	if r.Method == http.MethodGet {
-		cfg.ID = strings.TrimSpace(r.URL.Query().Get("id"))
-		cfg.BaseURL = strings.TrimSpace(r.URL.Query().Get("baseUrl"))
+		req.ID = strings.TrimSpace(r.URL.Query().Get("id"))
+		req.BaseURL = strings.TrimSpace(r.URL.Query().Get("baseUrl"))
+		qRef := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+		req.ForceRefresh = qRef == "1" || qRef == "true"
 	} else {
-		if err := decodeJSON(r, &cfg); err != nil {
+		if err := decodeJSON(r, &req); err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
+		qRef := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("refresh")))
+		if qRef == "1" || qRef == "true" {
+			req.ForceRefresh = true
+		}
 	}
-	res := s.AI.FetchModels(r.Context(), cfg)
+	res := s.AI.FetchModelsWithOptions(r.Context(), req.ProviderConfig, req.ForceRefresh)
 	writeJSON(w, res)
 }
 

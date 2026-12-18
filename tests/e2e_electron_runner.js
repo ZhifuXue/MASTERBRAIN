@@ -990,6 +990,63 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       }
     });
 
+    // TC-102: Live Zero-Key Dynamic AI Model Discovery (Gemini 4+ / Claude 5+ / GPT-6+), Force-Refresh & Custom Future Model Selection
+    await step('TC-102', 'Live Zero-Key Dynamic Model Pull (Gemini 4+), Force-Refresh & Custom Model Entry', async () => {
+      // Open AI Hub on right rail
+      await evalInPage(`(() => {
+        const aiBtn = document.querySelector('[data-testid="right-rail-ai-btn"]') || Array.from(document.querySelectorAll('.ide-rail-right .rail-btn')).find(b => /AI/i.test(b.textContent || b.title || ''));
+        if (aiBtn && !aiBtn.classList.contains('active')) aiBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="ai-provider-select"]', 5000);
+
+      // Switch to Antigravity Desktop / CLI (Zero-Key!)
+      await evalInPage(`(() => {
+        const sel = document.querySelector('[data-testid="ai-provider-select"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, 'antigravity');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await sleep(300);
+
+      // Click the force-refresh "拉取" button and wait for completion
+      await evalInPage(`document.querySelector('[data-testid="ai-pull-models-btn"]')?.click()`);
+      const pullStart = Date.now();
+      while (Date.now() - pullStart < 8000) {
+        const busy = await evalInPage(`Boolean(document.querySelector('[data-testid="ai-pull-models-btn"]')?.disabled)`);
+        if (!busy) break;
+        await sleep(150);
+      }
+
+      // Open model dropdown and verify Gemini 4 models + sync status appear
+      await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-trigger"]').click()`);
+      await waitForSelector('[data-testid="ai-model-dropdown-menu"]', 5000);
+      const menuInfo = await evalInPage(`({
+        text: document.querySelector('[data-testid="ai-model-dropdown-menu"]').innerText,
+        status: document.querySelector('[data-testid="ai-models-sync-status"]')?.innerText || '',
+        pill: document.querySelector('[data-testid="ai-model-live-pill"]')?.innerText || '',
+      })`);
+      if (!menuInfo.text.includes('gemini-4-neon') || !menuInfo.text.includes('gemini-4-carbon')) {
+        throw new Error(`Expected Gemini 4 models (gemini-4-neon, gemini-4-carbon) in Antigravity dropdown, got: ${menuInfo.text.slice(0, 400)}`);
+      }
+      if (!menuInfo.status) {
+        throw new Error(`Expected live sync status line in model dropdown, got empty`);
+      }
+
+      // Verify user can also type ANY brand-new future model ID and select it via Enter
+      await evalInPage(`(() => {
+        const inp = document.querySelector('[data-testid="ai-model-dropdown-menu"] input');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'gemini-5-future-test');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      })()`);
+      await sleep(250);
+      const selectedTrigger = await evalInPage(`document.querySelector('[data-testid="ai-model-dropdown-trigger"]').innerText`);
+      if (!selectedTrigger.includes('gemini-5-future-test')) {
+        throw new Error(`Expected custom future model gemini-5-future-test selected, got: ${selectedTrigger}`);
+      }
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

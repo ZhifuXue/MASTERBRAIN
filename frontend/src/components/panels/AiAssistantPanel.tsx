@@ -25,12 +25,30 @@ interface ChatMessage {
   error?: boolean;
 }
 
+interface ModelCatalogItem {
+  id: string;
+  name?: string;
+  releaseDate?: string;
+  contextLen?: number;
+  source?: string;
+  isNew?: boolean;
+}
+
 interface ModelsPullResponse {
   ok: boolean;
   live: boolean;
   source: string;
   models: string[];
+  modelDetails?: ModelCatalogItem[];
+  syncedAt?: string;
   message: string;
+}
+
+function formatContextBadge(ctx?: number): string {
+  if (!ctx || ctx <= 0) return '';
+  if (ctx >= 1000000) return `${(ctx / 1000000).toFixed(ctx % 1000000 === 0 ? 0 : 1)}M`;
+  if (ctx >= 1000) return `${Math.round(ctx / 1000)}K`;
+  return String(ctx);
 }
 
 interface AiAssistantPanelProps {
@@ -103,12 +121,15 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
   // Live Remote Model Catalog state
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelDetailsMap, setModelDetailsMap] = useState<Record<string, ModelCatalogItem>>({});
   const [modelsLive, setModelsLive] = useState(false);
   const [modelsPulling, setModelsPulling] = useState(false);
   const [modelsHint, setModelsHint] = useState('');
+  const [modelsSyncedAt, setModelsSyncedAt] = useState('');
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelFilter, setModelFilter] = useState('');
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+  const pullSeqRef = useRef(0);
 
   // Quick Login & Configuration state
   const [showSettings, setShowSettings] = useState(false);
@@ -198,36 +219,50 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     [providers, providerId],
   );
 
-  const pullModelsForProvider = async (prov?: AIProvider | null, overrideKey?: string) => {
+  const pullModelsForProvider = async (prov?: AIProvider | null, overrideKey?: string, forceRefresh = false) => {
     const target = prov || currentProvider;
     if (!target) return;
+    const seq = ++pullSeqRef.current;
     setModelsPulling(true);
     try {
       const payload = {
         ...target,
         apiKey: overrideKey !== undefined ? overrideKey : target.apiKey,
+        forceRefresh,
       };
       const res = await api<ModelsPullResponse>('/api/ai/models', {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (seq !== pullSeqRef.current) return;
       if (res && Array.isArray(res.models) && res.models.length > 0) {
         setAvailableModels(res.models);
+        const detailMap: Record<string, ModelCatalogItem> = {};
+        for (const it of res.modelDetails || []) {
+          if (it?.id) detailMap[it.id] = it;
+        }
+        setModelDetailsMap(detailMap);
         setModelsLive(Boolean(res.live));
         setModelsHint(res.message || '');
+        setModelsSyncedAt(res.syncedAt || '');
         if (!activeModel && res.models[0]) {
           setActiveModel(res.models[0]);
         }
       } else {
         setAvailableModels(target.presetModels || []);
+        setModelDetailsMap({});
         setModelsLive(false);
         setModelsHint(res?.message || '');
+        setModelsSyncedAt('');
       }
     } catch {
+      if (seq !== pullSeqRef.current) return;
       setAvailableModels(target.presetModels || []);
       setModelsLive(false);
     } finally {
-      setModelsPulling(false);
+      if (seq === pullSeqRef.current) {
+        setModelsPulling(false);
+      }
     }
   };
 
@@ -236,16 +271,15 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     const defaultM = currentProvider.model || currentProvider.presetModels?.[0] || '';
     setActiveModel(defaultM);
     setAvailableModels(currentProvider.presetModels || []);
+    setModelDetailsMap({});
     setModelsLive(false);
+    setModelsSyncedAt('');
     setQuickKey(currentProvider.apiKey || '');
     setQuickModel(defaultM);
     setTestFeedback(null);
     if (showSettings) setEditProv({ ...currentProvider });
-    // Automatically pull live model catalog when provider is ready (CLI, local Ollama/vLLM, or configured API Key)
-    const isLocalHttp = /127\.0\.0\.1|localhost/i.test(currentProvider.baseUrl || '');
-    if (currentProvider.mode === 'cli' || Boolean(currentProvider.apiKey) || isLocalHttp || currentProvider.id === 'openrouter') {
-      pullModelsForProvider(currentProvider);
-    }
+    // Always pull live latest model catalog (works zero-key via live global registry + direct /models when key/local is ready!)
+    pullModelsForProvider(currentProvider, undefined, false);
   }, [currentProvider?.id]);
 
   useEffect(() => {
@@ -789,8 +823,12 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     const base = availableModels.length > 0 ? availableModels : (currentProvider?.presetModels || []);
     const q = modelFilter.trim().toLowerCase();
     if (!q) return base;
-    return base.filter((m) => m.toLowerCase().includes(q));
-  }, [availableModels, currentProvider?.presetModels, modelFilter]);
+    return base.filter((m) => {
+      if (m.toLowerCase().includes(q)) return true;
+      const meta = modelDetailsMap[m];
+      return Boolean(meta?.name && meta.name.toLowerCase().includes(q));
+    });
+  }, [availableModels, currentProvider?.presetModels, modelFilter, modelDetailsMap]);
 
   const latestCheckpoint = checkpoints[0];
   const readyDesktopCount = desktopApps.filter((a) => a.authenticated).length;
@@ -969,8 +1007,12 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             className="btn btn-sm"
             data-testid="ai-model-dropdown-trigger"
             onClick={() => {
+              const nextOpen = !modelMenuOpen;
               setModelFilter('');
-              setModelMenuOpen((o) => !o);
+              setModelMenuOpen(nextOpen);
+              if (nextOpen && !modelsLive && !modelsPulling && currentProvider) {
+                pullModelsForProvider(currentProvider, quickKey || currentProvider.apiKey, false);
+              }
             }}
             style={{
               flex: 1,
@@ -990,6 +1032,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
               <span
+                data-testid="ai-model-live-pill"
                 className={`pill ${modelsLive ? 'pill-green' : 'pill-blue'}`}
                 style={{ fontSize: 9.5, padding: '0 5px' }}
               >
@@ -1004,9 +1047,9 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             className="btn btn-sm"
             data-testid="ai-pull-models-btn"
             disabled={modelsPulling}
-            onClick={() => pullModelsForProvider(currentProvider, quickKey || currentProvider?.apiKey)}
+            onClick={() => pullModelsForProvider(currentProvider, quickKey || currentProvider?.apiKey, true)}
             style={{ height: 26, padding: '0 7px', fontSize: 10.5, flexShrink: 0 }}
-            title="立即从当前服务商远端 /models 接口实时拉取最新模型列表"
+            title="强制实时拉取最新上线模型列表（直连服务商 /models + 全球实时模型库）"
           >
             <RefreshCw size={11} className={modelsPulling ? 'spin' : ''} />
             {modelsPulling ? '拉取中' : '拉取'}
@@ -1059,25 +1102,37 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 )}
               </div>
 
-              {modelsHint && (
-                <div style={{ fontSize: 10.5, color: modelsLive ? 'var(--green-bright)' : 'var(--text-muted)', padding: '0 2px' }}>
-                  {modelsHint}
+              {(modelsHint || modelsSyncedAt) && (
+                <div
+                  data-testid="ai-models-sync-status"
+                  style={{ fontSize: 10.5, color: modelsLive ? 'var(--green-bright)' : 'var(--text-muted)', padding: '0 2px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {modelsLive ? '✓ ' : ''}{modelsHint}
+                  </span>
+                  {modelsSyncedAt && (
+                    <span style={{ flexShrink: 0, opacity: 0.78, fontSize: 9.5 }}>{modelsSyncedAt}</span>
+                  )}
                 </div>
               )}
 
-              <div style={{ maxHeight: 240, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+              <div style={{ maxHeight: 260, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
                 {mergedModelOptions.map((m) => {
                   const isSel = m === activeModel;
+                  const meta = modelDetailsMap[m];
+                  const ctxLabel = formatContextBadge(meta?.contextLen);
                   return (
                     <button
                       key={m}
                       type="button"
                       onClick={() => persistSelectedModel(m)}
                       className="mono"
+                      title={meta?.name ? `${meta.name}${meta.releaseDate ? ` · ${meta.releaseDate}` : ''}${ctxLabel ? ` · ${ctxLabel} ctx` : ''}` : m}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        gap: 6,
                         textAlign: 'left',
                         padding: '5px 8px',
                         borderRadius: 6,
@@ -1089,8 +1144,23 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                         color: isSel ? 'var(--accent-text)' : 'var(--text-primary)',
                       }}
                     >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m}</span>
-                      {isSel && <Check size={11} />}
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, overflow: 'hidden' }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m}</span>
+                        {meta?.isNew && (
+                          <span
+                            data-testid="ai-model-new-badge"
+                            className="pill pill-green"
+                            style={{ fontSize: 8.5, padding: '0 4px', lineHeight: '14px', flexShrink: 0 }}
+                          >
+                            NEW
+                          </span>
+                        )}
+                      </span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, fontSize: 9.5, color: 'var(--text-muted)' }}>
+                        {ctxLabel && <span>{ctxLabel}</span>}
+                        {meta?.releaseDate && <span>{meta.releaseDate.slice(2)}</span>}
+                        {isSel && <Check size={11} color="var(--accent-text)" />}
+                      </span>
                     </button>
                   );
                 })}
