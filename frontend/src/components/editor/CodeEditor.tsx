@@ -138,21 +138,29 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const aiDecsRef = useRef<string[]>([]);
   const blameLineDecRef = useRef<string[]>([]);
   const gutterNavDecsRef = useRef<string[]>([]);
+  const cmdHoverDecRef = useRef<string[]>([]);
+  const jumpFlashDecRef = useRef<string[]>([]);
+  const jumpFlashTimerRef = useRef<number | null>(null);
   const gutterNavRef = useRef<Map<number, GutterNavItem>>(new Map());
   const [gutterNavItems, setGutterNavItems] = useState<GutterNavItem[]>([]);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [inlineAiRange, setInlineAiRange] = useState<InlineEditRange>({ startLine: 1, endLine: 1, selectedText: '', isInsert: true });
 
-  // Line-click Git Blame popover state
+  // Line-click Git Blame popover & IntelliJ Gutter right-click context menu state
   const [cachedBlame, setCachedBlame] = useState<GitBlameLine[]>([]);
   const [blameLoading, setBlameLoading] = useState(false);
   const [blameError, setBlameError] = useState('');
   const [copiedHash, setCopiedHash] = useState(false);
   const [blamePopover, setBlamePopover] = useState<{ line: number; top: number; left: number } | null>(null);
+  const [gutterCtxMenu, setGutterCtxMenu] = useState<{ line: number; x: number; y: number } | null>(null);
+  const [blameScrollTop, setBlameScrollTop] = useState(0);
+  const [blameLineHeight, setBlameLineHeight] = useState(20);
 
   useEffect(() => {
     setCachedBlame(blameLines && blameLines.length > 0 ? blameLines : []);
     setBlamePopover(null);
+    setGutterCtxMenu(null);
+    setBlameScrollTop(0);
     setBlameError('');
     gutterNavRef.current = new Map();
     setGutterNavItems([]);
@@ -199,7 +207,22 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [blameLines]);
 
+  const loadFullFileBlame = async () => {
+    try {
+      const { api } = await import('../../api/client');
+      const targetPath = fileRelPath || path;
+      if (!targetPath) return;
+      const rows = await api<GitBlameLine[]>(`/api/git/blame?path=${encodeURIComponent(targetPath)}`);
+      if (Array.isArray(rows)) {
+        setCachedBlame(rows);
+      }
+    } catch (e: any) {
+      setBlameError(e?.message || '当前文件尚未纳入 Git 仓库');
+    }
+  };
+
   const fetchBlameForLine = async (lineNumber: number, topPx: number, leftPx: number) => {
+    setGutterCtxMenu(null);
     setBlamePopover({ line: lineNumber, top: topPx, left: leftPx });
     setCopiedHash(false);
     setBlameError('');
@@ -217,6 +240,46 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       setBlameLoading(false);
     }
   };
+
+  const openGutterMenuAt = (lineNumber: number, clientX: number, clientY: number) => {
+    const menuW = 248;
+    const menuH = 224;
+    const clampedX = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
+    const clampedY = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
+    setBlamePopover(null);
+    setGutterCtxMenu({ line: Math.max(1, lineNumber), x: clampedX, y: clampedY });
+  };
+
+  useEffect(() => {
+    const onGlobalClose = (ev: Event) => {
+      const src = (ev as CustomEvent)?.detail?.source;
+      if (src !== 'editor') {
+        setGutterCtxMenu(null);
+      }
+    };
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => window.removeEventListener('mb:close-menus', onGlobalClose);
+  }, []);
+
+  useEffect(() => {
+    if (!gutterCtxMenu && !blamePopover) return;
+    if (gutterCtxMenu) {
+      window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'editor' } }));
+    }
+    const onDocClick = () => setGutterCtxMenu(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setGutterCtxMenu(null);
+        setBlamePopover(null);
+      }
+    };
+    window.addEventListener('click', onDocClick);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('click', onDocClick);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [gutterCtxMenu, blamePopover]);
 
   const openInlineAiAtEditor = (ed?: monaco.editor.ICodeEditor | null) => {
     const editor = ed || editorRef.current;
@@ -251,13 +314,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
     onJumpToSymbols, onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
-    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine,
+    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine, openGutterMenuAt,
   });
   callbacksRef.current = {
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
     onJumpToSymbols, onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
-    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine,
+    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine, openGutterMenuAt,
   };
   const [blameReady, setBlameReady] = useState(false);
 
@@ -607,8 +670,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         return;
       }
 
-      // Dismiss blame popover on normal content click
+      // Dismiss blame popover & gutter menu on normal content click
       setBlamePopover(null);
+      setGutterCtxMenu(null);
 
       if ((e.event.metaKey || e.event.ctrlKey) && e.event.leftButton && e.target.position) {
         const model = ed.getModel();
@@ -624,18 +688,102 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       }
     });
 
-    const d4 = ed.onDidScrollChange(() => {
-      setBlamePopover((prev) => (prev ? null : prev));
+    // Authentic IntelliJ Gutter Right-Click -> Context Menu with "Annotate with Git Blame"
+    const dCtx = ed.onContextMenu((e) => {
+      const t = e.target.type;
+      const domEl = e.event.browserEvent?.target as HTMLElement | null;
+      const isGutter =
+        t === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS ||
+        t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
+        t === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS ||
+        Boolean(domEl?.closest?.('.margin, .margin-view-overlays, .line-numbers, .glyph-margin'));
+      if (isGutter) {
+        e.event.preventDefault();
+        e.event.stopPropagation();
+        const ln = e.target.position?.lineNumber || ed.getPosition()?.lineNumber || 1;
+        callbacksRef.current.openGutterMenuAt(ln, e.event.posx, e.event.posy);
+      }
+    });
+
+    // Silky IntelliJ Cmd/Ctrl-Hover Symbol Link Underline
+    const clearCmdHover = () => {
+      if (cmdHoverDecRef.current.length > 0) {
+        cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, []);
+      }
+    };
+    const dMove = ed.onMouseMove((e) => {
+      if (
+        (e.event.metaKey || e.event.ctrlKey) &&
+        e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT &&
+        e.target.position
+      ) {
+        const model = ed.getModel();
+        const w = model?.getWordAtPosition(e.target.position);
+        if (w?.word) {
+          const ln = e.target.position.lineNumber;
+          cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, [
+            {
+              range: new monaco.Range(ln, w.startColumn, ln, w.endColumn),
+              options: {
+                inlineClassName: 'mb-cmd-hover-link',
+                hoverMessage: {
+                  value: `\`${w.word}\` — **⌘+Click** 跳转定义 · **⌘⌥+Click** 跳转实现`,
+                },
+              },
+            },
+          ]);
+          return;
+        }
+      }
+      clearCmdHover();
+    });
+    const dLeave = ed.onMouseLeave(() => clearCmdHover());
+    const onModKeyUp = (ev: KeyboardEvent) => {
+      if (ev.key === 'Meta' || ev.key === 'Control') clearCmdHover();
+    };
+    window.addEventListener('keyup', onModKeyUp);
+    window.addEventListener('blur', clearCmdHover);
+
+    setBlameLineHeight(ed.getOption(monaco.editor.EditorOption.lineHeight) || 20);
+    setBlameScrollTop(ed.getScrollTop());
+
+    const d4 = ed.onDidScrollChange((ev) => {
+      if (ev.scrollTopChanged) {
+        setBlameScrollTop(ev.scrollTop);
+      }
+      if (ev.scrollTopChanged || ev.scrollLeftChanged) {
+        setBlamePopover((prev) => (prev ? null : prev));
+        setGutterCtxMenu((prev) => (prev ? null : prev));
+      }
+    });
+
+    const dConf = ed.onDidChangeConfiguration(() => {
+      setBlameLineHeight(ed.getOption(monaco.editor.EditorOption.lineHeight) || 20);
     });
 
     setBlameReady(true);
 
     return () => {
+      window.removeEventListener('keyup', onModKeyUp);
+      window.removeEventListener('blur', clearCmdHover);
+      if (jumpFlashTimerRef.current) {
+        window.clearTimeout(jumpFlashTimerRef.current);
+        jumpFlashTimerRef.current = null;
+      }
+      decorationsRef.current = [];
+      blameLineDecRef.current = [];
+      aiDecsRef.current = [];
       gutterNavDecsRef.current = [];
+      cmdHoverDecRef.current = [];
+      jumpFlashDecRef.current = [];
       d1.dispose();
       d2.dispose();
       d3.dispose();
+      dCtx.dispose();
+      dMove.dispose();
+      dLeave.dispose();
       d4.dispose();
+      dConf.dispose();
       ed.dispose();
       editorRef.current = null;
     };
@@ -789,14 +937,45 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   useEffect(() => {
     const ed = editorRef.current;
     if (ed && jumpLine && jumpLine > 0) {
-      ed.revealLineInCenter(jumpLine);
-      ed.setPosition({ lineNumber: jumpLine, column: 1 });
+      const model = ed.getModel();
+      const maxLine = model ? model.getLineCount() : jumpLine;
+      const safeLine = Math.min(Math.max(1, jumpLine), Math.max(1, maxLine));
+      const smartCol = model ? (model.getLineFirstNonWhitespaceColumn(safeLine) || 1) : 1;
+      ed.revealLineInCenter(safeLine, monaco.editor.ScrollType.Smooth);
+      ed.setPosition({ lineNumber: safeLine, column: smartCol });
       ed.focus();
+      if (jumpFlashTimerRef.current) {
+        window.clearTimeout(jumpFlashTimerRef.current);
+      }
+      jumpFlashDecRef.current = ed.deltaDecorations(jumpFlashDecRef.current, [
+        {
+          range: new monaco.Range(safeLine, 1, safeLine, 1),
+          options: {
+            isWholeLine: true,
+            className: 'mb-jump-flash-line',
+            linesDecorationsClassName: 'mb-jump-flash-gutter',
+          },
+        },
+      ]);
+      jumpFlashTimerRef.current = window.setTimeout(() => {
+        if (editorRef.current) {
+          jumpFlashDecRef.current = editorRef.current.deltaDecorations(jumpFlashDecRef.current, []);
+        }
+        jumpFlashTimerRef.current = null;
+      }, 1300);
     }
-  }, [jumpLine, jumpNonce]);
+  }, [jumpLine, jumpNonce, blameReady]);
 
   // Inline Git Blame (Annotate) gutter/end-of-line decorations
   const activeBlameRows = blameLines && blameLines.length > 0 ? blameLines : cachedBlame;
+
+  // Ensure turning on full-file Git Blame from any entry point always loads blame rows
+  useEffect(() => {
+    if (showBlame && activeBlameRows.length === 0) {
+      loadFullFileBlame();
+    }
+  }, [showBlame, path]);
+
   useEffect(() => {
     const ed = editorRef.current;
     if (!ed || !blameReady) return;
@@ -804,22 +983,29 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       decorationsRef.current = ed.deltaDecorations(decorationsRef.current, []);
       return;
     }
-    const decs: monaco.editor.IModelDeltaDecoration[] = activeBlameRows.map((b) => {
-      const d = new Date(b.time * 1000);
-      const dateStr = b.dateStr ? b.dateStr.slice(0, 10) : (isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10));
-      return {
-        range: new monaco.Range(b.line, 1, b.line, 1),
-        options: {
-          isWholeLine: true,
-          after: {
-            content: `   ${b.hash} · ${b.author} (${dateStr}) · ${b.summary.slice(0, 48)}`,
-            inlineClassName: 'git-blame-inline',
+    const model = ed.getModel();
+    const maxLines = model ? model.getLineCount() : 0;
+    const decs: monaco.editor.IModelDeltaDecoration[] = activeBlameRows
+      .filter((b) => b.line >= 1 && (maxLines === 0 || b.line <= maxLines))
+      .map((b) => {
+        const d = new Date(b.time * 1000);
+        const dateStr = b.dateStr ? b.dateStr.slice(0, 10) : (isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10));
+        const endCol = model ? model.getLineMaxColumn(b.line) : 1;
+        return {
+          range: new monaco.Range(b.line, endCol, b.line, endCol),
+          options: {
+            isWholeLine: false,
+            showIfCollapsed: true,
+            after: {
+              content: `   ${b.hash} · ${b.author} (${dateStr}) · ${b.summary.slice(0, 48)}`,
+              inlineClassName: 'git-blame-inline',
+              cursorStops: monaco.editor.InjectedTextCursorStops.None,
+            },
           },
-        },
-      };
-    });
+        };
+      });
     decorationsRef.current = ed.deltaDecorations(decorationsRef.current, decs);
-  }, [activeBlameRows, showBlame, blameReady]);
+  }, [activeBlameRows, showBlame, blameReady, path]);
 
   // IntelliJ-style ↓ (Implementations) & ↑ (Super) clickable glyph-margin icons
   useEffect(() => {
@@ -850,18 +1036,78 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     ? activeBlameRows.find((r) => r.line === blamePopover.line) || null
     : null;
 
+  const gutterMenuNav = gutterCtxMenu ? gutterNavRef.current.get(gutterCtxMenu.line) || null : null;
+
+  const blameStripeColor = (hash: string, uncommitted?: boolean) => {
+    if (uncommitted || !hash || hash === 'local') return 'rgba(221, 176, 86, 0.55)';
+    const palette = [
+      'rgba(53, 116, 240, 0.55)',
+      'rgba(88, 201, 138, 0.5)',
+      'rgba(167, 139, 250, 0.5)',
+      'rgba(86, 168, 245, 0.5)',
+      'rgba(217, 141, 78, 0.5)',
+    ];
+    let sum = 0;
+    for (let i = 0; i < hash.length; i++) sum = (sum * 31 + hash.charCodeAt(i)) >>> 0;
+    return palette[sum % palette.length];
+  };
+
+  const handleContainerContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const el = e.target as HTMLElement | null;
+    const isGutterDom = Boolean(el?.closest?.('.margin, .margin-view-overlays, .line-numbers, .glyph-margin'));
+    const ed = editorRef.current;
+    if (!isGutterDom || !ed) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const hit = ed.getTargetAtClientPoint(e.clientX, e.clientY);
+    const parsedFromNum = el?.classList?.contains('line-numbers') ? parseInt((el.textContent || '').trim(), 10) : NaN;
+    const ln = hit?.position?.lineNumber || (!isNaN(parsedFromNum) && parsedFromNum > 0 ? parsedFromNum : ed.getPosition()?.lineNumber || 1);
+    openGutterMenuAt(ln, e.clientX, e.clientY);
+  };
+
   return (
-    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+    <div style={{ width: '100%', height: '100%', position: 'relative', display: 'flex', overflow: 'hidden' }}>
       <style>{`
-        .git-blame-inline { color: var(--text-muted) !important; font-style: italic; opacity: 0.72; font-size: 11px; }
-        .git-blame-selected-line { background: rgba(56, 189, 248, 0.12) !important; }
-        .git-blame-selected-gutter { border-left: 3px solid #38bdf8; margin-left: 2px; }
+        .git-blame-inline { color: var(--text-muted) !important; font-style: italic; opacity: 0.78; font-size: 11px; }
+        .git-blame-selected-line { background: rgba(53, 116, 240, 0.12) !important; }
+        .git-blame-selected-gutter { border-left: 3px solid #3574f0; margin-left: 2px; }
+        .git-blame-gutter-col {
+          width: 176px;
+          flex-shrink: 0;
+          height: 100%;
+          overflow: hidden;
+          position: relative;
+          background: var(--bg-panel);
+          border-right: 1px solid var(--border);
+          font-family: var(--font-mono);
+          font-size: 10.5px;
+          color: var(--text-secondary);
+          user-select: none;
+        }
+        .git-blame-gutter-row {
+          position: absolute;
+          left: 0;
+          right: 0;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          padding: 0 7px 0 8px;
+          cursor: pointer;
+          white-space: nowrap;
+          overflow: hidden;
+          border-left: 3px solid transparent;
+          transition: background 0.08s;
+        }
+        .git-blame-gutter-row:hover {
+          background: var(--bg-hover);
+          color: var(--text-bright);
+        }
         .monaco-editor .margin-view-overlays .line-numbers { cursor: pointer !important; }
         .monaco-editor .margin-view-overlays .line-numbers:hover { color: var(--accent-text) !important; font-weight: 600; }
-        .ai-edit-target-line { background: rgba(59, 124, 246, 0.16) !important; }
-        .ai-edit-target-gutter { border-left: 3px solid #4b85f7; margin-left: 2px; }
-        .ai-edit-applied-line { background: rgba(94, 194, 110, 0.22) !important; transition: background 0.4s ease; }
-        .ai-edit-applied-gutter { border-left: 3px solid #5ec26e; margin-left: 2px; }
+        .ai-edit-target-line { background: rgba(53, 116, 240, 0.16) !important; }
+        .ai-edit-target-gutter { border-left: 3px solid #3574f0; margin-left: 2px; }
+        .ai-edit-applied-line { background: rgba(63, 178, 115, 0.2) !important; transition: background 0.4s ease; }
+        .ai-edit-applied-gutter { border-left: 3px solid #3fb273; margin-left: 2px; }
         .mb-gutter-impl-down, .mb-gutter-impl-up {
           cursor: pointer !important;
           display: flex !important;
@@ -877,17 +1123,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           height: 15px;
           border-radius: 4px;
           font-size: 11px;
-          font-weight: 800;
+          font-weight: 700;
           line-height: 1;
-          color: #34d399;
-          background: rgba(16, 185, 129, 0.18);
-          border: 1px solid rgba(52, 211, 153, 0.58);
-          box-shadow: 0 0 6px rgba(16, 185, 129, 0.24);
+          color: #58c98a;
+          background: rgba(63, 178, 115, 0.14);
+          border: 1px solid rgba(88, 201, 138, 0.42);
           transition: transform 0.12s ease, background 0.12s ease;
         }
         .mb-gutter-impl-down:hover::before {
-          background: rgba(16, 185, 129, 0.36);
-          transform: scale(1.12);
+          background: rgba(63, 178, 115, 0.28);
+          transform: scale(1.08);
         }
         .mb-gutter-impl-up::before {
           content: '↑';
@@ -898,20 +1143,174 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           height: 15px;
           border-radius: 4px;
           font-size: 11px;
-          font-weight: 800;
+          font-weight: 700;
           line-height: 1;
-          color: #60a5fa;
-          background: rgba(59, 130, 246, 0.18);
-          border: 1px solid rgba(96, 165, 250, 0.58);
-          box-shadow: 0 0 6px rgba(59, 130, 246, 0.24);
+          color: #70a5ff;
+          background: rgba(53, 116, 240, 0.15);
+          border: 1px solid rgba(112, 165, 255, 0.44);
           transition: transform 0.12s ease, background 0.12s ease;
         }
         .mb-gutter-impl-up:hover::before {
-          background: rgba(59, 130, 246, 0.36);
-          transform: scale(1.12);
+          background: rgba(53, 116, 240, 0.28);
+          transform: scale(1.08);
         }
       `}</style>
-      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+
+      {/* Authentic IntelliJ Left-Side Git Blame Annotation Gutter Column */}
+      {showBlame && (
+        <div
+          className="git-blame-gutter-col"
+          data-testid="git-blame-gutter-column"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const relY = e.clientY - e.currentTarget.getBoundingClientRect().top + blameScrollTop - 8;
+            const ln = Math.max(1, Math.floor(relY / Math.max(14, blameLineHeight)) + 1);
+            openGutterMenuAt(ln, e.clientX, e.clientY);
+          }}
+        >
+          {activeBlameRows.map((b, idx) => {
+            const topPx = 8 + (b.line - 1) * blameLineHeight - blameScrollTop;
+            if (topPx < -blameLineHeight || topPx > 1400) return null;
+            const prev = idx > 0 ? activeBlameRows[idx - 1] : null;
+            const sameCommitAsPrev = Boolean(prev && prev.hash === b.hash && prev.line === b.line - 1);
+            const dateShort = b.dateStr
+              ? b.dateStr.slice(2, 10)
+              : (b.time > 0 ? new Date(b.time * 1000).toISOString().slice(2, 10) : 'local');
+            return (
+              <div
+                key={`bg-${b.line}`}
+                className="git-blame-gutter-row"
+                data-testid="git-blame-gutter-row"
+                style={{
+                  top: topPx,
+                  height: blameLineHeight,
+                  borderLeftColor: blameStripeColor(b.hash, b.uncommitted),
+                }}
+                title={`${b.hash} · ${b.author} (${b.dateStr || dateShort})\n${b.summary}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const hostH = containerRef.current?.clientHeight || 500;
+                  const totalW = (containerRef.current?.parentElement?.clientWidth || 600);
+                  const clampedTop = Math.max(8, Math.min(hostH - 165, topPx - 6));
+                  const clampedLeft = Math.max(12, Math.min(184, totalW - 350));
+                  fetchBlameForLine(b.line, clampedTop, clampedLeft);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openGutterMenuAt(b.line, e.clientX, e.clientY);
+                }}
+              >
+                {!sameCommitAsPrev ? (
+                  <>
+                    <span style={{ color: 'var(--text-muted)', flexShrink: 0, fontSize: 10 }}>{dateShort}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', color: b.uncommitted ? 'var(--yellow)' : 'var(--text-secondary)' }}>
+                      {b.author}
+                    </span>
+                  </>
+                ) : (
+                  <span style={{ color: 'var(--text-muted)', opacity: 0.35 }}>·</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div
+        ref={containerRef}
+        onContextMenuCapture={handleContainerContextMenu}
+        style={{ flex: 1, minWidth: 0, height: '100%' }}
+      />
+
+      {/* Authentic IntelliJ Gutter Right-Click Context Menu (Annotate with Git Blame, Bookmarks, Nav) */}
+      {gutterCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="editor-gutter-context-menu"
+          style={{ left: gutterCtxMenu.x, top: gutterCtxMenu.y, minWidth: 242 }}
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div
+            className="ctx-item"
+            data-testid="gutter-ctx-annotate-blame"
+            onClick={() => {
+              const turningOn = !showBlame;
+              setGutterCtxMenu(null);
+              if (turningOn) loadFullFileBlame();
+              onToggleBlame?.();
+            }}
+          >
+            <span>{showBlame ? '✓ 关闭全文件 Git Blame (Close Annotate)' : 'Annotate with Git Blame (显示全文件 Blame)'}</span>
+          </div>
+          <div
+            className="ctx-item"
+            data-testid="gutter-ctx-line-blame"
+            onClick={() => {
+              const ln = gutterCtxMenu.line;
+              const ed = editorRef.current;
+              const layout = ed?.getLayoutInfo();
+              const hostH = containerRef.current?.clientHeight || 500;
+              const totalW = containerRef.current?.parentElement?.clientWidth || 600;
+              const rawTop = ed ? ed.getTopForLineNumber(ln) - ed.getScrollTop() : 40;
+              const clampedTop = Math.max(8, Math.min(hostH - 165, rawTop - 6));
+              const preferredLeft = (showBlame ? 176 : 0) + Math.max(54, (layout?.contentLeft || 60) + 6);
+              const leftPx = Math.max(12, Math.min(preferredLeft, totalW - 350));
+              fetchBlameForLine(ln, clampedTop, leftPx);
+            }}
+          >
+            <span>查看第 {gutterCtxMenu.line} 行 Git Blame 详情</span>
+          </div>
+          {gutterMenuNav && gutterMenuNav.targets.length > 0 && (
+            <>
+              <div className="ctx-sep" />
+              <div
+                className="ctx-item"
+                data-testid="gutter-ctx-nav"
+                onClick={() => {
+                  const nav = gutterMenuNav;
+                  setGutterCtxMenu(null);
+                  const title =
+                    nav.direction === 'implementations'
+                      ? `Choose Implementation of "${nav.symbol}" (${nav.targets.length})`
+                      : `Go to Super Declaration of "${nav.symbol}" (${nav.targets.length})`;
+                  onJumpToSymbols?.(nav.targets, title);
+                }}
+              >
+                <span>
+                  {gutterMenuNav.direction === 'implementations' ? '↓ 跳转到实现' : '↑ 跳转到父接口'} ({gutterMenuNav.symbol})
+                </span>
+              </div>
+            </>
+          )}
+          <div className="ctx-sep" />
+          <div
+            className="ctx-item"
+            data-testid="gutter-ctx-bookmark"
+            onClick={() => {
+              const ln = gutterCtxMenu.line;
+              setGutterCtxMenu(null);
+              onToggleBookmark?.(ln);
+            }}
+          >
+            <span>添加书签 (Line {gutterCtxMenu.line})</span>
+            <span className="kbd">F11</span>
+          </div>
+          <div
+            className="ctx-item"
+            data-testid="gutter-ctx-copy-ref"
+            onClick={() => {
+              const refText = `${fileRelPath || path}:${gutterCtxMenu.line}`;
+              setGutterCtxMenu(null);
+              navigator.clipboard?.writeText(refText).catch(() => {});
+            }}
+          >
+            <span>复制位置引用 ({(fileRelPath || path).split(/[\\/]/).pop()}:{gutterCtxMenu.line})</span>
+          </div>
+        </div>
+      )}
 
       {/* Instant Line-Number Click Git Blame Popover Card */}
       {blamePopover && (

@@ -273,13 +273,25 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setCtxMenu(null);
     };
+    const onGlobalClose = (ev: Event) => {
+      const src = (ev as CustomEvent)?.detail?.source;
+      if (src !== 'tree') setCtxMenu(null);
+    };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('mb:close-menus', onGlobalClose);
     return () => {
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mb:close-menus', onGlobalClose);
     };
   }, []);
+
+  useEffect(() => {
+    if (ctxMenu) {
+      window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'tree' } }));
+    }
+  }, [ctxMenu]);
 
   const loadRoot = async (clearExpandedCache = false) => {
     if (!workspaceRoot) {
@@ -1004,7 +1016,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                       style={{ paddingLeft: 26, height: 22, fontSize: 11, color: 'var(--text-secondary)' }}
                       title={`${lib.name}${lib.version ? `:${lib.version}` : ''}${lib.scope ? ` (${lib.scope})` : ''}`}
                     >
-                      <span className="file-ext-badge" style={{ background: 'rgba(92,232,255,0.14)', color: 'var(--cyan)', fontSize: 8.5 }}>
+                      <span className="file-ext-badge" style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)', fontSize: 8.5 }}>
                         {lib.kind === 'maven' ? 'JAR' : lib.kind.slice(0, 2).toUpperCase()}
                       </span>
                       <span className="mono" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>

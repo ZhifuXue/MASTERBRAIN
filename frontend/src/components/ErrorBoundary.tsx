@@ -64,20 +64,20 @@ export class AppErrorBoundary extends React.Component<
           style={{
             maxWidth: 520,
             width: '100%',
-            background: '#0b1018',
-            border: '1px solid rgba(92, 232, 255, 0.22)',
+            background: '#191c22',
+            border: '1px solid rgba(255, 255, 255, 0.1)',
             borderRadius: 12,
             padding: 22,
-            boxShadow: '0 20px 50px rgba(0, 0, 0, 0.65)',
+            boxShadow: '0 20px 50px rgba(0, 0, 0, 0.55)',
             display: 'flex',
             flexDirection: 'column',
             gap: 12,
           }}
         >
-          <div style={{ fontSize: 15, fontWeight: 700, color: '#5ce8ff' }}>
+          <div style={{ fontSize: 15, fontWeight: 700, color: '#f4f6fa' }}>
             MASTERBRAIN 界面异常自动保护
           </div>
-          <div style={{ fontSize: 12.5, color: '#a8b7c9', lineHeight: 1.6 }}>
+          <div style={{ fontSize: 12.5, color: '#929aa8', lineHeight: 1.6 }}>
             渲染层捕获到一次意外异常，已阻止白屏并保护你当前已保存的工作区与未保存草稿。点击下方按钮即可 1 秒恢复全部标签页：
           </div>
           <pre
@@ -85,9 +85,9 @@ export class AppErrorBoundary extends React.Component<
               margin: 0,
               padding: '10px 12px',
               borderRadius: 8,
-              background: '#05080d',
-              border: '1px solid rgba(255, 73, 108, 0.35)',
-              color: '#ff7d96',
+              background: '#13151a',
+              border: '1px solid rgba(224, 91, 107, 0.35)',
+              color: '#e57b88',
               fontSize: 11.5,
               maxHeight: 140,
               overflow: 'auto',
@@ -105,9 +105,9 @@ export class AppErrorBoundary extends React.Component<
               style={{
                 padding: '7px 14px',
                 borderRadius: 7,
-                border: '1px solid rgba(140, 205, 240, 0.25)',
-                background: '#0f1622',
-                color: '#eaf2f8',
+                border: '1px solid rgba(255, 255, 255, 0.14)',
+                background: '#222630',
+                color: '#dfe3ec',
                 fontSize: 12,
                 cursor: 'pointer',
               }}
@@ -121,9 +121,9 @@ export class AppErrorBoundary extends React.Component<
                 padding: '7px 16px',
                 borderRadius: 7,
                 border: 'none',
-                background: '#00c8e6',
-                color: '#041219',
-                fontWeight: 700,
+                background: '#3574f0',
+                color: '#ffffff',
+                fontWeight: 600,
                 fontSize: 12,
                 cursor: 'pointer',
               }}

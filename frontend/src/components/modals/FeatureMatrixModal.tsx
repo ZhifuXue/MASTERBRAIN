@@ -113,7 +113,7 @@ export const FeatureMatrixModal: React.FC<FeatureMatrixModalProps> = ({
         key: 'ai',
         code: '06',
         title: 'AI 智脑与插件市场 · AI & PLUGINS',
-        accentColor: '#19f0a0',
+        accentColor: 'var(--green-bright)',
         items: [
           { id: 'toggle-ai', title: 'AI 原生编程工作台 (AI Studio)', subtitle: '直连 Claude/Codex/Antigravity CLI + DeepSeek/豆包/MiniMax 实时拉取模型', shortcut: fmtShortcut('⌘⇧I'), badge: 'Live Pull', icon: <Sparkles size={15} color="var(--accent-text)" /> },
           { id: 'inline-ai-edit', title: '编辑器光标处 AI 内联改代码', subtitle: '在当前光标或选区流式生成红绿 Diff 预览，一键采纳或丢弃', shortcut: fmtShortcut('⌘I'), icon: <Wand2 size={15} color="var(--green-bright)" /> },

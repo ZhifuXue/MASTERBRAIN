@@ -68,9 +68,9 @@ const TAB_FILE_BADGES: Record<string, { label: string; bg: string; fg: string }>
   sql: { label: 'DB', bg: 'rgba(94, 194, 110, 0.2)', fg: '#6cc472' },
   xml: { label: '<>', bg: 'rgba(224, 176, 82, 0.16)', fg: '#e0b052' },
   json: { label: '{}', bg: 'rgba(152, 160, 176, 0.16)', fg: '#b8c0ce' },
-  md: { label: 'MD', bg: 'rgba(0, 210, 238, 0.18)', fg: '#5ce8ff' },
-  svg: { label: 'SV', bg: 'rgba(25, 240, 160, 0.18)', fg: '#19f0a0' },
-  csv: { label: 'CS', bg: 'rgba(247, 201, 72, 0.18)', fg: '#f7c948' },
+  md: { label: 'MD', bg: 'rgba(53, 116, 240, 0.18)', fg: '#70a5ff' },
+  svg: { label: 'SV', bg: 'rgba(63, 178, 115, 0.18)', fg: '#58c98a' },
+  csv: { label: 'CS', bg: 'rgba(221, 176, 86, 0.18)', fg: '#ddb056' },
   sh: { label: '$_', bg: 'rgba(94, 194, 110, 0.2)', fg: '#6cc472' },
   yml: { label: 'Y', bg: 'rgba(236, 91, 103, 0.18)', fg: '#ec737e' },
   yaml: { label: 'Y', bg: 'rgba(236, 91, 103, 0.18)', fg: '#ec737e' },
@@ -151,6 +151,8 @@ export const App: React.FC = () => {
   const [recentFiles, setRecentFiles] = useState<{ path: string; relPath: string; title: string }[]>([]);
   const [navHistory, setNavHistory] = useState<{ path: string; line?: number }[]>([]);
   const [navIdx, setNavIdx] = useState(-1);
+  const navHistoryRef = useRef<{ items: { path: string; line?: number }[]; idx: number }>({ items: [], idx: -1 });
+  const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const [selectedCode, setSelectedCode] = useState('');
   const [symbols, setSymbols] = useState<SymbolItem[]>([]);
@@ -244,10 +246,27 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    const close = () => setOpenPopover(null);
+    const close = () => {
+      setOpenPopover(null);
+      setTabCtxMenu(null);
+    };
+    const onGlobalClose = (ev: Event) => {
+      const src = (ev as CustomEvent)?.detail?.source;
+      if (src !== 'app') close();
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('mb:close-menus', onGlobalClose);
+    };
   }, []);
+
+  useEffect(() => {
+    if (openPopover || tabCtxMenu) {
+      window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'app' } }));
+    }
+  }, [openPopover, tabCtxMenu]);
 
   const applyThemeToDOM = (themeId: string, customThemes: ImportedTheme[]) => {
     const custom = customThemes.find((t) => t.id === themeId);
@@ -263,8 +282,8 @@ export const App: React.FC = () => {
     }
     root.style.colorScheme = isDark ? 'dark' : 'light';
     // Sync Electron native window frame & Windows 10/11 titleBarOverlay colors!
-    const bgColor = !isDark ? '#f3f6fb' : themeId === 'islands-dark' ? '#0a0c10' : '#070a10';
-    const symbolColor = !isDark ? '#0f1724' : '#d8e6f3';
+    const bgColor = !isDark ? '#f5f6f9' : themeId === 'islands-dark' ? '#12141a' : '#16181d';
+    const symbolColor = !isDark ? '#171c26' : '#dfe3ec';
     window.jetlite?.setNativeTheme?.({ dark: isDark, bgColor, symbolColor }).catch(() => {});
   };
 
@@ -348,7 +367,35 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, []);
 
+  const promptedUpdateKeyRef = useRef<string>('');
+  const pendingUpdatePopupRef = useRef<string>('');
+
+  const getUpdateBuildKey = (st: UpdateStatus | null | undefined): string => {
+    if (!st?.hasUpdate || !st.latestManifest) return '';
+    return `${st.latestManifest.version || ''}@${st.latestManifest.buildTimestamp || st.latestManifest.commit || ''}`;
+  };
+
+  const handleDetectedUpdate = (st: UpdateStatus | null | undefined) => {
+    if (!st) return;
+    setUpdateStatus(st);
+    const key = getUpdateBuildKey(st);
+    if (!key) return;
+    let skipped = '';
+    try {
+      skipped = window.localStorage.getItem('masterbrain:skippedUpdateKey') || '';
+    } catch {}
+    if (key === skipped || key === promptedUpdateKeyRef.current) return;
+    promptedUpdateKeyRef.current = key;
+    // If another modal is currently open, defer proactive popup until it closes so we never interrupt typing
+    if (document.querySelector('.modal-backdrop')) {
+      pendingUpdatePopupRef.current = key;
+      return;
+    }
+    setShowUpdateModal(true);
+  };
+
   // Automatic 1-hour (3600s) background dual-comparison update check (pauses cleanly when hidden/asleep)
+  // Proactively pops up UpdateCenterModal whenever a newer version or newer build timestamp is detected!
   useEffect(() => {
     let lastCheckedAt = 0;
     let inFlight = false;
@@ -363,7 +410,7 @@ export const App: React.FC = () => {
           body: JSON.stringify({}),
         });
         lastCheckedAt = Date.now();
-        if (st) setUpdateStatus(st);
+        handleDetectedUpdate(st);
       } catch {
       } finally {
         inFlight = false;
@@ -374,16 +421,42 @@ export const App: React.FC = () => {
         runSilentUpdateCheck(false);
       }
     };
+    const onExternalUpdate = (ev: Event) => {
+      const detail = (ev as CustomEvent<UpdateStatus>)?.detail;
+      if (detail) handleDetectedUpdate(detail);
+    };
     // Defer initial check by 7.5s so cold-boot memory & startup latency stay untouched (<90MB)
     const initTimer = setTimeout(() => runSilentUpdateCheck(true), 7500);
     const hourlyTimer = setInterval(() => runSilentUpdateCheck(false), 3600 * 1000);
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('mb:update-detected', onExternalUpdate);
     return () => {
       clearTimeout(initTimer);
       clearInterval(hourlyTimer);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('mb:update-detected', onExternalUpdate);
     };
   }, []);
+
+  // Flush any deferred proactive update modal as soon as all other modals close
+  useEffect(() => {
+    if (!pendingUpdatePopupRef.current || showUpdateModal) return;
+    const anyOtherModal =
+      showEverywhere || showRecentFiles || showSettings || showNewProject ||
+      runConfigModal.open || showMigrate || showGitClone || conflictModal.open ||
+      Boolean(compareBranchTarget) || showFileStructure || symbolPicker.open ||
+      showVcsPopup || renameTarget !== null || showHistory ||
+      visualAiReview.open || showFeatureMatrix;
+    if (!anyOtherModal) {
+      pendingUpdatePopupRef.current = '';
+      setShowUpdateModal(true);
+    }
+  }, [
+    showUpdateModal, showEverywhere, showRecentFiles, showSettings, showNewProject,
+    runConfigModal.open, showMigrate, showGitClone, conflictModal.open,
+    compareBranchTarget, showFileStructure, symbolPicker.open, showVcsPopup,
+    renameTarget, showHistory, visualAiReview.open, showFeatureMatrix,
+  ]);
 
   const restoreSavedTabs = async (sess: SessionSnapshot) => {
     if (!sess?.openTabs?.length) return;
@@ -853,8 +926,8 @@ export const App: React.FC = () => {
       .then((s) => setSymbols(s || []))
       .catch(() => setSymbols([]));
     runDiagnostics(activeTab.path, activeTab.content);
-    if (showBlame && activeTab.relPath) {
-      api<GitBlameLine[]>(`/api/git/blame?path=${encodeURIComponent(activeTab.relPath)}`)
+    if (showBlame && (activeTab.relPath || activeTab.path)) {
+      api<GitBlameLine[]>(`/api/git/blame?path=${encodeURIComponent(activeTab.relPath || activeTab.path)}`)
         .then((b) => setBlameLines(b || []))
         .catch(() => setBlameLines([]));
     } else {
@@ -863,14 +936,35 @@ export const App: React.FC = () => {
   }, [activeTabId, activeTab?.path, showBlame]);
 
   const pushNavEntry = (path: string, line?: number) => {
-    setNavHistory((prev) => {
-      const trimmed = navIdx >= 0 && navIdx < prev.length - 1 ? prev.slice(0, navIdx + 1) : prev;
-      const last = trimmed[trimmed.length - 1];
-      if (last && last.path === path && last.line === line) return trimmed;
-      const next = [...trimmed, { path, line }].slice(-60);
-      setNavIdx(next.length - 1);
-      return next;
-    });
+    const cur = navHistoryRef.current;
+    let list = cur.idx >= 0 && cur.idx < cur.items.length - 1 ? cur.items.slice(0, cur.idx + 1) : [...cur.items];
+
+    // Snapshot exact departure file & cursor line before jumping away (authentic IntelliJ Back behavior!)
+    if (activeTab?.kind === 'file' && activeTab.path) {
+      const depLine = cursor.line || 1;
+      const tip = list[list.length - 1];
+      if (!tip) {
+        list.push({ path: activeTab.path, line: depLine });
+      } else if (tip.path === activeTab.path) {
+        list[list.length - 1] = { path: activeTab.path, line: depLine };
+      } else if (activeTab.path !== path) {
+        list.push({ path: activeTab.path, line: depLine });
+      }
+    }
+
+    const last = list[list.length - 1];
+    if (last && last.path === path && (line === undefined || last.line === line)) {
+      navHistoryRef.current = { items: list, idx: list.length - 1 };
+      setNavHistory(list);
+      setNavIdx(list.length - 1);
+      return;
+    }
+
+    list = [...list, { path, line }].slice(-60);
+    const nextIdx = list.length - 1;
+    navHistoryRef.current = { items: list, idx: nextIdx };
+    setNavHistory(list);
+    setNavIdx(nextIdx);
   };
 
   const [editorScrollFrac, setEditorScrollFrac] = useState(0);
@@ -935,20 +1029,24 @@ export const App: React.FC = () => {
   };
 
   const navigateBack = () => {
-    if (navIdx <= 0) return;
-    const nextIdx = navIdx - 1;
-    const target = navHistory[nextIdx];
+    const cur = navHistoryRef.current;
+    if (cur.idx <= 0) return;
+    const nextIdx = cur.idx - 1;
+    const target = cur.items[nextIdx];
     if (target) {
+      navHistoryRef.current = { items: cur.items, idx: nextIdx };
       setNavIdx(nextIdx);
       openFile(target.path, target.line, false, true);
     }
   };
 
   const navigateForward = () => {
-    if (navIdx < 0 || navIdx >= navHistory.length - 1) return;
-    const nextIdx = navIdx + 1;
-    const target = navHistory[nextIdx];
+    const cur = navHistoryRef.current;
+    if (cur.idx < 0 || cur.idx >= cur.items.length - 1) return;
+    const nextIdx = cur.idx + 1;
+    const target = cur.items[nextIdx];
     if (target) {
+      navHistoryRef.current = { items: cur.items, idx: nextIdx };
       setNavIdx(nextIdx);
       openFile(target.path, target.line, false, true);
     }
@@ -1327,12 +1425,38 @@ export const App: React.FC = () => {
   };
 
   const closeTab = (id: string) => {
-    setTabs((prev) => {
-      const next = prev.filter((t) => t.id !== id);
-      if (activeTabId === id) setActiveTabId(next.length ? next[next.length - 1].id : '');
-      if (splitTabId === id) setSplitTabId('');
-      return next;
-    });
+    const idx = tabs.findIndex((t) => t.id === id);
+    const next = tabs.filter((t) => t.id !== id);
+    setTabs(next);
+    if (activeTabId === id) {
+      const fallback = next[Math.min(Math.max(0, idx - 1), next.length - 1)] || next[next.length - 1];
+      setActiveTabId(fallback ? fallback.id : '');
+    }
+    if (splitTabId === id) setSplitTabId('');
+  };
+
+  const closeOtherTabs = (keepId: string) => {
+    const kept = tabs.filter((t) => t.id === keepId);
+    setTabs(kept);
+    setActiveTabId(kept.length ? keepId : '');
+    if (splitTabId && splitTabId !== keepId) setSplitTabId('');
+  };
+
+  const closeAllTabs = () => {
+    setTabs([]);
+    setActiveTabId('');
+    setSplitTabId('');
+  };
+
+  const closeUnmodifiedTabs = () => {
+    const kept = tabs.filter((t) => t.dirty);
+    setTabs(kept);
+    if (!kept.some((t) => t.id === activeTabId)) {
+      setActiveTabId(kept.length ? kept[kept.length - 1].id : '');
+    }
+    if (splitTabId && !kept.some((t) => t.id === splitTabId)) {
+      setSplitTabId('');
+    }
   };
 
   const openSingletonTab = (kind: 'compare' | 'database' | 'webpreview', title: string, previewUrl?: string) => {
@@ -1729,6 +1853,7 @@ export const App: React.FC = () => {
     const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (tabCtxMenu) { e.preventDefault(); setTabCtxMenu(null); return; }
         if (openPopover) { e.preventDefault(); setOpenPopover(null); return; }
         if (showUpdateModal) { e.preventDefault(); setShowUpdateModal(false); return; }
         if (showFeatureMatrix) { e.preventDefault(); setShowFeatureMatrix(false); return; }
@@ -1877,7 +2002,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeTabId, splitTabId, navIdx, navHistory, keymap, activeTab?.content, lastEditLoc, workspaceRoot,
-    openPopover, showUpdateModal, showFeatureMatrix, visualAiReview.open, compareBranchTarget, conflictModal.open,
+    openPopover, tabCtxMenu, showUpdateModal, showFeatureMatrix, visualAiReview.open, compareBranchTarget, conflictModal.open,
     showMigrate, showHistory, runConfigModal.open, showSettings, showGitClone, showNewProject, showVcsPopup,
     symbolPicker.open, showFileStructure, renameTarget, showRecentFiles, showEverywhere,
   ]);
@@ -1959,19 +2084,21 @@ export const App: React.FC = () => {
           <div className="toolbar-capsule">
             <button
               className="btn btn-ghost btn-sm"
+              data-testid="editor-nav-back-btn"
               style={{ padding: '3px 4px' }}
               disabled={navIdx <= 0}
               onClick={navigateBack}
-              title={`Navigate Back (${fmtShortcut('⌘[')} / Alt+←)`}
+              title={`后退 Navigate Back (${fmtShortcut('⌘[')} / ${fmtShortcut('⌘⌥←')})`}
             >
               <ArrowLeft size={13} />
             </button>
             <button
               className="btn btn-ghost btn-sm"
+              data-testid="editor-nav-forward-btn"
               style={{ padding: '3px 4px' }}
               disabled={navIdx < 0 || navIdx >= navHistory.length - 1}
               onClick={navigateForward}
-              title={`Navigate Forward (${fmtShortcut('⌘]')} / Alt+→)`}
+              title={`前进 Navigate Forward (${fmtShortcut('⌘]')} / ${fmtShortcut('⌘⌥→')})`}
             >
               <ArrowRight size={13} />
             </button>
@@ -2084,8 +2211,8 @@ export const App: React.FC = () => {
                 height: 25,
                 padding: '0 10px',
                 borderRadius: 999,
-                border: '1px solid rgba(25, 240, 160, 0.45)',
-                background: 'rgba(25, 240, 160, 0.12)',
+                border: '1px solid rgba(63, 178, 115, 0.36)',
+                background: 'var(--green-soft)',
                 color: 'var(--green-bright)',
                 fontSize: 11.2,
                 fontWeight: 700,
@@ -2767,6 +2894,7 @@ export const App: React.FC = () => {
                     status={gitStatus}
                     onRefresh={refreshGit}
                     onSelectRepo={selectGitRepo}
+                    onOpenFile={(rel) => openFile(rel)}
                     onOpenDiff={handleOpenGitDiff}
                     onOpenConflictResolver={handleOpenConflictResolver}
                     onCompareBranch={(target) => setCompareBranchTarget(target)}
@@ -2900,8 +3028,34 @@ export const App: React.FC = () => {
                 {tabs.map((t) => (
                   <div
                     key={t.id}
+                    data-testid="editor-tab-item"
+                    data-tab-title={t.title}
                     className={`tab-item ${t.id === activeTabId ? 'active' : ''}`}
-                    onClick={() => setActiveTabId(t.id)}
+                    title={t.relPath || t.path || t.title}
+                    onClick={() => {
+                      if (t.id !== activeTabId && t.kind === 'file' && t.path) {
+                        pushNavEntry(t.path, t.jumpLine);
+                      }
+                      setActiveTabId(t.id);
+                    }}
+                    onAuxClick={(e) => {
+                      if (e.button === 1) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closeTab(t.id);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const menuW = 224;
+                      const menuH = 248;
+                      setTabCtxMenu({
+                        x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
+                        y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
+                        tabId: t.id,
+                      });
+                    }}
                   >
                     {renderTabIcon(t)}
                     <span>{t.title}</span>
@@ -2914,16 +3068,117 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {/* Authentic IntelliJ Editor Tab Right-Click Context Menu */}
+            {tabCtxMenu && (() => {
+              const targetTab = tabs.find((x) => x.id === tabCtxMenu.tabId);
+              if (!targetTab) return null;
+              return (
+                <div
+                  className="context-menu"
+                  data-testid="tab-context-menu"
+                  style={{ left: tabCtxMenu.x, top: tabCtxMenu.y, minWidth: 218 }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div
+                    className="ctx-item"
+                    data-testid="tab-ctx-close"
+                    onClick={() => { setTabCtxMenu(null); closeTab(targetTab.id); }}
+                  >
+                    <span>关闭标签页 (Close)</span>
+                    <span className="kbd">{fmtShortcut('⌘W')}</span>
+                  </div>
+                  <div
+                    className={`ctx-item ${tabs.length <= 1 ? 'disabled' : ''}`}
+                    data-testid="tab-ctx-close-others"
+                    onClick={() => { setTabCtxMenu(null); closeOtherTabs(targetTab.id); }}
+                  >
+                    <span>关闭其他标签页 (Close Others)</span>
+                  </div>
+                  <div
+                    className="ctx-item"
+                    data-testid="tab-ctx-close-unmodified"
+                    onClick={() => { setTabCtxMenu(null); closeUnmodifiedTabs(); }}
+                  >
+                    <span>关闭未修改标签页 (Close Unmodified)</span>
+                  </div>
+                  <div
+                    className="ctx-item"
+                    data-testid="tab-ctx-close-all"
+                    onClick={() => { setTabCtxMenu(null); closeAllTabs(); }}
+                  >
+                    <span>关闭全部标签页 (Close All)</span>
+                  </div>
+                  {targetTab.kind === 'file' && (
+                    <>
+                      <div className="ctx-sep" />
+                      <div
+                        className="ctx-item"
+                        data-testid="tab-ctx-split"
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          setSplitTabId(splitTabId === targetTab.id ? '' : targetTab.id);
+                        }}
+                      >
+                        <span>{splitTabId === targetTab.id ? '取消右侧分屏' : '向右分屏打开 (Split Right)'}</span>
+                        <span className="kbd">{fmtShortcut('⌘\\')}</span>
+                      </div>
+                      <div
+                        className="ctx-item"
+                        data-testid="tab-ctx-copy-path"
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          const p = targetTab.relPath || targetTab.path || targetTab.title;
+                          navigator.clipboard?.writeText(p).catch(() => {});
+                          showToast(`已复制路径: ${p}`);
+                        }}
+                      >
+                        <span>复制相对路径 (Copy Path)</span>
+                      </div>
+                      <div
+                        className="ctx-item"
+                        data-testid="tab-ctx-reveal-tree"
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          setActiveTabId(targetTab.id);
+                          setLeftTool('project');
+                          setLocateTreeSignal((n) => n + 1);
+                        }}
+                      >
+                        <span>在目录树中定位 (Select in Tree)</span>
+                        <span className="kbd">Alt+F1</span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* IntelliJ Breadcrumbs + Inline Contextual File Actions */}
             {activeTab?.kind === 'file' && (
               <div className="breadcrumbs">
                 <div className="breadcrumb-trail" title={activeTab.relPath || activeTab.title}>
-                  {(activeTab.relPath || activeTab.title).replace(/\\/g, '/').split('/').map((seg, idx, arr) => (
-                    <React.Fragment key={idx}>
-                      <span className="breadcrumb-seg">{seg}</span>
-                      {idx < arr.length - 1 && <ChevronRight size={11} color="var(--text-muted)" style={{ flexShrink: 0 }} />}
-                    </React.Fragment>
-                  ))}
+                  {(activeTab.relPath || activeTab.title).replace(/\\/g, '/').split('/').map((seg, idx, arr) => {
+                    const isFile = idx === arr.length - 1;
+                    return (
+                      <React.Fragment key={idx}>
+                        <span
+                          className="breadcrumb-seg"
+                          title={isFile ? `查看文件结构大纲 (${fmtShortcut('⌘F12')})` : '在左侧目录树中定位'}
+                          onClick={() => {
+                            if (isFile) {
+                              setShowFileStructure(true);
+                            } else {
+                              setLeftTool('project');
+                              setLocateTreeSignal((n) => n + 1);
+                            }
+                          }}
+                        >
+                          {seg}
+                        </span>
+                        {!isFile && <ChevronRight size={11} color="var(--text-muted)" style={{ flexShrink: 0 }} />}
+                      </React.Fragment>
+                    );
+                  })}
                 </div>
                 <div className="breadcrumbs-actions">
                   <div className="editor-action-strip">
@@ -2958,7 +3213,7 @@ export const App: React.FC = () => {
                     )}
                     <button
                       className="btn btn-sm"
-                      style={{ padding: '2px 7px', height: 22, fontSize: 11, borderColor: 'rgba(59,124,246,0.45)', background: 'rgba(59,124,246,0.12)', color: 'var(--accent-text)' }}
+                      style={{ padding: '2px 7px', height: 22, fontSize: 11, borderColor: 'rgba(53, 116, 240, 0.36)', background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
                       onClick={() => setInlineAiSignal((n) => n + 1)}
                       title={`AI 可视化内联改写 / 生成代码 (${fmtShortcut('⌘I')})`}
                     >
@@ -2970,7 +3225,13 @@ export const App: React.FC = () => {
                     <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px' }} onClick={() => setShowHistory(true)} title="IntelliJ Local History (Revisions & Revert)">
                       <History size={11.5} /> History
                     </button>
-                    <button className={`btn btn-ghost btn-sm ${showBlame ? 'active' : ''}`} style={{ padding: '2px 6px', ...(showBlame ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }} onClick={() => setShowBlame(!showBlame)} title="切换全文件逐行 Git Blame（或直接点击左侧任意行号查看单行 Blame）">
+                    <button
+                      className={`btn btn-ghost btn-sm ${showBlame ? 'active' : ''}`}
+                      data-testid="editor-blame-toggle-btn"
+                      style={{ padding: '2px 6px', ...(showBlame ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }}
+                      onClick={() => setShowBlame(!showBlame)}
+                      title="切换全文件逐行 Git Blame（也可在左侧行号处右键 → Annotate with Git Blame）"
+                    >
                       <Eye size={11.5} /> Blame
                     </button>
                     <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px', ...(splitTabId ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }} onClick={() => handleAction('toggle-split')} title={`Split Right (${fmtShortcut('⌘\\')})`}>
@@ -3034,20 +3295,19 @@ export const App: React.FC = () => {
             <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
               {!activeTab && (
                 <div className="welcome-canvas">
-                  {/* Cyber-Minimalist Workstation Header */}
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 11, textAlign: 'center', maxWidth: 560 }}>
-                    <BrandLogo size={54} />
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-                      <span className="cyber-tag">
-                        <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--green-bright)', boxShadow: '0 0 8px var(--green-bright)' }} />
-                        CORE &lt;100MB · PURE GO · MIT OPEN SOURCE
-                      </span>
-                      <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '0.14em', color: 'var(--text-primary)', marginTop: 2 }}>
+                  {/* Mature Architectural Workstation Header */}
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, textAlign: 'center', maxWidth: 560 }}>
+                    <BrandLogo size={50} />
+                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 }}>
+                      <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-bright)' }}>
                         MASTERBRAIN
                       </div>
-                      <div style={{ fontSize: 12.2, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
-                        极简高能 AI 原生全栈工作站 · 融合 IntelliJ · PyCharm · DataGrip · Beyond Compare 核心能力
+                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                        轻量级 AI 原生全栈工作站 · IntelliJ · PyCharm · DataGrip · Beyond Compare
                       </div>
+                      <span className="cyber-tag" style={{ marginTop: 2 }}>
+                        Native Go Core · &lt;100MB RAM · MIT License
+                      </span>
                     </div>
                   </div>
 
@@ -3059,7 +3319,7 @@ export const App: React.FC = () => {
                     tabIndex={0}
                   >
                     <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                      <Search size={14} color="var(--accent-text)" />
+                      <Search size={14} color="var(--text-secondary)" />
                       <span>搜索任意文件、类、方法或输入功能指令...</span>
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -3067,62 +3327,59 @@ export const App: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* 2x2 Primary HUD Launch Modules */}
+                  {/* 2x2 Primary Launch Modules */}
                   <div className="welcome-grid">
                     <button className="welcome-tile" data-testid="welcome-new-project-btn" onClick={() => setShowNewProject(true)}>
-                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(92, 232, 255, 0.35)' }}>
-                        <Rocket size={16} color="var(--accent-text)" />
+                      <div className="welcome-icon-well">
+                        <Rocket size={15} color="var(--accent-text)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                           <span style={{ fontWeight: 600, fontSize: 12.5 }}>新建项目</span>
-                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--accent-text)', opacity: 0.85 }}>NEW</span>
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>Java · Spring Boot · Python · Go · Web</div>
+                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>Java · Spring Boot · Python · Go · Web</div>
                       </div>
                     </button>
 
                     <button className="welcome-tile" onClick={() => openWorkspaceFolder()}>
-                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(247, 201, 72, 0.32)', background: 'rgba(247, 201, 72, 0.07)' }}>
-                        <FolderOpen size={16} color="var(--yellow)" />
+                      <div className="welcome-icon-well">
+                        <FolderOpen size={15} color="var(--yellow)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                           <span style={{ fontWeight: 600, fontSize: 12.5 }}>打开本地工程</span>
-                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>{fmtShortcut('⌘O')}</span>
+                          <span className="kbd">{fmtShortcut('⌘O')}</span>
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>.idea · .vscode · Eclipse · pom.xml</div>
+                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>.idea · .vscode · Eclipse · pom.xml</div>
                       </div>
                     </button>
 
                     <button className="welcome-tile" data-testid="welcome-git-clone-btn" onClick={() => setShowGitClone(true)}>
-                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(25, 240, 160, 0.32)', background: 'rgba(25, 240, 160, 0.07)' }}>
-                        <DownloadCloud size={16} color="var(--green-bright)" />
+                      <div className="welcome-icon-well">
+                        <DownloadCloud size={15} color="var(--green-bright)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                           <span style={{ fontWeight: 600, fontSize: 12.5 }}>从 Git 克隆 / 拉取</span>
-                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--green-bright)', opacity: 0.85 }}>VCS</span>
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>HTTPS / SSH / Token 一键拉取工程</div>
+                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>HTTPS / SSH / Token 一键拉取工程</div>
                       </div>
                     </button>
 
                     <button className="welcome-tile" onClick={() => openMigrate('auto')}>
-                      <div className="welcome-icon-well" style={{ borderColor: 'rgba(255, 159, 46, 0.32)', background: 'rgba(255, 159, 46, 0.07)' }}>
-                        <Layers size={16} color="var(--orange)" />
+                      <div className="welcome-icon-well">
+                        <Layers size={15} color="var(--orange)" />
                       </div>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                           <span style={{ fontWeight: 600, fontSize: 12.5 }}>一键导入现有 IDE</span>
-                          <span className="mono" style={{ fontSize: 9.5, color: 'var(--orange)', opacity: 0.9 }}>SYNC</span>
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>IntelliJ / PyCharm / VS Code / Eclipse</div>
+                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>IntelliJ / PyCharm / VS Code / Eclipse</div>
                       </div>
                     </button>
                   </div>
 
-                  {/* 3x2 Categorized Core Suites Quick-Access Grid */}
+                  {/* 3x2 Core Suites Quick-Access Grid */}
                   <div className="cyber-suite-strip">
                     <button className="cyber-suite-btn" onClick={() => openSingletonTab('database', 'Database')}>
                       <Database size={13} color="var(--orange)" />
@@ -3146,7 +3403,7 @@ export const App: React.FC = () => {
                     </button>
                     <button
                       className="cyber-suite-btn"
-                      style={{ borderColor: 'rgba(92, 232, 255, 0.32)', color: 'var(--accent-text)' }}
+                      style={{ color: 'var(--text-primary)' }}
                       onClick={() => setShowFeatureMatrix(true)}
                     >
                       <LayoutGrid size={13} color="var(--accent-text)" />
@@ -3980,8 +4237,8 @@ export const App: React.FC = () => {
               ...(updateStatus?.hasUpdate
                 ? {
                     color: 'var(--green-bright)',
-                    background: 'rgba(25, 240, 160, 0.12)',
-                    border: '1px solid rgba(25, 240, 160, 0.36)',
+                    background: 'var(--green-soft)',
+                    border: '1px solid rgba(63, 178, 115, 0.36)',
                     padding: '1px 7px',
                     borderRadius: 999,
                     fontWeight: 700,

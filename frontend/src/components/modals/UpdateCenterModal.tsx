@@ -67,7 +67,16 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
   };
 
   useEffect(() => {
+    if (initialStatus) {
+      setStatus(initialStatus);
+    }
+  }, [initialStatus]);
+
+  useEffect(() => {
     if (!open) return;
+    if (initialStatus?.hasUpdate && initialStatus?.latestManifest) {
+      return;
+    }
     api<UpdateStatus>('/api/update/status')
       .then((st) => {
         syncStatus(st);
@@ -178,8 +187,8 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             style={{
               padding: '12px 14px',
               borderRadius: 10,
-              border: `1px solid ${status?.hasUpdate ? 'rgba(25, 240, 160, 0.38)' : 'var(--border-strong)'}`,
-              background: status?.hasUpdate ? 'rgba(25, 240, 160, 0.08)' : 'var(--bg-panel-alt)',
+              border: `1px solid ${status?.hasUpdate ? 'rgba(63, 178, 115, 0.36)' : 'var(--border-strong)'}`,
+              background: status?.hasUpdate ? 'var(--green-soft)' : 'var(--bg-panel-alt)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -261,8 +270,8 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             style={{
               padding: '11px 13px',
               borderRadius: 9,
-              background: 'rgba(92, 232, 255, 0.06)',
-              border: '1px solid rgba(92, 232, 255, 0.24)',
+              background: 'var(--accent-soft)',
+              border: '1px solid rgba(53, 116, 240, 0.28)',
               display: 'flex',
               alignItems: 'flex-start',
               gap: 9,
@@ -322,7 +331,36 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
               官方下载门户 (evergreen-8b.vercel.app/masterbrain)
             </button>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              {status?.hasUpdate && status?.downloadState !== 'downloading' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-testid="update-skip-version-btn"
+                    onClick={() => {
+                      const key = `${latest?.version || ''}@${latest?.buildTimestamp || latest?.commit || ''}`;
+                      if (key) {
+                        try {
+                          window.localStorage.setItem('masterbrain:skippedUpdateKey', key);
+                        } catch {}
+                      }
+                      onClose();
+                    }}
+                    title="本次不再自动弹窗提醒该构建（发布更新的版本或新构建时仍会自动弹窗）"
+                  >
+                    跳过此版本
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="update-remind-later-btn"
+                    onClick={onClose}
+                  >
+                    稍后提醒
+                  </button>
+                </>
+              )}
               {status?.downloadState === 'ready' ? (
                 <button
                   type="button"

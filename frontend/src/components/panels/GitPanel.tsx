@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, ArrowLeftRight, Check, CheckCircle2, ChevronDown,
-  ChevronRight, Download, Edit3, FolderGit2, GitBranch, GitCommit, GitMerge,
+  ChevronRight, Copy, Download, Edit3, FileCode2, FolderGit2, GitBranch, GitCommit, GitMerge,
   Minus, Plus, RefreshCw, RotateCcw, Search, Sparkles, Trash2, Upload, X, XCircle,
 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -16,6 +16,7 @@ interface GitCommitPanelProps {
   status: GitStatusReport | null;
   onRefresh: () => void;
   onSelectRepo?: (repoRoot: string) => void;
+  onOpenFile?: (relPath: string) => void;
   onOpenDiff: (relPath: string, staged: boolean) => void;
   onOpenConflictResolver: (relPath?: string) => void;
   onCompareBranch: (targetBranch: string) => void;
@@ -30,6 +31,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
   status,
   onRefresh,
   onSelectRepo,
+  onOpenFile,
   onOpenDiff,
   onOpenConflictResolver,
   onCompareBranch,
@@ -40,28 +42,75 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
   const [message, setMessage] = useState('');
   const [amend, setAmend] = useState(false);
   const [checkedPaths, setCheckedPaths] = useState<Set<string>>(new Set());
+  // Authentic JetBrains Commit UX: Changes expanded, Unversioned Files collapsed by default
+  const [changesOpen, setChangesOpen] = useState(true);
+  const [untrackedOpen, setUntrackedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [pushRecovery, setPushRecovery] = useState<'rejected' | 'no-upstream' | null>(null);
+  const [fileCtxMenu, setFileCtxMenu] = useState<{ x: number; y: number; file: GitFileStatus } | null>(null);
   const [hunkModal, setHunkModal] = useState<{
     path: string; staged: boolean; hunks: any[];
   } | null>(null);
+  const lastRepoRef = useRef<string>('');
+  const seenPathsRef = useRef<Set<string>>(new Set());
 
-  // Sync checked paths with modified/staged files (IntelliJ default: tracked/staged files selected)
+  const repoKey = status?.activeRepo || status?.root || '';
+  const filesSignature = (status?.files || [])
+    .map((f) => `${f.path}|${f.status}|${f.staged ? 1 : 0}`)
+    .join('\n');
+
+  // Sync checked paths accurately across repo switches and status refreshes without overriding deliberate unchecks
   useEffect(() => {
     if (!status?.files) return;
+    const isNewRepo = lastRepoRef.current !== repoKey;
+    if (isNewRepo) {
+      lastRepoRef.current = repoKey;
+      seenPathsRef.current = new Set();
+    }
+    const valid = new Set(status.files.map((f) => f.path));
     setCheckedPaths((prev) => {
-      const valid = new Set(status.files.map((f) => f.path));
       const next = new Set<string>();
-      for (const p of prev) if (valid.has(p)) next.add(p);
-      if (next.size === 0) {
-        for (const f of status.files) {
-          if (f.staged || f.status !== 'untracked') next.add(f.path);
+      if (!isNewRepo) {
+        for (const p of prev) {
+          if (valid.has(p)) next.add(p);
+        }
+      }
+      for (const f of status.files) {
+        if (!seenPathsRef.current.has(f.path)) {
+          if (f.staged || f.status !== 'untracked') {
+            next.add(f.path);
+          }
         }
       }
       return next;
     });
-  }, [status?.files?.length]);
+    seenPathsRef.current = valid;
+  }, [repoKey, filesSignature]);
+
+  useEffect(() => {
+    const onGlobalClose = (ev: Event) => {
+      const src = (ev as CustomEvent)?.detail?.source;
+      if (src !== 'git') setFileCtxMenu(null);
+    };
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => window.removeEventListener('mb:close-menus', onGlobalClose);
+  }, []);
+
+  useEffect(() => {
+    if (!fileCtxMenu) return;
+    window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'git' } }));
+    const close = () => setFileCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFileCtxMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [fileCtxMenu]);
 
   const toggleCheck = (path: string) => {
     setCheckedPaths((prev) => {
@@ -348,7 +397,24 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     const name = parts.pop();
     const dir = parts.join('/');
     return (
-      <div key={`${f.path}-${f.indexCode}${f.workCode}`} className="tree-row" style={{ paddingLeft: 6, height: 26 }}>
+      <div
+        key={`${f.path}-${f.indexCode}${f.workCode}`}
+        className="tree-row"
+        data-testid="git-file-row"
+        data-file-path={f.path}
+        style={{ paddingLeft: 18, height: 26 }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const menuW = 220;
+          const menuH = 190;
+          setFileCtxMenu({
+            x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
+            y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
+            file: f,
+          });
+        }}
+      >
         <input
           type="checkbox"
           data-testid="git-file-checkbox"
@@ -361,7 +427,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
         <div
           style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 5, overflow: 'hidden' }}
           onClick={() => onOpenDiff(f.path, f.staged && !f.unstaged)}
-          title={`${f.path} — Click to preview diff`}
+          title={`${f.path} — 单击预览 Diff · 右键更多操作`}
         >
           <span style={{ color: statusColor(f), fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
           {dir && <span style={{ color: 'var(--text-muted)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis' }}>{dir}</span>}
@@ -583,17 +649,34 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
           </div>
         )}
 
-        {/* Changes Group */}
-        <div style={{ marginBottom: 8 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 10px 4px' }}>
-            <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-              Changes ({trackedChanges.length})
-            </span>
+        {/* Collapsible Changes Group (Expanded by Default like IntelliJ IDEA) */}
+        <div style={{ marginBottom: 4 }}>
+          <div className="git-group-header" data-testid="git-changes-header">
+            <button
+              type="button"
+              className="git-group-toggle"
+              data-testid="git-changes-toggle"
+              aria-expanded={changesOpen}
+              onClick={() => setChangesOpen((v) => !v)}
+            >
+              {changesOpen ? <ChevronDown size={13} color="var(--text-secondary)" /> : <ChevronRight size={13} color="var(--text-secondary)" />}
+              <span>Changes</span>
+              <span className="git-group-count">
+                {(() => {
+                  const sel = trackedChanges.filter((f) => checkedPaths.has(f.path)).length;
+                  return sel > 0 && sel < trackedChanges.length
+                    ? `${sel}/${trackedChanges.length} files`
+                    : `${trackedChanges.length} ${trackedChanges.length === 1 ? 'file' : 'files'}`;
+                })()}
+              </span>
+            </button>
             {trackedChanges.length > 0 && (
               <button
+                type="button"
                 className="btn btn-ghost btn-sm"
-                style={{ fontSize: 10.5 }}
-                onClick={() => {
+                style={{ fontSize: 10.5, padding: '1px 5px' }}
+                onClick={(e) => {
+                  e.stopPropagation();
                   const allSelected = trackedChanges.every((f) => checkedPaths.has(f.path));
                   setCheckedPaths((prev) => {
                     const next = new Set(prev);
@@ -602,25 +685,43 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
                   });
                 }}
               >
-                {trackedChanges.every((f) => checkedPaths.has(f.path)) ? 'Uncheck All' : 'Check All'}
+                {trackedChanges.every((f) => checkedPaths.has(f.path)) ? 'Uncheck' : 'Check All'}
               </button>
             )}
           </div>
-          {trackedChanges.map(renderFileRow)}
+          {changesOpen && trackedChanges.map(renderFileRow)}
         </div>
 
-        {/* Unversioned Files Group */}
+        {/* Collapsible Unversioned Files Group (Collapsed by Default like IntelliJ IDEA!) */}
         {untrackedFiles.length > 0 && (
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 10px 4px' }}>
-              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                Unversioned Files ({untrackedFiles.length})
-              </span>
+          <div style={{ marginBottom: 4 }}>
+            <div className="git-group-header" data-testid="git-untracked-header">
               <button
+                type="button"
+                className="git-group-toggle"
+                data-testid="git-untracked-toggle"
+                aria-expanded={untrackedOpen}
+                onClick={() => setUntrackedOpen((v) => !v)}
+              >
+                {untrackedOpen ? <ChevronDown size={13} color="var(--text-secondary)" /> : <ChevronRight size={13} color="var(--text-secondary)" />}
+                <span style={{ color: 'var(--text-secondary)' }}>Unversioned Files</span>
+                <span className="git-group-count">
+                  {(() => {
+                    const sel = untrackedFiles.filter((f) => checkedPaths.has(f.path)).length;
+                    return sel > 0
+                      ? `${sel}/${untrackedFiles.length}`
+                      : `${untrackedFiles.length}`;
+                  })()}
+                </span>
+              </button>
+              <button
+                type="button"
                 className="btn btn-ghost btn-sm"
-                style={{ fontSize: 10.5 }}
-                onClick={() => {
+                style={{ fontSize: 10.5, padding: '1px 5px' }}
+                onClick={(e) => {
+                  e.stopPropagation();
                   const allSelected = untrackedFiles.every((f) => checkedPaths.has(f.path));
+                  if (!allSelected) setUntrackedOpen(true);
                   setCheckedPaths((prev) => {
                     const next = new Set(prev);
                     untrackedFiles.forEach((f) => (allSelected ? next.delete(f.path) : next.add(f.path)));
@@ -631,7 +732,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
                 {untrackedFiles.every((f) => checkedPaths.has(f.path)) ? 'Uncheck' : 'Include All'}
               </button>
             </div>
-            {untrackedFiles.map(renderFileRow)}
+            {untrackedOpen && untrackedFiles.map(renderFileRow)}
           </div>
         )}
 
@@ -738,6 +839,96 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* IntelliJ-style Commit File Right-Click Context Menu */}
+      {fileCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="git-file-context-menu"
+          style={{ left: fileCtxMenu.x, top: fileCtxMenu.y, minWidth: 210 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const f = fileCtxMenu.file;
+              setFileCtxMenu(null);
+              onOpenDiff(f.path, f.staged && !f.unstaged);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <ArrowLeftRight size={13} /> 显示差异 (Show Diff)
+            </span>
+          </div>
+          {onOpenFile && (
+            <div
+              className="ctx-item"
+              onClick={() => {
+                const f = fileCtxMenu.file;
+                setFileCtxMenu(null);
+                onOpenFile(f.path);
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <FileCode2 size={13} /> 在编辑器中打开 (Jump to Source)
+              </span>
+            </div>
+          )}
+          <div className="ctx-sep" />
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const f = fileCtxMenu.file;
+              setFileCtxMenu(null);
+              if (f.staged) {
+                runAction(() => api('/api/git/unstage', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }));
+              } else {
+                runAction(() => api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }));
+              }
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              {fileCtxMenu.file.staged ? <Minus size={13} /> : <Plus size={13} />}
+              {fileCtxMenu.file.staged ? '取消暂存 (Unstage)' : '暂存更改 (Stage)'}
+            </span>
+          </div>
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const p = fileCtxMenu.file.path;
+              setFileCtxMenu(null);
+              navigator.clipboard?.writeText(p).catch(() => {});
+              setNotice(`已复制路径: ${p}`);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <Copy size={13} /> 复制相对路径
+            </span>
+          </div>
+          <div className="ctx-sep" />
+          <div
+            className="ctx-item danger"
+            onClick={async () => {
+              const f = fileCtxMenu.file;
+              setFileCtxMenu(null);
+              const ok = await showConfirm({
+                title: f.status === 'untracked' ? '删除未跟踪文件' : '回滚文件改动 · Rollback',
+                message: `确定${f.status === 'untracked' ? '删除' : '丢弃'} ${f.path} 吗？`,
+                confirmText: f.status === 'untracked' ? '确认删除' : '回滚改动',
+                danger: true,
+              });
+              if (ok) {
+                runAction(() => api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }));
+              }
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              {fileCtxMenu.file.status === 'untracked' ? <Trash2 size={13} /> : <RotateCcw size={13} />}
+              {fileCtxMenu.file.status === 'untracked' ? '删除文件 (Delete)' : '回滚改动 (Rollback)'}
+            </span>
           </div>
         </div>
       )}

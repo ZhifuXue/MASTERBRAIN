@@ -1359,7 +1359,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                   {!app.authenticated && app.webChatUrl && (
                     <button
                       className="btn btn-sm"
-                      style={{ height: 22, padding: '0 7px', fontSize: 10.5, borderColor: 'rgba(92,232,255,0.4)', color: 'var(--accent-text)' }}
+                      style={{ height: 22, padding: '0 7px', fontSize: 10.5, borderColor: 'rgba(53, 116, 240, 0.4)', color: 'var(--accent-text)' }}
                       onClick={() => openEmbeddedDesktopSession(app.webChatUrl, app.providerId)}
                     >
                       免Key登录

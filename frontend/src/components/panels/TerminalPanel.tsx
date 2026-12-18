@@ -22,17 +22,17 @@ interface SingleTerminalProps {
 function xtermPalette(theme?: string) {
   if (theme === 'intellij-light') {
     return {
-      background: '#f7fafe',
-      foreground: '#0f1724',
-      cursor: '#0284c7',
-      selectionBackground: 'rgba(2, 132, 199, 0.22)',
+      background: '#f8f9fc',
+      foreground: '#171c26',
+      cursor: '#3574f0',
+      selectionBackground: 'rgba(53, 116, 240, 0.2)',
     };
   }
   return {
-    background: '#0a0e16',
-    foreground: '#eaf2f8',
-    cursor: '#5ce8ff',
-    selectionBackground: 'rgba(0, 210, 238, 0.26)',
+    background: '#16181d',
+    foreground: '#dfe3ec',
+    cursor: '#70a5ff',
+    selectionBackground: 'rgba(53, 116, 240, 0.28)',
   };
 }
 

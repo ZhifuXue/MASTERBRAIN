@@ -38,7 +38,17 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   const isMacDesktop = window.jetlite?.platform === 'darwin';
 
   useEffect(() => {
+    const onGlobalClose = (ev: Event) => {
+      const src = (ev as CustomEvent)?.detail?.source;
+      if (src !== 'menubar') setOpenMenu(null);
+    };
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => window.removeEventListener('mb:close-menus', onGlobalClose);
+  }, []);
+
+  useEffect(() => {
     if (!openMenu) return;
+    window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'menubar' } }));
     const onDocClick = () => setOpenMenu(null);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setOpenMenu(null);

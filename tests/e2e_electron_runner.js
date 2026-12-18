@@ -1084,6 +1084,19 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
         btn.click();
       })()`);
       await waitForSelector('[data-testid="git-ai-commit-btn"]', 6000);
+      await waitForSelector('[data-testid="git-untracked-toggle"]', 6000);
+
+      // Authentic IntelliJ UX: Unversioned Files MUST start collapsed by default!
+      const initialCollapsed = await evalInPage(`({
+        expanded: document.querySelector('[data-testid="git-untracked-toggle"]')?.getAttribute('aria-expanded'),
+        visibleCheckboxes: document.querySelectorAll('[data-testid="git-file-checkbox"][data-file-path="TRD-customer-experience-QA.md"]').length,
+      })`);
+      if (initialCollapsed.expanded !== 'false' || initialCollapsed.visibleCheckboxes !== 0) {
+        throw new Error(`Expected Unversioned Files collapsed by default, got ${JSON.stringify(initialCollapsed)}`);
+      }
+
+      // Click to expand Unversioned Files cleanly
+      await evalInPage(`document.querySelector('[data-testid="git-untracked-toggle"]').click()`);
       await waitForSelector('[data-testid="git-file-checkbox"][data-file-path="TRD-customer-experience-QA.md"]', 6000);
 
       // Check ONLY the 2 TRD-*.md unversioned files (leave ducc-track-i18n.json unchecked)
@@ -1112,6 +1125,243 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       if (!draft.includes('TRD-customer-experience-QA') || !draft.includes('TRD-scrap-new-node-QA') || draft.includes('ducc-track-i18n.json')) {
         throw new Error(`Expected commit draft scoped to the 2 checked TRD docs only, got: ${draft}`);
       }
+    });
+
+    // TC-104: Mature Flagship UI Polish, Gutter Right-Click Git Blame, Silky Nav History, Tab Context Menu & Zero-Overlap Menus
+    await step('TC-104', 'Mature UI Theme, Gutter Right-Click Git Blame, Back/Forward Nav & Tab/Commit Context Menus', async () => {
+      // 1. Verify mature architectural theme palette (no cyberpunk neon cyan primary accent)
+      const palette = await evalInPage(`(() => {
+        const cs = getComputedStyle(document.documentElement);
+        return {
+          accent: cs.getPropertyValue('--accent').trim().toLowerCase(),
+          canvas: cs.getPropertyValue('--bg-canvas').trim().toLowerCase(),
+        };
+      })()`);
+      if (palette.accent === '#00c8e6' || palette.canvas === '#05070b') {
+        throw new Error(`Expected mature graphite/cobalt theme, still found legacy neon palette: ${JSON.stringify(palette)}`);
+      }
+
+      // 2. Verify right-click context menu on Git Commit file row & Escape dismissal
+      const gitRowPos = await evalInPage(`(() => {
+        const row = document.querySelector('[data-testid="git-file-row"]');
+        if (!row) return null;
+        const r = row.getBoundingClientRect();
+        return { x: Math.round(r.left + 48), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      if (!gitRowPos) throw new Error('Expected visible git-file-row for right-click menu verification');
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: gitRowPos.x, y: gitRowPos.y, button: 'right', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: gitRowPos.x, y: gitRowPos.y, button: 'right', clickCount: 1 });
+      await waitForSelector('[data-testid="git-file-context-menu"]', 4000);
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await sleep(150);
+
+      // 3. Open committed README.md and switch to Code mode so Monaco gutter is active
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', metaKey: true, ctrlKey: true, shiftKey: true, bubbles: true }))`);
+      await waitForSelector('.modal-box input', 5000);
+      await evalInPage(`(() => {
+        const inp = document.querySelector('.modal-box input');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'README.md');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(350);
+      await evalInPage(`(() => {
+        const row = Array.from(document.querySelectorAll('.modal-box .tree-row')).find(r => (r.textContent || '').includes('README.md'));
+        if (!row) throw new Error('README.md not found in Search Everywhere');
+        row.click();
+      })()`);
+      await waitForSelector('.monaco-editor .margin-view-overlays .line-numbers', 8000);
+      await sleep(250);
+
+      // 4. Real right-click on Monaco line-number gutter -> authentic IntelliJ Gutter Context Menu
+      const gutterPos = await evalInPage(`(() => {
+        const el = document.querySelector('.monaco-editor .margin-view-overlays .line-numbers');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      if (!gutterPos) throw new Error('Monaco line-numbers gutter element not found');
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: gutterPos.x, y: gutterPos.y, button: 'right', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: gutterPos.x, y: gutterPos.y, button: 'right', clickCount: 1 });
+      await waitForSelector('[data-testid="editor-gutter-context-menu"]', 5000);
+
+      // Click "Annotate with Git Blame" -> BOTH IntelliJ left-side Blame Gutter Column AND inline blame render!
+      await evalInPage(`document.querySelector('[data-testid="gutter-ctx-annotate-blame"]').click()`);
+      await waitForSelector('[data-testid="git-blame-gutter-row"]', 6000);
+      await waitForSelector('.monaco-editor .git-blame-inline', 6000);
+      const blameActive = await evalInPage(`({
+        btnActive: Boolean(document.querySelector('[data-testid="editor-blame-toggle-btn"]')?.classList.contains('active')),
+        gutterRows: document.querySelectorAll('[data-testid="git-blame-gutter-row"]').length,
+        gutterText: document.querySelector('[data-testid="git-blame-gutter-column"]')?.innerText || '',
+        inlineCount: document.querySelectorAll('.monaco-editor .git-blame-inline').length,
+      })`);
+      if (!blameActive.btnActive || blameActive.gutterRows < 1 || !blameActive.gutterText.includes('E2E User') || blameActive.inlineCount < 1) {
+        throw new Error(`Expected full-file IntelliJ Git Blame gutter + inline active after right-click, got ${JSON.stringify(blameActive)}`);
+      }
+
+      // Right-click on the Blame Gutter Column -> click "查看第 N 行 Git Blame 详情" -> single-line Blame card opens & Esc closes it
+      const blameColPos = await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="git-blame-gutter-row"]');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: blameColPos.x, y: blameColPos.y, button: 'right', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: blameColPos.x, y: blameColPos.y, button: 'right', clickCount: 1 });
+      await waitForSelector('[data-testid="gutter-ctx-line-blame"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="gutter-ctx-line-blame"]').click()`);
+      await waitForSelector('[data-testid="git-line-blame-popover"]', 5000);
+      await sleep(250);
+      const lineBlameText = await evalInPage(`document.querySelector('[data-testid="git-line-blame-popover"]')?.innerText || ''`);
+      if (!lineBlameText.includes('E2E User')) {
+        throw new Error(`Expected line blame popover with author E2E User, got: ${lineBlameText}`);
+      }
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await sleep(150);
+
+      // Toggle full-file blame off cleanly via right-click on Blame Gutter Column
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: blameColPos.x, y: blameColPos.y, button: 'right', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: blameColPos.x, y: blameColPos.y, button: 'right', clickCount: 1 });
+      await waitForSelector('[data-testid="gutter-ctx-annotate-blame"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="gutter-ctx-annotate-blame"]').click()`);
+      await sleep(200);
+      const blameColGone = await evalInPage(`document.querySelectorAll('[data-testid="git-blame-gutter-column"]').length`);
+      if (blameColGone !== 0) {
+        throw new Error(`Expected Blame gutter column closed after toggle off, found ${blameColGone}`);
+      }
+
+      // 5. Open a 2nd file & verify silky Back/Forward history + Tab right-click context menu + zero-overlap menus
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', metaKey: true, ctrlKey: true, shiftKey: true, bubbles: true }))`);
+      await waitForSelector('.modal-box input', 5000);
+      await evalInPage(`(() => {
+        const inp = document.querySelector('.modal-box input');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'TRD-customer-experience-QA.md');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await sleep(350);
+      await evalInPage(`(() => {
+        const row = Array.from(document.querySelectorAll('.modal-box .tree-row')).find(r => (r.textContent || '').includes('TRD-customer-experience-QA.md'));
+        if (!row) throw new Error('TRD-customer-experience-QA.md not found');
+        row.click();
+      })()`);
+      await sleep(350);
+
+      // Click topbar Back button -> must return to README.md!
+      await evalInPage(`document.querySelector('[data-testid="editor-nav-back-btn"]').click()`);
+      await sleep(300);
+      const afterBack = await evalInPage(`document.querySelector('.tab-item.active')?.textContent || ''`);
+      if (!afterBack.includes('README.md')) {
+        throw new Error(`Expected Navigate Back to return to README.md, got ${afterBack}`);
+      }
+
+      // Click topbar Forward button -> must return to TRD-customer-experience-QA.md!
+      await evalInPage(`document.querySelector('[data-testid="editor-nav-forward-btn"]').click()`);
+      await sleep(300);
+      const afterFwd = await evalInPage(`document.querySelector('.tab-item.active')?.textContent || ''`);
+      if (!afterFwd.includes('TRD-customer-experience-QA.md')) {
+        throw new Error(`Expected Navigate Forward to return to TRD-customer-experience-QA.md, got ${afterFwd}`);
+      }
+
+      // Right-click active tab -> verify tab-context-menu + verify zero overlap when clicking MenuBar File
+      const tabPos = await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="editor-tab-item"].active');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+      if (!tabPos) throw new Error('Active editor tab not found');
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: tabPos.x, y: tabPos.y, button: 'right', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: tabPos.x, y: tabPos.y, button: 'right', clickCount: 1 });
+      await waitForSelector('[data-testid="tab-context-menu"]', 4000);
+
+      // Clicking MenuBar File MUST automatically close the tab context menu (zero overlapping menus!)
+      await evalInPage(`document.querySelector('[data-testid="menubar-file"]').click()`);
+      await sleep(180);
+      const overlapCount = await evalInPage(`document.querySelectorAll('[data-testid="tab-context-menu"]').length`);
+      if (overlapCount !== 0) {
+        throw new Error(`Expected tab context menu to close when MenuBar File opens, found ${overlapCount}`);
+      }
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+      await sleep(120);
+
+      // Right-click active tab again -> Close Others -> verify only 1 tab remains
+      mainWindow.webContents.sendInputEvent({ type: 'mouseDown', x: tabPos.x, y: tabPos.y, button: 'right', clickCount: 1 });
+      mainWindow.webContents.sendInputEvent({ type: 'mouseUp', x: tabPos.x, y: tabPos.y, button: 'right', clickCount: 1 });
+      await waitForSelector('[data-testid="tab-ctx-close-others"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="tab-ctx-close-others"]').click()`);
+      await sleep(200);
+      const remainingTabs = await evalInPage(`document.querySelectorAll('[data-testid="editor-tab-item"]').length`);
+      if (remainingTabs !== 1) {
+        throw new Error(`Expected 1 tab remaining after Close Others, got ${remainingTabs}`);
+      }
+    });
+
+    // TC-105: Proactive Auto-Update Modal Popup on Update Detection + Skip Version & Newer Build Re-Prompt
+    await step('TC-105', 'Proactive Auto-Update Popup on New Build Detection + Skip Version & Newer Build Re-Prompt', async () => {
+      await evalInPage(`window.localStorage.removeItem('masterbrain:skippedUpdateKey')`);
+      const makeUpdatePayload = (ts) => ({
+        localVersion: '2.0.0',
+        localCommit: 'local00',
+        localBuildTimestamp: 1700000000,
+        localBuildTimeISO: '2026-12-01T00:00:00Z',
+        portalUrl: 'https://evergreen-8b.vercel.app/masterbrain',
+        pollIntervalSeconds: 3600,
+        hasUpdate: true,
+        reason: 'newer_build_timestamp',
+        recommendedKey: 'mac-arm64',
+        downloadState: 'idle',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        progressPct: 0,
+        verifiedSha256: false,
+        preservedDir: '~/.jetlite',
+        latestManifest: {
+          app: 'MASTERBRAIN',
+          version: '2.1.0',
+          buildTimestamp: ts,
+          buildTimeISO: new Date(ts * 1000).toISOString(),
+          commit: 'newbuild1',
+          portalUrl: 'https://evergreen-8b.vercel.app/masterbrain',
+          preserveUserData: true,
+          notes: 'Proactive update test release',
+          packages: {
+            'mac-arm64': {
+              name: 'MASTERBRAIN-2.1.0-mac-arm64.zip',
+              url: 'https://evergreen-8b.vercel.app/masterbrain',
+              sizeBytes: 98000000,
+              sha256: 'abc',
+            },
+          },
+        },
+      });
+
+      // 1. Simulate background update check discovering a new build -> Update modal MUST pop up proactively!
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900000000))} }))`);
+      await waitForSelector('[data-testid="update-center-modal"]', 5000);
+      await waitForSelector('[data-testid="update-skip-version-btn"]', 4000);
+      await waitForSelector('[data-testid="update-remind-later-btn"]', 4000);
+
+      // 2. Click "跳过此版本" -> modal closes and SAME build does not re-pop
+      await evalInPage(`document.querySelector('[data-testid="update-skip-version-btn"]').click()`);
+      await sleep(200);
+      const closedAfterSkip = await evalInPage(`document.querySelectorAll('[data-testid="update-center-modal"]').length`);
+      if (closedAfterSkip !== 0) {
+        throw new Error(`Expected update modal closed after Skip This Version, found ${closedAfterSkip}`);
+      }
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900000000))} }))`);
+      await sleep(250);
+      const stayedQuiet = await evalInPage(`document.querySelectorAll('[data-testid="update-center-modal"]').length`);
+      if (stayedQuiet !== 0) {
+        throw new Error(`Expected skipped build to stay quiet without re-popping, found ${stayedQuiet}`);
+      }
+
+      // 3. When an EVEN NEWER build timestamp arrives -> MUST proactively pop up again!
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900003600))} }))`);
+      await waitForSelector('[data-testid="update-center-modal"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="update-remind-later-btn"]').click()`);
+      await sleep(180);
+      await evalInPage(`window.localStorage.removeItem('masterbrain:skippedUpdateKey')`);
     });
 
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
