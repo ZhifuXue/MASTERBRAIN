@@ -1002,9 +1002,42 @@ func isIgnoredCommitSymbol(name string) bool {
 	return len(name) < 3
 }
 
+// CommitDraftOptions controls the language, JD DevHelper/JoyCode style, and ticket prefix of drafted commit messages.
+type CommitDraftOptions struct {
+	Lang         string `json:"lang"`         // "zh" or "en"
+	Style        string `json:"style"`        // "devhelper-zh", "joycode-detailed", "single-line-zh", "conventional-en"
+	Branch       string `json:"branch"`       // current Git branch for auto ticket extraction
+	TicketPrefix string `json:"ticketPrefix"` // explicit ticket/issue override (e.g. "JD-1024")
+	AutoTicket   bool   `json:"autoTicket"`
+}
+
+var reBranchTicket = regexp.MustCompile(`(?i)\b([A-Z]{2,10}-\d+)\b|#(\d{2,8})`)
+
+// ExtractBranchTicket pulls a Jira/JD issue key such as JD-1024 or REQ-2048 from a Git branch name.
+func ExtractBranchTicket(branch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return ""
+	}
+	m := reBranchTicket.FindStringSubmatch(branch)
+	if len(m) > 1 && m[1] != "" {
+		return strings.ToUpper(m[1])
+	}
+	if len(m) > 2 && m[2] != "" {
+		return "#" + m[2]
+	}
+	return ""
+}
+
 // DraftConventionalCommitMessage generates a high-signal Conventional Commit message directly from
 // a unified diff & file list as an instant local fallback whenever no AI provider is configured or reachable.
 func DraftConventionalCommitMessage(diff string, paths []string) string {
+	return DraftConventionalCommitMessageWithOpts(diff, paths, CommitDraftOptions{Lang: "en", Style: "conventional-en"})
+}
+
+// DraftConventionalCommitMessageWithOpts generates an English or JD DevHelper / JoyCode-style Chinese
+// Conventional Commit message with optional branch ticket extraction and file/symbol summary bullets.
+func DraftConventionalCommitMessageWithOpts(diff string, paths []string, opts CommitDraftOptions) string {
 	fileOrder := make([]string, 0, len(paths))
 	seen := map[string]bool{}
 	addFile := func(p string) {
@@ -1147,12 +1180,11 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 		commitType = "fix"
 	}
 
-	verb := "update"
-	if allAdded {
-		verb = "add"
-	} else if allDeleted {
-		verb = "remove"
-	}
+	useZH := strings.EqualFold(opts.Lang, "zh") ||
+		opts.Style == "devhelper-zh" ||
+		opts.Style == "joycode-detailed" ||
+		opts.Style == "single-line-zh"
+	singleLine := opts.Style == "single-line-zh"
 
 	shortBase := func(p string) string {
 		b := filepath.Base(p)
@@ -1163,26 +1195,93 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 		return b
 	}
 
+	inferScope := func(p string) string {
+		dir := filepath.ToSlash(filepath.Dir(p))
+		if dir == "." || dir == "" {
+			return ""
+		}
+		segs := strings.Split(dir, "/")
+		for i := len(segs) - 1; i >= 0; i-- {
+			s := strings.ToLower(segs[i])
+			if s == "" || s == "src" || s == "main" || s == "java" || s == "resources" || s == "com" || s == "org" || s == "internal" || s == "pkg" || s == "components" {
+				continue
+			}
+			if len(s) <= 18 {
+				return s
+			}
+		}
+		return ""
+	}
+
+	ticket := strings.TrimSpace(opts.TicketPrefix)
+	if ticket == "" && opts.AutoTicket {
+		ticket = ExtractBranchTicket(opts.Branch)
+	}
+	headerPrefix := commitType
+	if scope := inferScope(fileOrder[0]); scope != "" && useZH {
+		headerPrefix = fmt.Sprintf("%s(%s)", commitType, scope)
+	}
+	ticketTag := ""
+	if ticket != "" {
+		if strings.HasPrefix(ticket, "[") || strings.HasPrefix(ticket, "#") {
+			ticketTag = ticket + " "
+		} else {
+			ticketTag = "[" + ticket + "] "
+		}
+	}
+
 	var subject string
-	if !allDocs && len(fileOrder) == 1 && len(topSymbols) > 0 {
-		symPart := strings.Join(topSymbols[:minInt(2, len(topSymbols))], ", ")
-		cand := fmt.Sprintf("%s: %s %s in %s", commitType, verb, symPart, shortBase(fileOrder[0]))
-		if len(cand) <= 72 {
-			subject = cand
+	if useZH {
+		verbZH := "更新"
+		if allAdded {
+			verbZH = "新增"
+		} else if allDeleted {
+			verbZH = "移除"
 		}
-	}
-	if subject == "" {
-		switch len(fileOrder) {
-		case 1:
-			subject = fmt.Sprintf("%s: %s %s", commitType, verb, shortBase(fileOrder[0]))
-		case 2:
-			subject = fmt.Sprintf("%s: %s %s and %s", commitType, verb, shortBase(fileOrder[0]), shortBase(fileOrder[1]))
-		default:
-			subject = fmt.Sprintf("%s: %s %s and %d more files", commitType, verb, shortBase(fileOrder[0]), len(fileOrder)-1)
+		if !allDocs && len(fileOrder) == 1 && len(topSymbols) > 0 {
+			symPart := strings.Join(topSymbols[:minInt(2, len(topSymbols))], ", ")
+			subject = fmt.Sprintf("%s: %s%s %s (%s)", headerPrefix, ticketTag, verbZH, shortBase(fileOrder[0]), symPart)
 		}
-	}
-	if len(subject) > 72 {
-		subject = fmt.Sprintf("%s: %s %d files", commitType, verb, len(fileOrder))
+		if subject == "" {
+			switch len(fileOrder) {
+			case 1:
+				subject = fmt.Sprintf("%s: %s%s %s", headerPrefix, ticketTag, verbZH, shortBase(fileOrder[0]))
+			case 2:
+				subject = fmt.Sprintf("%s: %s%s %s 与 %s", headerPrefix, ticketTag, verbZH, shortBase(fileOrder[0]), shortBase(fileOrder[1]))
+			default:
+				subject = fmt.Sprintf("%s: %s%s %s 等 %d 个文件", headerPrefix, ticketTag, verbZH, shortBase(fileOrder[0]), len(fileOrder))
+			}
+		}
+		if singleLine {
+			return subject
+		}
+	} else {
+		verb := "update"
+		if allAdded {
+			verb = "add"
+		} else if allDeleted {
+			verb = "remove"
+		}
+		if !allDocs && len(fileOrder) == 1 && len(topSymbols) > 0 {
+			symPart := strings.Join(topSymbols[:minInt(2, len(topSymbols))], ", ")
+			cand := fmt.Sprintf("%s: %s%s %s in %s", commitType, ticketTag, verb, symPart, shortBase(fileOrder[0]))
+			if len(cand) <= 72 {
+				subject = cand
+			}
+		}
+		if subject == "" {
+			switch len(fileOrder) {
+			case 1:
+				subject = fmt.Sprintf("%s: %s%s %s", commitType, ticketTag, verb, shortBase(fileOrder[0]))
+			case 2:
+				subject = fmt.Sprintf("%s: %s%s %s and %s", commitType, ticketTag, verb, shortBase(fileOrder[0]), shortBase(fileOrder[1]))
+			default:
+				subject = fmt.Sprintf("%s: %s%s %s and %d more files", commitType, ticketTag, verb, shortBase(fileOrder[0]), len(fileOrder)-1)
+			}
+		}
+		if len(subject) > 72 {
+			subject = fmt.Sprintf("%s: %s%s %d files", commitType, ticketTag, verb, len(fileOrder))
+		}
 	}
 
 	var sb strings.Builder
@@ -1195,10 +1294,19 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 	for i := 0; i < limit; i++ {
 		f := fileOrder[i]
 		action := "Update"
-		if addedFiles[f] {
-			action = "Add"
-		} else if deletedFiles[f] {
-			action = "Remove"
+		if useZH {
+			action = "修改"
+			if addedFiles[f] {
+				action = "新增"
+			} else if deletedFiles[f] {
+				action = "删除"
+			}
+		} else {
+			if addedFiles[f] {
+				action = "Add"
+			} else if deletedFiles[f] {
+				action = "Remove"
+			}
 		}
 		if h := headingsByFile[f]; h != "" {
 			sb.WriteString(fmt.Sprintf("\n- %s %s (%s)", action, f, h))
@@ -1209,7 +1317,11 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 		}
 	}
 	if len(fileOrder) > limit {
-		sb.WriteString(fmt.Sprintf("\n- ... and %d more files", len(fileOrder)-limit))
+		if useZH {
+			sb.WriteString(fmt.Sprintf("\n- ... 另有 %d 个文件", len(fileOrder)-limit))
+		} else {
+			sb.WriteString(fmt.Sprintf("\n- ... and %d more files", len(fileOrder)-limit))
+		}
 	}
 	return strings.TrimSpace(sb.String())
 }

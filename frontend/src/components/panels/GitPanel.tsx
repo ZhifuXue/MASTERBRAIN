@@ -61,7 +61,18 @@ interface GitCommitPanelProps {
   onCompareBranch: (targetBranch: string) => void;
   onBeforeGitReadOrMutate?: (paths?: string[]) => Promise<void>;
   onAfterWorkingTreeChanged?: (paths?: string[], forceOverwriteDirty?: boolean) => Promise<void>;
-  onAIGenerateCommit: (diff: string, meta?: { amend?: boolean; userHint?: string }) => Promise<string>;
+  onAIGenerateCommit: (
+    diff: string,
+    meta?: {
+      amend?: boolean;
+      userHint?: string;
+      style?: string;
+      lang?: 'zh' | 'en';
+      ticket?: string;
+      customPrompt?: string;
+      preferredProviderId?: string;
+    },
+  ) => Promise<string>;
   onAICodeReview: (diff: string, title: string) => void;
   theme: string;
   fontSize: number;
@@ -95,8 +106,84 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
   const [hunkModal, setHunkModal] = useState<{
     path: string; staged: boolean; hunks: any[];
   } | null>(null);
+  const [commitStyle, setCommitStyle] = useState<'devhelper-zh' | 'joycode-detailed' | 'single-line-zh' | 'conventional-en'>('devhelper-zh');
+  const [autoTicket, setAutoTicket] = useState(true);
+  const [ticketPrefix, setTicketPrefix] = useState('');
+  const [customCommitPrompt, setCustomCommitPrompt] = useState('');
+  const [showStylePopover, setShowStylePopover] = useState(false);
+  const [commitBridge, setCommitBridge] = useState<{
+    devHelperDetected?: boolean;
+    joyCodeDetected?: boolean;
+    gatewayBaseUrl?: string;
+    gatewayModel?: string;
+    gatewayHasKey?: boolean;
+    plugins?: Array<{ name: string; kind: string; source: string }>;
+  } | null>(null);
   const lastRepoRef = useRef<string>('');
   const seenPathsRef = useRef<Set<string>>(new Set());
+
+  const loadCommitBridge = async () => {
+    try {
+      const res = await api<any>('/api/jetbrains/commit-plugins');
+      if (res) {
+        setCommitBridge(res);
+        if (res.style) setCommitStyle(res.style);
+        if (typeof res.autoTicket === 'boolean') setAutoTicket(res.autoTicket);
+        if (typeof res.ticketPrefix === 'string') setTicketPrefix(res.ticketPrefix);
+        if (typeof res.customPrompt === 'string') setCustomCommitPrompt(res.customPrompt);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    loadCommitBridge();
+  }, []);
+
+  const persistCommitPrefs = async (next: {
+    style?: 'devhelper-zh' | 'joycode-detailed' | 'single-line-zh' | 'conventional-en';
+    autoTicket?: boolean;
+    ticketPrefix?: string;
+    customPrompt?: string;
+  }) => {
+    const s = next.style ?? commitStyle;
+    const at = next.autoTicket ?? autoTicket;
+    const tp = next.ticketPrefix ?? ticketPrefix;
+    const cp = next.customPrompt ?? customCommitPrompt;
+    setCommitStyle(s);
+    setAutoTicket(at);
+    setTicketPrefix(tp);
+    setCustomCommitPrompt(cp);
+    try {
+      const res = await api<any>('/api/jetbrains/commit-plugins', {
+        method: 'POST',
+        body: JSON.stringify({
+          style: s,
+          lang: s === 'conventional-en' ? 'en' : 'zh',
+          autoTicket: at,
+          ticketPrefix: tp,
+          customPrompt: cp,
+        }),
+      });
+      if (res) setCommitBridge(res);
+    } catch {}
+  };
+
+  const extractBranchTicket = (branch?: string): string => {
+    if (!branch) return '';
+    const m = branch.match(/\b([A-Za-z]{2,10}-\d+)\b|#(\d{2,8})/);
+    if (!m) return '';
+    return m[1] ? m[1].toUpperCase() : `#${m[2]}`;
+  };
+
+  const applyCommitTypeChip = (t: string) => {
+    setMessage((prev) => {
+      const trimmed = prev.trimStart();
+      if (/^(?:feat|fix|refactor|perf|docs|test|chore|style)(?:\([^)]+\))?:\s*/i.test(trimmed)) {
+        return trimmed.replace(/^(?:feat|fix|refactor|perf|docs|test|chore|style)(\([^)]+\))?:\s*/i, `${t}$1: `);
+      }
+      return `${t}: ${trimmed}`;
+    });
+  };
 
   const repoKey = status?.activeRepo || status?.root || '';
   const filesSignature = (status?.files || [])
@@ -328,7 +415,22 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     setBusy(true);
     const selected = Array.from(checkedPaths);
     const userHint = message.trim();
-    setNotice(selected.length > 0 ? `正在分析已勾选的 ${selected.length} 个文件 Diff...` : '正在分析当前工作区改动...');
+    const lang: 'zh' | 'en' = commitStyle === 'conventional-en' ? 'en' : 'zh';
+    const effectiveTicket = ticketPrefix.trim() || (autoTicket ? extractBranchTicket(status?.branch) : '');
+    const draftPayload = {
+      paths: selected,
+      lang,
+      style: commitStyle,
+      branch: status?.branch || '',
+      ticketPrefix: ticketPrefix.trim(),
+      autoTicket,
+    };
+    const styleLabel =
+      commitStyle === 'devhelper-zh' ? 'DevHelper 中文'
+        : commitStyle === 'joycode-detailed' ? 'JoyCode 详述'
+          : commitStyle === 'single-line-zh' ? '单行中文'
+            : 'EN';
+    setNotice(selected.length > 0 ? `正在按「${styleLabel}」分析已勾选的 ${selected.length} 个文件 Diff...` : `正在按「${styleLabel}」分析当前工作区改动...`);
     try {
       // Flush unsaved Monaco edits so AI analyzes the exact code on screen!
       await onBeforeGitReadOrMutate?.(selected.length > 0 ? selected : undefined);
@@ -345,31 +447,39 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
         return;
       }
       try {
-        const generated = cleanCommitDraft(await onAIGenerateCommit(diffRes.diff, { amend, userHint }));
+        const generated = cleanCommitDraft(await onAIGenerateCommit(diffRes.diff, {
+          amend,
+          userHint,
+          style: commitStyle,
+          lang,
+          ticket: effectiveTicket || undefined,
+          customPrompt: customCommitPrompt.trim() || undefined,
+          preferredProviderId: commitBridge?.gatewayBaseUrl && commitBridge?.gatewayHasKey ? 'jd-devhelper' : undefined,
+        }));
         if (generated) {
           setMessage(generated);
-          setNotice(`✓ 已根据${selected.length > 0 ? `已勾选的 ${selected.length} 个文件` : '工作区改动'}生成 Commit Message`);
+          setNotice(`✓ 已按「${styleLabel}」根据${selected.length > 0 ? `已勾选的 ${selected.length} 个文件` : '工作区改动'}生成 Commit Message`);
           return;
         }
       } catch (aiErr: any) {
         const draftRes = await api<{ message: string }>('/api/git/draft-commit-msg', {
           method: 'POST',
-          body: JSON.stringify({ diff: diffRes.diff, paths: selected }),
+          body: JSON.stringify({ diff: diffRes.diff, ...draftPayload }),
         });
         if (draftRes?.message?.trim()) {
           setMessage(draftRes.message.trim());
-          setNotice(`✓ 已基于勾选文件 Diff 生成提交说明（AI 未就绪: ${String(aiErr?.message || '').slice(0, 60)}，已自动本地总结）`);
+          setNotice(`✓ 已按「${styleLabel}」生成提交说明（AI 未就绪: ${String(aiErr?.message || '').slice(0, 60)}，已自动本地总结）`);
           return;
         }
         throw aiErr;
       }
       const draftRes = await api<{ message: string }>('/api/git/draft-commit-msg', {
         method: 'POST',
-        body: JSON.stringify({ diff: diffRes.diff, paths: selected }),
+        body: JSON.stringify({ diff: diffRes.diff, ...draftPayload }),
       });
       if (draftRes?.message?.trim()) {
         setMessage(draftRes.message.trim());
-        setNotice('✓ 已基于勾选文件 Diff 自动生成提交说明');
+        setNotice(`✓ 已按「${styleLabel}」自动生成提交说明`);
       } else {
         setNotice('未能生成 Commit Message，请重试或手动输入。');
       }
@@ -822,23 +932,137 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
         )}
       </div>
 
-      {/* Authentic IntelliJ Bottom Commit Composer */}
-      <div style={{ padding: 9, borderTop: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 7 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+      {/* Authentic IntelliJ + JD DevHelper / JoyCode Bottom Commit Composer */}
+      <div style={{ padding: 9, borderTop: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 7, position: 'relative' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer', flexShrink: 0 }}>
             <input type="checkbox" checked={amend} onChange={(e) => setAmend(e.target.checked)} style={{ accentColor: 'var(--accent)' }} />
-            Amend last commit
+            Amend
           </label>
-          <button
-            className="btn btn-ghost btn-sm"
-            data-testid="git-ai-commit-btn"
-            disabled={busy}
-            onClick={handleAICommitMsg}
-            title="基于已勾选文件（含新增未跟踪文件）智能生成 Commit Message"
-          >
-            <Sparkles size={12} color="var(--accent-text)" /> AI Message
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              data-testid="git-commit-style-btn"
+              title="京东 DevHelper / JoyCode AI 提交规范模板设置"
+              style={{ fontSize: 10.5, padding: '2px 6px' }}
+              onClick={() => setShowStylePopover((v) => !v)}
+            >
+              <Edit3 size={11} color="var(--cyan)" />
+              {commitStyle === 'devhelper-zh' ? 'DevHelper 中文'
+                : commitStyle === 'joycode-detailed' ? 'JoyCode 详述'
+                  : commitStyle === 'single-line-zh' ? '单行中文' : 'EN'}
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              data-testid="git-ai-commit-btn"
+              disabled={busy}
+              onClick={handleAICommitMsg}
+              title="基于已勾选文件（含新增未跟踪文件）按 DevHelper / JoyCode 规范智能生成 Commit Message"
+            >
+              <Sparkles size={12} color="var(--accent-text)" /> AI Message
+            </button>
+          </div>
         </div>
+
+        {showStylePopover && (
+          <div
+            data-testid="git-devhelper-popover"
+            style={{
+              padding: 10,
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-panel)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              fontSize: 11.5,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                <Sparkles size={12} color="var(--accent-text)" /> 京东 DevHelper / JoyCode 兼容
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" style={{ padding: 2 }} onClick={() => setShowStylePopover(false)}>
+                <X size={11} />
+              </button>
+            </div>
+
+            <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.45, background: 'var(--bg-editor)', padding: '5px 7px', borderRadius: 6, border: '1px solid var(--border)' }}>
+              {commitBridge?.devHelperDetected || commitBridge?.joyCodeDetected
+                ? `✓ 已检测到 ${[commitBridge.devHelperDetected ? 'JD DevHelper' : '', commitBridge.joyCodeDetected ? 'JoyCode' : ''].filter(Boolean).join(' / ')} 插件，已原生接管提交规范${commitBridge.gatewayBaseUrl && commitBridge.gatewayHasKey ? '并自动同步网关' : ''}。`
+                : '● 已内置兼容京东 DevHelper / JoyCode 中文提交模板；安装或导入对应插件后可自动同步其 AI 网关与 Prompt。'}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+              {([
+                { id: 'devhelper-zh', label: 'DevHelper 中文' },
+                { id: 'joycode-detailed', label: 'JoyCode 详述' },
+                { id: 'single-line-zh', label: '单行中文' },
+                { id: 'conventional-en', label: 'Conventional EN' },
+              ] as const).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`git-style-opt-${opt.id}`}
+                  className={`btn btn-sm ${commitStyle === opt.id ? 'btn-primary' : ''}`}
+                  style={{ fontSize: 11, justifyContent: 'center' }}
+                  onClick={() => persistCommitPrefs({ style: opt.id })}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginBottom: 4 }}>快速插入提交类型 (Commit Type)</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                {['feat', 'fix', 'refactor', 'perf', 'docs', 'test', 'chore', 'style'].map((tp) => (
+                  <button
+                    key={tp}
+                    type="button"
+                    data-testid={`git-type-chip-${tp}`}
+                    className="btn btn-sm mono"
+                    style={{ fontSize: 10.5, padding: '1px 6px' }}
+                    onClick={() => applyCommitTypeChip(tp)}
+                  >
+                    {tp}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer', flexShrink: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={autoTicket}
+                  onChange={(e) => persistCommitPrefs({ autoTicket: e.target.checked })}
+                  style={{ accentColor: 'var(--accent)' }}
+                />
+                自动提取分支单号
+              </label>
+              <input
+                className="input mono"
+                style={{ flex: 1, fontSize: 11, padding: '2px 6px' }}
+                placeholder="单号前缀 如 JD-1024"
+                value={ticketPrefix}
+                onChange={(e) => setTicketPrefix(e.target.value)}
+                onBlur={() => persistCommitPrefs({ ticketPrefix })}
+              />
+            </div>
+
+            <textarea
+              className="textarea"
+              rows={2}
+              style={{ fontSize: 11 }}
+              placeholder="自定义 DevHelper Prompt（选填，例如：用简洁中文列出核心改动和影响范围）"
+              value={customCommitPrompt}
+              onChange={(e) => setCustomCommitPrompt(e.target.value)}
+              onBlur={() => persistCommitPrefs({ customPrompt: customCommitPrompt })}
+            />
+          </div>
+        )}
 
         <textarea
           className="textarea"

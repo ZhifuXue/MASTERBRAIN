@@ -195,6 +195,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/db/import-idea", s.handleDBImportIdea)
 	mux.HandleFunc("/api/db/import-jetbrains", s.handleDBImportJetBrains)
 	mux.HandleFunc("/api/db/autodiscover", s.handleDBAutoDiscover)
+	mux.HandleFunc("/api/db/databases", s.handleDBDatabases)
+	mux.HandleFunc("/api/db/switch-database", s.handleDBSwitchDatabase)
+	mux.HandleFunc("/api/db/table-meta", s.handleDBTableMeta)
 	mux.HandleFunc("/api/db/generate-code", s.handleDBGenerateCode)
 	mux.HandleFunc("/api/db/saved-queries", s.handleDBSavedQueries)
 	mux.HandleFunc("/api/db/schema-summary", s.handleDBSchemaSummary)
@@ -231,6 +234,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/jetbrains/import-theme", s.handleJetBrainsImportTheme)
 	mux.HandleFunc("/api/jetbrains/live-templates", s.handleJetBrainsLiveTemplates)
 	mux.HandleFunc("/api/jetbrains/plugins", s.handleJetBrainsPlugins)
+	mux.HandleFunc("/api/jetbrains/commit-plugins", s.handleJetBrainsCommitPlugins)
 	mux.HandleFunc("/api/jetbrains/http-exec", s.handleJetBrainsHTTPExec)
 
 	// AI Hub (Claude / Codex / Antigravity CLIs + DeepSeek / Doubao / MiniMax / Qwen / GLM / Kimi / SiliconFlow / OpenRouter / Ollama / LM Studio)
@@ -453,7 +457,14 @@ func (s *Server) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request) {
 			Password: ds.Password,
 			SSLMode:  ds.SSLMode,
 			ReadOnly: ds.ReadOnly,
+			Source:   ds.Source,
 		})
+	}
+	// Deep-scan workspace configs (application*.yml, jdbc.properties, spring XML, .env*, docker-compose) on project open
+	if autoList, err := s.DB.AutoDiscoverProject(target, false); err == nil {
+		for _, ac := range autoList {
+			_, _, _ = s.DB.UpsertImportedConnection(ac.Config)
+		}
 	}
 	s.handleWorkspaceInfo(w, r)
 }
@@ -1225,20 +1236,38 @@ func (s *Server) handleGitDiffAll(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGitDraftCommitMsg(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Diff  string   `json:"diff"`
-		Paths []string `json:"paths"`
+		Diff         string   `json:"diff"`
+		Paths        []string `json:"paths"`
+		Lang         string   `json:"lang"`
+		Style        string   `json:"style"`
+		Branch       string   `json:"branch"`
+		TicketPrefix string   `json:"ticketPrefix"`
+		AutoTicket   bool     `json:"autoTicket"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	diff := body.Diff
+	repo := s.repoDir(r)
 	if strings.TrimSpace(diff) == "" {
-		if d, err := s.Git.FullWorkingDiffForPaths(s.repoDir(r), false, body.Paths, true); err == nil {
+		if d, err := s.Git.FullWorkingDiffForPaths(repo, false, body.Paths, true); err == nil {
 			diff = d
 		}
 	}
-	msg := git.DraftConventionalCommitMessage(diff, body.Paths)
+	branch := strings.TrimSpace(body.Branch)
+	if branch == "" && body.AutoTicket {
+		if st, err := s.Git.Status(repo); err == nil && st != nil {
+			branch = st.Branch
+		}
+	}
+	msg := git.DraftConventionalCommitMessageWithOpts(diff, body.Paths, git.CommitDraftOptions{
+		Lang:         body.Lang,
+		Style:        body.Style,
+		Branch:       branch,
+		TicketPrefix: body.TicketPrefix,
+		AutoTicket:   body.AutoTicket,
+	})
 	writeJSON(w, map[string]string{"message": msg})
 }
 
@@ -2759,6 +2788,91 @@ func (s *Server) handleDBAutoDiscover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, list)
+}
+
+func (s *Server) handleDBDatabases(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeError(w, 400, "connection id is required")
+		return
+	}
+	list, err := s.DB.ListDatabases(id)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, list)
+}
+
+func (s *Server) handleDBSwitchDatabase(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID       string `json:"id"`
+		Database string `json:"database"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	cfg, err := s.DB.SwitchDatabase(body.ID, body.Database)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, cfg)
+}
+
+func (s *Server) handleDBTableMeta(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	schema := strings.TrimSpace(r.URL.Query().Get("schema"))
+	table := strings.TrimSpace(r.URL.Query().Get("table"))
+	if id == "" || table == "" {
+		writeError(w, 400, "id and table are required")
+		return
+	}
+	meta, err := s.DB.GetTableMetadata(id, schema, table)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, meta)
+}
+
+func (s *Server) handleJetBrainsCommitPlugins(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		var prefs jetbrains.CommitAssistantPrefs
+		if err := decodeJSON(r, &prefs); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if err := s.JB.SaveCommitAssistantPrefs(prefs); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	extraDir := strings.TrimSpace(r.URL.Query().Get("configDir"))
+	status := s.JB.InspectCommitPlugins(extraDir)
+	// Automatically sync JD DevHelper / JoyCode OpenAI-compatible gateway into AI Hub when credentials exist
+	if status.GatewayBaseURL != "" && status.GatewayAPIKey != "" {
+		model := status.GatewayModel
+		if model == "" {
+			model = "gpt-4o-mini"
+		}
+		_, _ = s.AI.UpdateProvider(ai.ProviderConfig{
+			ID:           "jd-devhelper",
+			Name:         "京东 DevHelper / JoyCode AI 网关",
+			ShortName:    "DevHelper",
+			Category:     "cloud",
+			Mode:         "http",
+			BaseURL:      status.GatewayBaseURL,
+			APIKey:       status.GatewayAPIKey,
+			Model:        model,
+			PresetModels: []string{model},
+			RequiresKey:  true,
+			AuthSource:   "desktop-config",
+			Detected:     true,
+		})
+	}
+	writeJSON(w, status)
 }
 
 func (s *Server) handleDBGenerateCode(w http.ResponseWriter, r *http.Request) {

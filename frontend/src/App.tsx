@@ -1722,13 +1722,14 @@ export const App: React.FC = () => {
     }
   };
 
-  const runOneShotAI = async (action: string, prompt: string, attachments: any[], timeoutMs?: number): Promise<string> => {
+  const runOneShotAI = async (action: string, prompt: string, attachments: any[], timeoutMs?: number, preferredProviderId?: string): Promise<string> => {
     let targetProviderId = aiProviderId;
     try {
       const list = await api<AIProvider[]>('/api/ai/providers');
       const cur = (list || []).find((p) => p.id === targetProviderId);
       if (!cur || !cur.detected) {
-        const ready = (list || []).find((p) => p.detected);
+        const pref = preferredProviderId ? (list || []).find((p) => p.id === preferredProviderId && p.detected) : undefined;
+        const ready = pref || (list || []).find((p) => p.detected);
         if (ready) targetProviderId = ready.id;
         else throw new Error('尚未配置可用 AI 模型提供商');
       }
@@ -3031,11 +3032,24 @@ export const App: React.FC = () => {
                     onBeforeGitReadOrMutate={flushDirtyTabsForGit}
                     onAfterWorkingTreeChanged={syncOpenTabsWithDisk}
                     onAIGenerateCommit={(diff, meta) => {
-                      const extras: string[] = [];
+                      const style = meta?.style || 'devhelper-zh';
+                      const useZH = meta?.lang === 'zh' || style === 'devhelper-zh' || style === 'joycode-detailed' || style === 'single-line-zh';
+                      const styleDesc =
+                        style === 'joycode-detailed'
+                          ? 'Style: joycode-detailed (简明中文 Conventional Commit 主题行 + 空行 + 3-5 条关键变动要点列表)。'
+                          : style === 'single-line-zh'
+                            ? 'Style: single-line-zh (仅输出一行简洁的中文 Conventional Commit 主题，<= 72 字符，不要正文列表)。'
+                            : style === 'conventional-en'
+                              ? 'Style: conventional-en (concise English Conventional Commit subject <= 72 chars + optional bullet points).'
+                              : 'Style: devhelper-zh (符合京东 DevHelper 习惯的简体中文 Conventional Commit：主题行 <= 72 字符 + 空行 + 精炼变更要点)。';
+                      const extras: string[] = [styleDesc];
+                      if (useZH) extras.push('Language: 请使用简体中文描述变更，保留类名、函数名与文件名原样。');
+                      if (meta?.ticket) extras.push(`Ticket prefix to include: ${meta.ticket}`);
                       if (meta?.amend) extras.push('Note: this is an --amend commit message.');
+                      if (meta?.customPrompt) extras.push(`Custom instruction: ${meta.customPrompt}`);
                       if (meta?.userHint) extras.push(`User context hint: ${meta.userHint}`);
-                      const prompt = `Generate a clean Conventional Commit message for this diff.${extras.length ? '\n' + extras.join('\n') : ''}`;
-                      return runOneShotAI('commit-msg', prompt, [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }]);
+                      const prompt = `${useZH ? '请为以下 Git diff 生成一条规范的中文 Conventional Commit 提交信息。' : 'Generate a clean Conventional Commit message for this diff.'}\n${extras.join('\n')}`;
+                      return runOneShotAI('commit-msg', prompt, [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }], 25000, meta?.preferredProviderId);
                     }}
                     onAICodeReview={(diff, title) => {
                       setRightTool('ai');

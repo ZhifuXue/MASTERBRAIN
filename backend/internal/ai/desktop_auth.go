@@ -638,6 +638,76 @@ func (m *Manager) DiscoverDesktopApps() []DesktopAppDetection {
 		apps = append(apps, det)
 	}
 
+	// 8. JD JoyCode / DevHelper Desktop & IntelliJ Plugin Gateway
+	{
+		appPath := probeDesktopAppBundles([]string{"JoyCode.app"}, []string{`Programs\JoyCode`, `JoyCode`})
+		cfgFound := pathExistsAny(
+			filepath.Join(home, ".joycode"),
+			filepath.Join(home, ".joycoder"),
+			filepath.Join(home, ".devhelper"),
+		)
+		var gwKey, gwBase, gwModel string
+		for _, dir := range []string{filepath.Join(home, ".devhelper"), filepath.Join(home, ".joycode"), filepath.Join(home, ".joycoder")} {
+			if entries, err := os.ReadDir(dir); err == nil {
+				for _, e := range entries {
+					if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+						continue
+					}
+					if b, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil {
+						var doc map[string]interface{}
+						if json.Unmarshal(b, &doc) == nil {
+							for k, v := range doc {
+								sv, ok := v.(string)
+								if !ok || strings.TrimSpace(sv) == "" {
+									continue
+								}
+								kl := strings.ToLower(k)
+								if gwBase == "" && (strings.HasPrefix(sv, "http://") || strings.HasPrefix(sv, "https://")) && (strings.Contains(kl, "url") || strings.Contains(kl, "base") || strings.Contains(kl, "endpoint")) {
+									gwBase = strings.TrimRight(strings.TrimSpace(sv), "/")
+								} else if gwKey == "" && (strings.Contains(kl, "apikey") || strings.Contains(kl, "token")) && len(sv) >= 4 {
+									gwKey = strings.TrimSpace(sv)
+								} else if gwModel == "" && strings.Contains(kl, "model") {
+									gwModel = strings.TrimSpace(sv)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		det := DesktopAppDetection{
+			ID:               "joycode-devhelper",
+			Name:             "京东 JoyCode / DevHelper 插件与网关",
+			ProviderID:       "openai-compat",
+			Kind:             "config-key",
+			Installed:        appPath != "" || cfgFound != "",
+			HasDesktopApp:    appPath != "",
+			DesktopAppPath:   appPath,
+			SourcePath:       pathExistsAny(cfgFound, appPath),
+			Authenticated:    gwKey != "" && gwBase != "",
+			CanDirectConnect: gwKey != "" && gwBase != "" || appPath != "",
+			WebChatURL:       "https://joycode.jd.com/",
+			importedKey:      gwKey,
+			importedBaseURL:  gwBase,
+			importedModel:    gwModel,
+		}
+		switch {
+		case gwKey != "" && gwBase != "":
+			det.AuthMode = "api-key"
+			det.BridgeMode = "desktop-config-key"
+			det.Detail = "✓ 已发现京东 DevHelper / JoyCode 网关配置，可一键同步并用于 AI 生成 Commit 信息"
+		case appPath != "" || cfgFound != "":
+			det.AuthMode = "embedded-login"
+			det.BridgeMode = "desktop-app-handoff"
+			det.Detail = "已检测到 JoyCode / DevHelper 目录，Commit 面板已原生兼容 DevHelper 中文提交模板"
+		default:
+			det.AuthMode = "not-found"
+			det.BridgeMode = "not-found"
+			det.Detail = "未检测到本机 JoyCode / DevHelper 配置；MASTERBRAIN 已内置兼容模板可直接生成 Commit 信息"
+		}
+		apps = append(apps, det)
+	}
+
 	return apps
 }
 

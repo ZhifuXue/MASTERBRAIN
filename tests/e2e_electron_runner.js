@@ -1611,6 +1611,112 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       }
     });
 
+    // TC-107: JD DevHelper / JoyCode Commit Assistant UI + Deep MySQL Auto-Discovery + DataGrip Structure/MyBatis-Plus/Row Form
+    await step('TC-107', 'JD DevHelper/JoyCode Commit UI, Deep MySQL Auto-Discovery & DataGrip DB Tools', async () => {
+      const apiCall = (urlPath, method = 'GET', body = undefined) =>
+        evalInPage(`(async () => {
+          const opts = { method: ${JSON.stringify(method)}, headers: { 'X-JetLite-Token': window.jetlite?.token || '' } };
+          if (${JSON.stringify(body !== undefined)}) {
+            opts.headers['Content-Type'] = 'application/json';
+            opts.body = ${JSON.stringify(body !== undefined ? JSON.stringify(body) : '')};
+          }
+          const r = await fetch(${JSON.stringify(urlPath)}, opts);
+          const txt = await r.text();
+          try { return txt ? JSON.parse(txt) : null; } catch { return txt; }
+        })()`);
+
+      // 1. DevHelper / JoyCode Commit Style Popover + Type Chip
+      await evalInPage(`document.querySelector('[title*="Git 提交"]')?.click()`);
+      await waitForSelector('[data-testid="git-commit-style-btn"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="git-commit-style-btn"]').click()`);
+      await waitForSelector('[data-testid="git-devhelper-popover"]', 4000);
+      const popText = await evalInPage(`document.querySelector('[data-testid="git-devhelper-popover"]')?.innerText || ''`);
+      if (!popText.includes('DevHelper') || !popText.includes('JoyCode')) {
+        throw new Error(`Expected DevHelper & JoyCode labels in popover, got: ${popText}`);
+      }
+      await evalInPage(`document.querySelector('[data-testid="git-style-opt-devhelper-zh"]').click()`);
+      await sleep(120);
+      await evalInPage(`document.querySelector('[data-testid="git-type-chip-feat"]').click()`);
+      await sleep(120);
+      const afterChip = await evalInPage(`document.querySelector('[data-testid="git-commit-textarea"]')?.value || ''`);
+      if (!afterChip.startsWith('feat: ')) {
+        throw new Error(`Expected feat: prefix inserted by chip, got ${JSON.stringify(afterChip)}`);
+      }
+      await evalInPage(`document.querySelector('[data-testid="git-commit-style-btn"]').click()`);
+
+      // 2. Deep MySQL auto-discovery from application-dev.yml on workspace open + SQLite DataGrip tools
+      const dbWS = path.join(tmpRoot, 'tc107-db-ws');
+      const resDir = path.join(dbWS, 'src', 'main', 'resources');
+      fs.mkdirSync(resDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(resDir, 'application-dev.yml'),
+        `spring:\n  datasource:\n    url: jdbc:mysql://\${MYSQL_HOST:10.99.1.8}:3307/mall_core?useSSL=false\n    username: mall_u\n    password: "Mall@2026"\n`
+      );
+      const sqFile = path.join(dbWS, 'orders_e2e.db');
+      await apiCall('/api/workspace/open', 'POST', { path: dbWS });
+      const conns = await apiCall('/api/db/connections');
+      const mallConn = (conns || []).find((c) => c.driver === 'mysql' && c.host === '10.99.1.8' && c.port === 3307 && c.database === 'mall_core' && c.username === 'mall_u');
+      if (!mallConn) {
+        throw new Error(`Expected mall_core MySQL auto-discovered on workspace open, got: ${JSON.stringify(conns)}`);
+      }
+
+      // Seed a SQLite table for Structure, MyBatis-Plus codegen, and Visual Insert Row form checks
+      const savedSQ = await apiCall('/api/db/connections', 'POST', { name: 'TC107 SQLite', driver: 'sqlite', database: sqFile });
+      await apiCall('/api/db/query', 'POST', {
+        connectionId: savedSQ.id,
+        query: "CREATE TABLE t_items (id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT NOT NULL, price REAL); CREATE UNIQUE INDEX idx_items_sku ON t_items(sku); INSERT INTO t_items(sku, price) VALUES ('SKU-01', 12.5);",
+      });
+
+      // Open Database Panel, refresh, select TC107 SQLite, click t_items
+      await evalInPage(`(() => {
+        const dbBtn = document.querySelector('[title*="Database Client"]') || Array.from(document.querySelectorAll('.ide-rail-right .rail-btn')).find(b => b.textContent && b.textContent.includes('数据'));
+        if (dbBtn && !dbBtn.classList.contains('active')) dbBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="db-scan-project-btn"]', 6000);
+
+      // Test multi-line YAML paste via Radar -> Edit or New Connection
+      await evalInPage(`document.querySelector('[data-testid="db-scan-project-btn"]').click()`);
+      await waitForSelector('[data-testid="db-scan-modal"]', 5000);
+      const scanText = await evalInPage(`document.querySelector('[data-testid="db-scan-modal"]')?.innerText || ''`);
+      if (!scanText.includes('mall_core') || !scanText.includes('application-dev.yml')) {
+        throw new Error(`Expected scan modal to list mall_core and source application-dev.yml, got: ${scanText}`);
+      }
+      await evalInPage(`document.querySelector('[data-testid="db-scan-modal"] .panel-header button')?.click()`);
+      await sleep(150);
+
+      // Select TC107 SQLite connection
+      await evalInPage(`(() => {
+        const sel = document.querySelector('[data-testid="db-active-conn-select"]');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+        setter.call(sel, ${JSON.stringify(savedSQ.id)});
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await waitForSelector('[data-testid="db-table-row"][data-table-name="t_items"]', 6000);
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="t_items"]').click()`);
+      await waitForSelector('[data-testid="db-view-structure-tab"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-view-structure-tab"]').click()`);
+      await waitForSelector('[data-testid="db-structure-view"]', 4000);
+      const stText = await evalInPage(`document.querySelector('[data-testid="db-structure-view"]')?.innerText || ''`);
+      if (!stText.includes('idx_items_sku') || !stText.includes('sku')) {
+        throw new Error(`Expected idx_items_sku index & sku column in Structure view, got: ${stText}`);
+      }
+
+      // Open MyBatis-Plus code generator
+      await evalInPage(`document.querySelector('[data-testid="db-toolbar-gen-entity-btn"]').click()`);
+      await waitForSelector('[data-testid="db-gen-modal"]', 5000);
+      const genText = await evalInPage(`document.querySelector('[data-testid="db-gen-modal"] pre')?.innerText || ''`);
+      if (!genText.includes('@TableName("t_items")')) {
+        throw new Error(`Expected @TableName("t_items") in MyBatis-Plus generator, got: ${genText}`);
+      }
+      await evalInPage(`document.querySelector('[data-testid="db-gen-modal"] .panel-header button:last-child')?.click()`);
+      await sleep(120);
+
+      // Open Visual Form Insert Row modal
+      await evalInPage(`document.querySelector('[data-testid="db-toolbar-insert-btn"]').click()`);
+      await waitForSelector('[data-testid="db-row-form-modal"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-row-form-modal"] .panel-header button')?.click()`);
+    });
+
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {
       await evalInPage(`document.querySelector('[data-testid="status-mem-indicator"]').click()`);

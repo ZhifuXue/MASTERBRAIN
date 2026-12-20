@@ -2,19 +2,21 @@ package db
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
+	"html"
 	"io/fs"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
 type DiscoveredDatasource struct {
-	Source string           `json:"source"` // e.g. "application.yml", ".env", "docker-compose.yml", "SQLite File"
+	Source string           `json:"source"` // e.g. "src/main/resources/application-dev.yml [master]"
 	Config ConnectionConfig `json:"config"`
 }
 
@@ -39,19 +41,24 @@ type SQLSafetyReport struct {
 }
 
 var (
-	reJDBCURL    = regexp.MustCompile(`jdbc:(postgresql|postgres|mysql|mariadb|sqlite):([^\s"'` + "`" + `]+)`)
-	reURIURL     = regexp.MustCompile(`(?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|mariadb(?:\+\w+)?|sqlite|rediss?|elasticsearch|es)://[^\s"'` + "`" + `]+`)
-	reSQLiteFile = regexp.MustCompile(`sqlite:///([^\s"'` + "`" + `]+)`)
-	rePropUser   = regexp.MustCompile(`(?im)(?:spring\.datasource\.username|username|db_user|postgres_user|mysql_user)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
-	rePropPass   = regexp.MustCompile(`(?im)(?:spring\.datasource\.password|password|db_pass(?:word)?|postgres_password|mysql_password|mysql_root_password)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
-	reRedisHost  = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.host|redis_host)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
-	reRedisPort  = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.port|redis_port)\s*[:=]\s*["']?(\d+)["']?`)
-	reRedisPass  = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.password|redis_password)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
-	reRedisDB    = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.database|redis_db)\s*[:=]\s*["']?(\d+)["']?`)
-	reESURI      = regexp.MustCompile(`(?im)(?:spring\.elasticsearch\.uris|elasticsearch_url|es_url|opensearch_url)\s*[:=]\s*["']?(https?://[^\s"'#,]+)["']?`)
-	reSkipDirs   = map[string]bool{
+	rePlaceholderRef = regexp.MustCompile(`\$\{([A-Za-z0-9_.\-]+)(?::-?([^}]*))?\}`)
+	reMavenAtRef     = regexp.MustCompile(`@([A-Za-z0-9_.\-]+)@`)
+	rePropUser       = regexp.MustCompile(`(?im)(?:spring\.datasource(?:\.[\w.-]+)?\.username|jdbc[._-]?user(?:name)?|username|db_user|postgres_user|mysql_user)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
+	rePropPass       = regexp.MustCompile(`(?im)(?:spring\.datasource(?:\.[\w.-]+)?\.password|jdbc[._-]?(?:pass(?:word)?|pwd)|password|db_pass(?:word)?|postgres_password|mysql_password|mysql_root_password)\s*[:=]\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))`)
+	reRedisHost      = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.host|redis_host)\s*[:=]\s*["']?([^\s"'#]+)["']?`)
+	reRedisPort      = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.port|redis_port)\s*[:=]\s*["']?(\d+)["']?`)
+	reRedisPass      = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.password|redis_password)\s*[:=]\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))`)
+	reRedisDB        = regexp.MustCompile(`(?im)(?:spring\.(?:data\.)?redis\.database|redis_db)\s*[:=]\s*["']?(\d+)["']?`)
+	reESURI          = regexp.MustCompile(`(?im)(?:spring\.elasticsearch\.uris|elasticsearch_url|es_url|opensearch_url)\s*[:=]\s*["']?(https?://[^\s"'#,]+)["']?`)
+	reXMLPropTag     = regexp.MustCompile(`(?is)<(?:property|parameter)\b[^>]*>`)
+	reXMLAttrName    = regexp.MustCompile(`(?i)\bname=["']([^"']+)["']`)
+	reXMLAttrVal     = regexp.MustCompile(`(?i)\bvalue=["']([^"']*)["']`)
+	reDjangoEngine   = regexp.MustCompile(`(?i)['"]ENGINE['"]\s*:\s*['"]([^'"]+)['"]`)
+	reDjangoField    = regexp.MustCompile(`(?i)['"](NAME|USER|PASSWORD|HOST|PORT)['"]\s*:\s*['"]?([^'",}\r\n]+)['"]?`)
+	reSkipDirs       = map[string]bool{
 		".git": true, "node_modules": true, "target": true, "dist": true,
-		"build": true, ".venv": true, "venv": true, "__pycache__": true, ".idea": true,
+		"build": true, "out": true, "vendor": true, ".gradle": true, ".m2": true,
+		".venv": true, "venv": true, "__pycache__": true, ".idea": true, ".next": true,
 	}
 )
 
@@ -72,54 +79,439 @@ func driverPriority(drv string) int {
 	}
 }
 
-// AutoDiscoverProject scans a workspace for Spring Boot configs, .env files,
-// docker-compose services, and local SQLite files to build zero-friction DB connections
-// (MySQL, Redis, Elasticsearch, PostgreSQL, SQLite — ordered with MySQL first).
+func isCandidateConfigFile(rel, name, lower, ext string) (isCandidate bool, isCompose bool, isXML bool, isYAML bool, isProps bool, isEnv bool) {
+	if ext == ".yml" || ext == ".yaml" {
+		if strings.Contains(lower, "lock") || strings.Contains(rel, ".github/") || strings.Contains(rel, ".gitlab") {
+			return false, false, false, false, false, false
+		}
+		isCompose = strings.Contains(lower, "compose")
+		isYAML = true
+		return true, isCompose, false, true, false, false
+	}
+	if ext == ".properties" {
+		if strings.Contains(lower, "messages") || strings.Contains(lower, "i18n") || strings.Contains(lower, "log4j") || strings.Contains(lower, "wrapper") || strings.Contains(lower, "gradle-wrapper") {
+			return false, false, false, false, false, false
+		}
+		return true, false, false, false, true, false
+	}
+	if lower == ".env" || strings.HasPrefix(lower, ".env.") {
+		return true, false, false, false, true, true
+	}
+	if ext == ".xml" {
+		if lower == "pom.xml" || strings.Contains(lower, "spring") || strings.Contains(lower, "context") ||
+			strings.Contains(lower, "mybatis") || strings.Contains(lower, "datasource") ||
+			strings.Contains(lower, "dao") || strings.Contains(lower, "persistence") ||
+			strings.Contains(lower, "hibernate") || strings.Contains(lower, "druid") ||
+			strings.Contains(lower, "db") || strings.Contains(lower, "jdbc") || strings.Contains(lower, "config") {
+			return true, false, true, false, false, false
+		}
+		return false, false, false, false, false, false
+	}
+	if ext == ".toml" || ext == ".ini" || ext == ".cnf" || ext == ".conf" {
+		return true, false, false, false, true, false
+	}
+	if lower == "settings.py" || lower == "config.py" || lower == "database.py" || lower == "schema.prisma" ||
+		strings.HasPrefix(lower, "ormconfig") || strings.HasPrefix(lower, "appsettings") ||
+		lower == "database.json" || lower == "config.json" || strings.HasPrefix(lower, "datasource.") ||
+		strings.HasPrefix(lower, "knexfile.") {
+		return true, false, false, false, false, false
+	}
+	return false, false, false, false, false, false
+}
+
+func resolveVarsWithMap(input string, vars map[string]string) string {
+	s := input
+	for pass := 0; pass < 4; pass++ {
+		next := rePlaceholderRef.ReplaceAllStringFunc(s, func(tok string) string {
+			m := rePlaceholderRef.FindStringSubmatch(tok)
+			if len(m) < 2 {
+				return tok
+			}
+			key := m[1]
+			defVal := ""
+			if len(m) >= 3 {
+				defVal = m[2]
+			}
+			if v, ok := vars[key]; ok && strings.TrimSpace(v) != "" && !strings.Contains(v, "${"+key+"}") {
+				return v
+			}
+			if v, ok := vars[strings.ToLower(key)]; ok && strings.TrimSpace(v) != "" && !strings.Contains(v, "${"+key+"}") {
+				return v
+			}
+			if env := os.Getenv(key); env != "" {
+				return env
+			}
+			if defVal != "" {
+				return defVal
+			}
+			return tok
+		})
+		next = reMavenAtRef.ReplaceAllStringFunc(next, func(tok string) string {
+			m := reMavenAtRef.FindStringSubmatch(tok)
+			if len(m) < 2 {
+				return tok
+			}
+			key := m[1]
+			if v, ok := vars[key]; ok && v != "" {
+				return v
+			}
+			if v, ok := vars[strings.ToLower(key)]; ok && v != "" {
+				return v
+			}
+			return tok
+		})
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
+}
+
+func stripYAMLQuotes(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 {
+		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
+			return s[1 : len(s)-1]
+		}
+	}
+	return s
+}
+
+func stripInlineYAMLComment(val string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+		} else if c == '"' && !inSingle && (i == 0 || val[i-1] != '\\') {
+			inDouble = !inDouble
+		} else if c == '#' && !inSingle && !inDouble {
+			if i == 0 || val[i-1] == ' ' || val[i-1] == '\t' {
+				return strings.TrimSpace(val[:i])
+			}
+		}
+	}
+	return strings.TrimSpace(val)
+}
+
+// flattenSimpleYAML parses multi-document Spring/application YAML files with indentation tracking
+// and returns flat dot-keys (e.g. "spring.datasource.druid.master.url" -> "jdbc:mysql://...").
+func flattenSimpleYAML(content string) []map[string]string {
+	type frame struct {
+		indent int
+		key    string
+	}
+	docs := []map[string]string{}
+	cur := map[string]string{}
+	var stack []frame
+
+	flushDoc := func() {
+		if len(cur) > 0 {
+			docs = append(docs, cur)
+			cur = map[string]string{}
+		}
+		stack = nil
+	}
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if trimmed == "---" {
+			flushDoc()
+			continue
+		}
+		indent := 0
+		for _, ch := range rawLine {
+			if ch == ' ' {
+				indent++
+			} else if ch == '\t' {
+				indent += 2
+			} else {
+				break
+			}
+		}
+		// Strip list marker "- " gracefully
+		work := trimmed
+		if strings.HasPrefix(work, "- ") {
+			work = strings.TrimSpace(work[2:])
+			indent += 2
+		}
+		colonIdx := strings.Index(work, ":")
+		if colonIdx <= 0 {
+			continue
+		}
+		// Ensure ':' is a YAML key separator (followed by end-of-line or whitespace)
+		if colonIdx+1 < len(work) && work[colonIdx+1] != ' ' && work[colonIdx+1] != '\t' {
+			continue
+		}
+		key := strings.TrimSpace(work[:colonIdx])
+		val := stripInlineYAMLComment(work[colonIdx+1:])
+		for len(stack) > 0 && stack[len(stack)-1].indent >= indent {
+			stack = stack[:len(stack)-1]
+		}
+		stack = append(stack, frame{indent: indent, key: key})
+		if val != "" && val != "|" && val != ">" && val != "|-" && val != ">-" {
+			parts := make([]string, len(stack))
+			for i, f := range stack {
+				parts[i] = f.key
+			}
+			fullKey := strings.Join(parts, ".")
+			cur[fullKey] = stripYAMLQuotes(val)
+		}
+	}
+	flushDoc()
+	return docs
+}
+
+// parseConfigProperties parses .properties / .env / .ini files with \: and \= unescaping.
+func parseConfigProperties(content string) map[string]string {
+	out := map[string]string{}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") || strings.HasPrefix(line, "[") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		sep := -1
+		for i := 0; i < len(line); i++ {
+			if (line[i] == '=' || line[i] == ':') && (i == 0 || line[i-1] != '\\') {
+				sep = i
+				break
+			}
+		}
+		if sep <= 0 {
+			continue
+		}
+		k := unescapeConfigText(strings.TrimSpace(line[:sep]))
+		v := strings.TrimSpace(line[sep+1:])
+		if !strings.HasPrefix(v, `"`) && !strings.HasPrefix(v, `'`) {
+			if h := strings.Index(v, " #"); h >= 0 {
+				v = strings.TrimSpace(v[:h])
+			}
+		}
+		v = stripYAMLQuotes(unescapeConfigText(v))
+		if k != "" {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func parsePomProperties(content string) map[string]string {
+	out := map[string]string{}
+	dec := xml.NewDecoder(strings.NewReader(content))
+	inProps := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "properties" {
+				inProps = true
+			} else if inProps && len(t.Attr) == 0 {
+				var val string
+				if dec.DecodeElement(&val, &t) == nil && strings.TrimSpace(val) != "" {
+					out[t.Name.Local] = strings.TrimSpace(val)
+				}
+			}
+		case xml.EndElement:
+			if t.Name.Local == "properties" {
+				inProps = false
+			}
+		}
+	}
+	return out
+}
+
+func profileTagFromFilename(name string) string {
+	low := strings.ToLower(name)
+	base := strings.TrimSuffix(low, filepath.Ext(low))
+	for _, pref := range []string{"application-", "bootstrap-", ".env."} {
+		if strings.HasPrefix(base, pref) {
+			return strings.TrimPrefix(base, pref)
+		}
+	}
+	if strings.HasPrefix(low, ".env.") {
+		return strings.TrimPrefix(low, ".env.")
+	}
+	return ""
+}
+
+func aliasTagFromPrefix(prefix string) string {
+	parts := strings.Split(prefix, ".")
+	if len(parts) == 0 {
+		return ""
+	}
+	last := strings.ToLower(parts[len(parts)-1])
+	switch last {
+	case "", "datasource", "hikari", "druid", "dbcp", "dbcp2", "c3p0", "db", "spring", "jdbc", "mysql", "postgres", "postgresql", "redis", "elasticsearch":
+		return ""
+	default:
+		return parts[len(parts)-1]
+	}
+}
+
+func extractMapCreds(kv map[string]string, prefix string) (user, pass string) {
+	look := func(keys ...string) string {
+		for _, k := range keys {
+			if v := strings.TrimSpace(kv[k]); v != "" {
+				return v
+			}
+		}
+		// case-insensitive fallback
+		for mk, mv := range kv {
+			for _, k := range keys {
+				if strings.EqualFold(mk, k) && strings.TrimSpace(mv) != "" {
+					return strings.TrimSpace(mv)
+				}
+			}
+		}
+		return ""
+	}
+	user = look(prefix+".username", prefix+".user", prefix+".hikari.username", prefix+".druid.username")
+	pass = look(prefix+".password", prefix+".pass", prefix+".pwd", prefix+".hikari.password", prefix+".druid.password")
+	// Walk up parent prefix (e.g. spring.datasource.dynamic.datasource.master -> spring.datasource.dynamic.datasource -> spring.datasource)
+	p := prefix
+	for (user == "" || pass == "") && strings.Contains(p, ".") {
+		p = p[:strings.LastIndex(p, ".")]
+		if user == "" {
+			user = look(p+".username", p+".user")
+		}
+		if pass == "" {
+			pass = look(p+".password", p+".pass", p+".pwd")
+		}
+	}
+	return
+}
+
+func formatDiscoveredName(cfg ConnectionConfig, alias, profile, fileBase string) string {
+	drvLabel := "DB"
+	switch normalizeDriver(cfg.Driver) {
+	case "mysql":
+		drvLabel = "MySQL"
+	case "redis":
+		drvLabel = "Redis"
+	case "elasticsearch":
+		drvLabel = "ES"
+	case "postgres":
+		drvLabel = "Postgres"
+	case "sqlite":
+		drvLabel = "SQLite"
+	}
+	tagParts := []string{}
+	if alias != "" {
+		tagParts = append(tagParts, alias)
+	}
+	if profile != "" && !strings.EqualFold(profile, alias) {
+		tagParts = append(tagParts, profile)
+	}
+	tag := ""
+	if len(tagParts) > 0 {
+		tag = " [" + strings.Join(tagParts, " · ") + "]"
+	}
+	if cfg.Driver == "redis" {
+		return fmt.Sprintf("Redis · %s:%d/db%d%s (%s)", cfg.Host, cfg.Port, parseRedisDBIndex(cfg.Database), tag, fileBase)
+	}
+	if cfg.Driver == "elasticsearch" {
+		return fmt.Sprintf("Elasticsearch · %s:%d%s (%s)", cfg.Host, cfg.Port, tag, fileBase)
+	}
+	if cfg.Database != "" {
+		return fmt.Sprintf("%s%s (%s · %s)", cfg.Database, tag, drvLabel, fileBase)
+	}
+	return fmt.Sprintf("%s:%d%s (%s · %s)", cfg.Host, cfg.Port, tag, drvLabel, fileBase)
+}
+
+// AutoDiscoverProject performs a 2-phase deep workspace scan across multi-module Maven/Spring Boot
+// YAML/properties/XML configs, .env*, docker-compose*, Python settings, JSON/TOML/INI, and SQLite files
+// with placeholder resolution (${VAR:default}, ${pom.prop}, @prop@) and MySQL-first sorting.
 func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]DiscoveredDatasource, error) {
 	if strings.TrimSpace(workspaceRoot) == "" {
 		return []DiscoveredDatasource{}, nil
 	}
+
+	type scannedFile struct {
+		path      string
+		rel       string
+		name      string
+		lower     string
+		ext       string
+		content   string
+		isCompose bool
+		isXML     bool
+		isYAML    bool
+		isProps   bool
+		isEnv     bool
+	}
+	var candidates []scannedFile
+	globalVars := map[string]string{}
 	var found []DiscoveredDatasource
 	seen := map[string]bool{}
+
 	addUnique := func(source string, cfg ConnectionConfig) {
 		cfg.Driver = normalizeDriver(cfg.Driver)
 		if cfg.Driver == "" {
 			return
 		}
-		if cfg.Driver != "redis" && cfg.Driver != "elasticsearch" && cfg.Database == "" {
+		if cfg.Driver == "sqlite" && cfg.Database == "" {
+			return
+		}
+		if cfg.Driver != "sqlite" && cfg.Host == "" {
 			return
 		}
 		if cfg.Port == 0 {
 			cfg.Port = defaultPortForDriver(cfg.Driver)
 		}
-		key := fmt.Sprintf("%s|%s|%d|%s", cfg.Driver, cfg.Host, cfg.Port, cfg.Database)
+		if cfg.Source == "" {
+			cfg.Source = source
+		}
+		key := fmt.Sprintf("%s|%s|%d|%s", cfg.Driver, strings.ToLower(cfg.Host), cfg.Port, strings.ToLower(cfg.Database))
 		if seen[key] {
+			// Enrich existing entry if newly found entry carries password or non-default username
+			for i := range found {
+				ek := fmt.Sprintf("%s|%s|%d|%s", found[i].Config.Driver, strings.ToLower(found[i].Config.Host), found[i].Config.Port, strings.ToLower(found[i].Config.Database))
+				if ek == key {
+					if found[i].Config.Password == "" && cfg.Password != "" {
+						found[i].Config.Password = cfg.Password
+					}
+					if (found[i].Config.Username == "" || found[i].Config.Username == "root") && cfg.Username != "" && cfg.Username != "root" {
+						found[i].Config.Username = cfg.Username
+					}
+					break
+				}
+			}
 			return
 		}
 		seen[key] = true
 		found = append(found, DiscoveredDatasource{Source: source, Config: cfg})
 	}
 
+	// Phase 1: Walk workspace (depth <= 12) and collect candidate configs + global variable maps
 	_ = filepath.WalkDir(workspaceRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		rel, _ := filepath.Rel(workspaceRoot, path)
-		depth := strings.Count(rel, string(os.PathSeparator))
+		rel = filepath.ToSlash(rel)
+		depth := strings.Count(rel, "/")
 		if d.IsDir() {
-			if reSkipDirs[d.Name()] || depth > 5 {
+			if reSkipDirs[d.Name()] || depth > 12 {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if len(found) >= 30 {
+		if len(candidates) >= 250 {
 			return filepath.SkipAll
 		}
 		name := d.Name()
 		lower := strings.ToLower(name)
 		ext := strings.ToLower(filepath.Ext(name))
 
-		// 1. Local SQLite database files
+		// Local SQLite files
 		if ext == ".db" || ext == ".sqlite" || ext == ".sqlite3" {
 			info, err := d.Info()
 			if err == nil && info.Size() < 512*1024*1024 {
@@ -127,22 +519,18 @@ func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]Di
 					Name:     strings.TrimSuffix(name, ext) + " (SQLite)",
 					Driver:   "sqlite",
 					Database: path,
+					Source:   rel,
 				})
 			}
 			return nil
 		}
 
-		// 2. Config files: application*.yml/yaml/properties, .env*, docker-compose*.yml, settings.py
-		isSpringCfg := strings.HasPrefix(lower, "application") && (ext == ".properties" || ext == ".yml" || ext == ".yaml")
-		isEnvFile := lower == ".env" || strings.HasPrefix(lower, ".env.")
-		isCompose := strings.Contains(lower, "compose") && (ext == ".yml" || ext == ".yaml")
-		isPySettings := lower == "settings.py" || lower == "config.py" || lower == "database.py"
-		if !isSpringCfg && !isEnvFile && !isCompose && !isPySettings {
+		isCand, isCompose, isXML, isYAML, isProps, isEnv := isCandidateConfigFile(rel, name, lower, ext)
+		if !isCand {
 			return nil
 		}
-
 		info, err := d.Info()
-		if err != nil || info.Size() > 512*1024 {
+		if err != nil || info.Size() > 1024*1024 {
 			return nil
 		}
 		rawBytes, err := os.ReadFile(path)
@@ -150,105 +538,359 @@ func (m *Manager) AutoDiscoverProject(workspaceRoot string, autoSave bool) ([]Di
 			return nil
 		}
 		content := string(rawBytes)
-		fallbackUser := firstSubmatch(rePropUser, content)
-		fallbackPass := firstSubmatch(rePropPass, content)
+		candidates = append(candidates, scannedFile{
+			path: path, rel: rel, name: name, lower: lower, ext: ext,
+			content: content, isCompose: isCompose, isXML: isXML, isYAML: isYAML, isProps: isProps, isEnv: isEnv,
+		})
 
-		// Parse JDBC URLs
-		for _, match := range reJDBCURL.FindAllStringSubmatch(content, -1) {
-			cfg := parseJDBC(match[1], match[2], workspaceRoot, rel)
-			if cfg.Username == "" && fallbackUser != "" && !strings.HasPrefix(fallbackUser, "${") {
-				cfg.Username = fallbackUser
-			}
-			if cfg.Password == "" && fallbackPass != "" && !strings.HasPrefix(fallbackPass, "${") {
-				cfg.Password = fallbackPass
-			}
-			addUnique(rel, cfg)
-		}
-
-		// Parse standard DB URIs (DATABASE_URL, REDIS_URL, ELASTICSEARCH_URL, SQLALCHEMY_DATABASE_URI, etc.)
-		for _, uri := range reURIURL.FindAllString(content, -1) {
-			if cfg, ok := parseDBURI(uri, workspaceRoot, rel); ok {
-				addUnique(rel, cfg)
-			}
-		}
-
-		// Parse Spring / .env Redis host/port/password keys
-		if rHost := firstSubmatch(reRedisHost, content); rHost != "" && !strings.HasPrefix(rHost, "${") {
-			rPort := 6379
-			if rp := firstSubmatch(reRedisPort, content); rp != "" {
-				if p, err := strconv.Atoi(rp); err == nil {
-					rPort = p
+		// Seed global variables from pom.xml, .env*, and base application/bootstrap configs
+		if lower == "pom.xml" {
+			for k, v := range parsePomProperties(content) {
+				if !strings.Contains(v, "${") {
+					globalVars[k] = v
+					globalVars[strings.ToLower(k)] = v
 				}
 			}
-			rPass := firstSubmatch(reRedisPass, content)
-			if strings.HasPrefix(rPass, "${") {
-				rPass = ""
+		} else if isEnv || (isProps && (strings.HasPrefix(lower, "application") || strings.HasPrefix(lower, "bootstrap") || strings.Contains(lower, "db") || strings.Contains(lower, "jdbc"))) {
+			for k, v := range parseConfigProperties(content) {
+				if !strings.Contains(v, "${") {
+					globalVars[k] = v
+					globalVars[strings.ToLower(k)] = v
+				}
 			}
-			rDB := nonEmpty(firstSubmatch(reRedisDB, content), "0")
-			addUnique(rel, ConnectionConfig{
-				Name:     fmt.Sprintf("Redis · %s:%d (%s)", rHost, rPort, name),
-				Driver:   "redis",
-				Host:     rHost,
-				Port:     rPort,
-				Database: rDB,
-				Password: rPass,
-			})
-		}
-
-		// Parse Spring / .env Elasticsearch URIs
-		for _, mES := range reESURI.FindAllStringSubmatch(content, -1) {
-			if cfg, err := ParseConnectionURL(mES[1]); err == nil && cfg.Driver == "elasticsearch" {
-				cfg.Name = fmt.Sprintf("Elasticsearch · %s:%d (%s)", cfg.Host, cfg.Port, name)
-				addUnique(rel, *cfg)
-			}
-		}
-
-		// Parse sqlite:///relative_or_abs
-		for _, m2 := range reSQLiteFile.FindAllStringSubmatch(content, -1) {
-			dbPath := m2[1]
-			if !filepath.IsAbs(dbPath) {
-				dbPath = filepath.Join(workspaceRoot, dbPath)
-			}
-			addUnique(rel, ConnectionConfig{
-				Name:     filepath.Base(dbPath) + " (" + name + ")",
-				Driver:   "sqlite",
-				Database: dbPath,
-			})
-		}
-
-		// Parse docker-compose mysql/redis/elasticsearch/postgres blocks
-		if isCompose {
-			for _, cfg := range parseDockerComposeDBs(content) {
-				addUnique(rel, cfg)
+		} else if isYAML && (lower == "application.yml" || lower == "application.yaml" || lower == "bootstrap.yml" || lower == "bootstrap.yaml") {
+			for _, doc := range flattenSimpleYAML(content) {
+				for k, v := range doc {
+					if !strings.Contains(v, "${") {
+						globalVars[k] = v
+						globalVars[strings.ToLower(k)] = v
+					}
+				}
 			}
 		}
 		return nil
 	})
 
-	// Always sort with MySQL #1, then Redis, Elasticsearch, PostgreSQL, SQLite
-	for i := 0; i < len(found); i++ {
-		for j := i + 1; j < len(found); j++ {
-			if driverPriority(found[j].Config.Driver) < driverPriority(found[i].Config.Driver) {
-				found[i], found[j] = found[j], found[i]
+	// Phase 2: Deep extraction across every candidate config
+	for _, sf := range candidates {
+		if len(found) >= 80 {
+			break
+		}
+		profile := profileTagFromFilename(sf.name)
+
+		// Build merged variable context (global + local file)
+		localVars := map[string]string{}
+		for k, v := range globalVars {
+			localVars[k] = v
+		}
+		var docMaps []map[string]string
+		if sf.isYAML {
+			docMaps = flattenSimpleYAML(sf.content)
+			for _, dm := range docMaps {
+				for k, v := range dm {
+					if !strings.Contains(v, "${") {
+						localVars[k] = v
+						localVars[strings.ToLower(k)] = v
+					}
+				}
+			}
+		} else if sf.isProps {
+			pm := parseConfigProperties(sf.content)
+			docMaps = []map[string]string{pm}
+			for k, v := range pm {
+				if !strings.Contains(v, "${") {
+					localVars[k] = v
+					localVars[strings.ToLower(k)] = v
+				}
+			}
+		}
+
+		// 2a. Structured YAML / Properties multi-datasource extraction (Druid / Hikari / Dynamic / ShardingSphere)
+		urlKeys := map[string]bool{"url": true, "jdbc-url": true, "jdbcurl": true, "jdbc_url": true, "uri": true, "dsn": true, "database_url": true, "sqlalchemy_database_uri": true, "jdbc.url": true}
+		for _, dm := range docMaps {
+			docProfile := profile
+			if sp := dm["spring.config.activate.on-profile"]; sp != "" {
+				docProfile = sp
+			} else if sp := dm["spring.profiles"]; sp != "" {
+				docProfile = sp
+			}
+			keys := make([]string, 0, len(dm))
+			for k := range dm {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+
+			for _, k := range keys {
+				kl := strings.ToLower(k)
+				lastDot := strings.LastIndex(k, ".")
+				leaf := kl
+				prefix := ""
+				if lastDot >= 0 {
+					leaf = kl[lastDot+1:]
+					prefix = k[:lastDot]
+				}
+				if !urlKeys[leaf] && !strings.HasSuffix(kl, ".jdbc-url") && !strings.HasSuffix(kl, ".jdbcurl") && !strings.HasSuffix(kl, ".jdbc_url") && !strings.HasSuffix(kl, ".database.url") {
+					continue
+				}
+				rawVal := strings.TrimSpace(resolveVarsWithMap(dm[k], localVars))
+				if rawVal == "" {
+					continue
+				}
+				// Ensure value looks like a DB URL
+				if !strings.Contains(strings.ToLower(rawVal), "jdbc:") && !strings.Contains(rawVal, "://") && !strings.Contains(rawVal, "@tcp(") {
+					continue
+				}
+				cfg, err := ParseConnectionURL(rawVal)
+				if err != nil || cfg == nil {
+					continue
+				}
+				u, p := extractMapCreds(dm, prefix)
+				u = strings.TrimSpace(resolveVarsWithMap(u, localVars))
+				p = strings.TrimSpace(resolveVarsWithMap(p, localVars))
+				if u != "" && !strings.HasPrefix(u, "${") {
+					cfg.Username = u
+				}
+				if p != "" && !strings.HasPrefix(p, "${") {
+					cfg.Password = p
+				}
+				alias := aliasTagFromPrefix(prefix)
+				srcLabel := sf.rel
+				if alias != "" {
+					srcLabel = fmt.Sprintf("%s [%s]", sf.rel, alias)
+				}
+				cfg.Source = srcLabel
+				cfg.Name = formatDiscoveredName(*cfg, alias, docProfile, sf.name)
+				addUnique(srcLabel, *cfg)
+			}
+
+			// 2b. Decomposed host/port/database/user/password blocks (MYSQL_HOST, DB_HOST, mysql.host, etc.)
+			extractDecomposed := func(drv string, hostKeys, portKeys, dbKeys, userKeys, passKeys []string, alias string) {
+				look := func(cands []string) string {
+					for _, ck := range cands {
+						for mk, mv := range dm {
+							if strings.EqualFold(mk, ck) {
+								v := strings.TrimSpace(resolveVarsWithMap(mv, localVars))
+								if v != "" && !strings.HasPrefix(v, "${") {
+									return v
+								}
+							}
+						}
+					}
+					return ""
+				}
+				host := look(hostKeys)
+				dbName := look(dbKeys)
+				if host == "" && (drv != "mysql" || dbName == "") {
+					return
+				}
+				if host == "" {
+					host = "127.0.0.1"
+				}
+				port := defaultPortForDriver(drv)
+				if ps := look(portKeys); ps != "" {
+					if pn, err := strconv.Atoi(ps); err == nil && pn > 0 {
+						port = pn
+					}
+				}
+				user := look(userKeys)
+				if user == "" && drv == "mysql" {
+					user = "root"
+				}
+				pass := look(passKeys)
+				if drv == "redis" && dbName == "" {
+					dbName = "0"
+				}
+				cfg := ConnectionConfig{
+					Driver:   drv,
+					Host:     host,
+					Port:     port,
+					Database: dbName,
+					Username: user,
+					Password: pass,
+					Source:   sf.rel,
+				}
+				cfg.Name = formatDiscoveredName(cfg, alias, docProfile, sf.name)
+				addUnique(sf.rel, cfg)
+			}
+
+			extractDecomposed("mysql",
+				[]string{"MYSQL_HOST", "MARIADB_HOST", "DB_HOST", "DATABASE_HOST", "mysql.host", "db.host"},
+				[]string{"MYSQL_PORT", "MARIADB_PORT", "DB_PORT", "DATABASE_PORT", "mysql.port", "db.port"},
+				[]string{"MYSQL_DATABASE", "MYSQL_DB", "MARIADB_DATABASE", "DB_DATABASE", "DB_NAME", "DATABASE_NAME", "mysql.database", "mysql.db", "db.database", "db.name"},
+				[]string{"MYSQL_USER", "MYSQL_USERNAME", "DB_USER", "DB_USERNAME", "DATABASE_USER", "mysql.username", "mysql.user", "db.username", "db.user"},
+				[]string{"MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "DB_PASSWORD", "DB_PASS", "DATABASE_PASSWORD", "mysql.password", "db.password"},
+				"",
+			)
+			extractDecomposed("redis",
+				[]string{"spring.data.redis.host", "spring.redis.host", "REDIS_HOST", "redis.host"},
+				[]string{"spring.data.redis.port", "spring.redis.port", "REDIS_PORT", "redis.port"},
+				[]string{"spring.data.redis.database", "spring.redis.database", "REDIS_DB", "redis.database"},
+				[]string{"spring.data.redis.username", "spring.redis.username", "REDIS_USER", "REDIS_USERNAME"},
+				[]string{"spring.data.redis.password", "spring.redis.password", "REDIS_PASSWORD", "redis.password"},
+				"",
+			)
+		}
+
+		// 2c. XML <property name="url" value="..."/> sibling pairing
+		if sf.isXML {
+			resolvedXML := resolveVarsWithMap(html.UnescapeString(sf.content), localVars)
+			var xmlUser, xmlPass string
+			var xmlURLs []string
+			for _, tag := range reXMLPropTag.FindAllString(resolvedXML, -1) {
+				nm := reXMLAttrName.FindStringSubmatch(tag)
+				vm := reXMLAttrVal.FindStringSubmatch(tag)
+				if len(nm) < 2 || len(vm) < 2 {
+					continue
+				}
+				k := strings.ToLower(strings.TrimSpace(nm[1]))
+				v := strings.TrimSpace(vm[1])
+				switch {
+				case strings.Contains(k, "url") && (strings.Contains(v, "jdbc:") || strings.Contains(v, "://")):
+					xmlURLs = append(xmlURLs, v)
+				case xmlUser == "" && (k == "username" || k == "user" || strings.HasSuffix(k, ".username") || strings.HasSuffix(k, ".user")):
+					if !strings.HasPrefix(v, "${") {
+						xmlUser = v
+					}
+				case xmlPass == "" && (k == "password" || k == "pass" || k == "pwd" || strings.HasSuffix(k, ".password")):
+					if !strings.HasPrefix(v, "${") {
+						xmlPass = v
+					}
+				}
+			}
+			for _, u := range xmlURLs {
+				if cfg, err := ParseConnectionURL(u); err == nil && cfg != nil {
+					if xmlUser != "" {
+						cfg.Username = xmlUser
+					}
+					if xmlPass != "" && cfg.Password == "" {
+						cfg.Password = xmlPass
+					}
+					cfg.Source = sf.rel
+					cfg.Name = formatDiscoveredName(*cfg, "", profile, sf.name)
+					addUnique(sf.rel, *cfg)
+				}
+			}
+		}
+
+		// 2d. Django DATABASES dict detection in settings.py
+		if sf.lower == "settings.py" && reDjangoEngine.MatchString(sf.content) {
+			eng := strings.ToLower(firstSubmatch(reDjangoEngine, sf.content))
+			drv := ""
+			switch {
+			case strings.Contains(eng, "mysql"):
+				drv = "mysql"
+			case strings.Contains(eng, "postgres"):
+				drv = "postgres"
+			case strings.Contains(eng, "sqlite"):
+				drv = "sqlite"
+			}
+			if drv != "" {
+				fields := map[string]string{}
+				for _, m := range reDjangoField.FindAllStringSubmatch(sf.content, -1) {
+					fields[strings.ToUpper(m[1])] = strings.TrimSpace(m[2])
+				}
+				dbName := fields["NAME"]
+				if drv == "sqlite" && dbName != "" {
+					if !filepath.IsAbs(dbName) {
+						dbName = filepath.Join(workspaceRoot, dbName)
+					}
+					addUnique(sf.rel, ConnectionConfig{Name: filepath.Base(dbName) + " (Django · " + sf.name + ")", Driver: "sqlite", Database: dbName, Source: sf.rel})
+				} else if drv != "sqlite" && (fields["HOST"] != "" || dbName != "") {
+					port := defaultPortForDriver(drv)
+					if p, err := strconv.Atoi(fields["PORT"]); err == nil && p > 0 {
+						port = p
+					}
+					cfg := ConnectionConfig{
+						Driver:   drv,
+						Host:     nonEmpty(fields["HOST"], "127.0.0.1"),
+						Port:     port,
+						Database: dbName,
+						Username: fields["USER"],
+						Password: fields["PASSWORD"],
+						Source:   sf.rel,
+					}
+					cfg.Name = formatDiscoveredName(cfg, "django", "", sf.name)
+					addUnique(sf.rel, cfg)
+				}
+			}
+		}
+
+		// 2e. Fallback raw URL scan (catches any inline JDBC URL, URI, Go DSN, Spring ES URI, or Redis keys)
+		resolvedContent := resolveVarsWithMap(unescapeConfigText(sf.content), localVars)
+		fallbackUser := firstSubmatch(rePropUser, resolvedContent)
+		fallbackPass := ""
+		if pm := rePropPass.FindStringSubmatch(resolvedContent); len(pm) > 1 {
+			fallbackPass = strings.TrimSpace(firstNonEmptyCapture(pm))
+		}
+		for _, match := range reEmbeddedConnURL.FindAllString(resolvedContent, -1) {
+			cfg, err := ParseConnectionURL(match)
+			if err != nil || cfg == nil {
+				continue
+			}
+			if (cfg.Username == "" || (cfg.Driver == "mysql" && cfg.Username == "root")) && fallbackUser != "" && !strings.HasPrefix(fallbackUser, "${") {
+				cfg.Username = fallbackUser
+			}
+			if cfg.Password == "" && fallbackPass != "" && !strings.HasPrefix(fallbackPass, "${") {
+				cfg.Password = fallbackPass
+			}
+			if cfg.Driver == "sqlite" && cfg.Database != "" && !filepath.IsAbs(cfg.Database) {
+				cfg.Database = filepath.Join(workspaceRoot, strings.ReplaceAll(cfg.Database, "$PROJECT_DIR$", workspaceRoot))
+			}
+			cfg.Source = sf.rel
+			cfg.Name = formatDiscoveredName(*cfg, "", profile, sf.name)
+			addUnique(sf.rel, *cfg)
+		}
+
+		// Parse Spring / .env Redis host/port/password keys
+		if rHost := firstSubmatch(reRedisHost, resolvedContent); rHost != "" && !strings.HasPrefix(rHost, "${") {
+			rPort := 6379
+			if rp := firstSubmatch(reRedisPort, resolvedContent); rp != "" {
+				if p, err := strconv.Atoi(rp); err == nil {
+					rPort = p
+				}
+			}
+			rPass := ""
+			if pm := reRedisPass.FindStringSubmatch(resolvedContent); len(pm) > 1 {
+				rPass = strings.TrimSpace(firstNonEmptyCapture(pm))
+			}
+			if strings.HasPrefix(rPass, "${") {
+				rPass = ""
+			}
+			rDB := nonEmpty(firstSubmatch(reRedisDB, resolvedContent), "0")
+			cfg := ConnectionConfig{
+				Driver: "redis", Host: rHost, Port: rPort, Database: rDB, Password: rPass, Source: sf.rel,
+			}
+			cfg.Name = formatDiscoveredName(cfg, "", profile, sf.name)
+			addUnique(sf.rel, cfg)
+		}
+
+		// Parse Spring / .env Elasticsearch URIs
+		for _, mES := range reESURI.FindAllStringSubmatch(resolvedContent, -1) {
+			if cfg, err := ParseConnectionURL(mES[1]); err == nil && cfg.Driver == "elasticsearch" {
+				cfg.Source = sf.rel
+				cfg.Name = formatDiscoveredName(*cfg, "", profile, sf.name)
+				addUnique(sf.rel, *cfg)
+			}
+		}
+
+		// Parse docker-compose mysql/redis/elasticsearch/postgres blocks
+		if sf.isCompose {
+			for _, cfg := range parseDockerComposeDBs(resolvedContent) {
+				cfg.Source = sf.rel
+				addUnique(sf.rel, cfg)
 			}
 		}
 	}
 
+	// Always sort with MySQL #1, then Redis, Elasticsearch, PostgreSQL, SQLite
+	sort.SliceStable(found, func(i, j int) bool {
+		return driverPriority(found[i].Config.Driver) < driverPriority(found[j].Config.Driver)
+	})
+
 	if autoSave && len(found) > 0 {
-		existing := m.ListConnections()
-		existsKey := map[string]bool{}
-		for _, c := range existing {
-			k := fmt.Sprintf("%s|%s|%d|%s", normalizeDriver(c.Driver), c.Host, c.Port, c.Database)
-			existsKey[k] = true
-		}
 		for i := range found {
-			c := found[i].Config
-			k := fmt.Sprintf("%s|%s|%d|%s", normalizeDriver(c.Driver), c.Host, c.Port, c.Database)
-			if !existsKey[k] {
-				if saved, err := m.SaveConnection(c); err == nil {
-					found[i].Config = saved
-					existsKey[k] = true
-				}
+			if saved, _, err := m.UpsertImportedConnection(found[i].Config); err == nil {
+				found[i].Config = saved
 			}
 		}
 	}
@@ -262,150 +904,6 @@ func firstSubmatch(re *regexp.Regexp, s string) string {
 		return strings.TrimSpace(m[1])
 	}
 	return ""
-}
-
-func parseJDBC(proto, rest, workspaceRoot, source string) ConnectionConfig {
-	proto = strings.ToLower(proto)
-	switch proto {
-	case "sqlite":
-		dbPath := strings.TrimPrefix(rest, "//")
-		dbPath = strings.ReplaceAll(dbPath, "$PROJECT_DIR$", workspaceRoot)
-		if !filepath.IsAbs(dbPath) {
-			dbPath = filepath.Join(workspaceRoot, dbPath)
-		}
-		return ConnectionConfig{
-			Name:     filepath.Base(dbPath) + " (" + filepath.Base(source) + ")",
-			Driver:   "sqlite",
-			Database: dbPath,
-		}
-	case "postgresql", "postgres":
-		u, err := url.Parse("postgres:" + rest)
-		if err != nil {
-			return ConnectionConfig{}
-		}
-		port := 5432
-		if u.Port() != "" {
-			if p, err := strconv.Atoi(u.Port()); err == nil {
-				port = p
-			}
-		}
-		dbName := strings.TrimPrefix(u.Path, "/")
-		if dbName == "" {
-			dbName = "postgres"
-		}
-		return ConnectionConfig{
-			Name:     dbName + " (Postgres · " + filepath.Base(source) + ")",
-			Driver:   "postgres",
-			Host:     nonEmpty(u.Hostname(), "127.0.0.1"),
-			Port:     port,
-			Database: dbName,
-			SSLMode:  "disable",
-		}
-	case "mysql", "mariadb":
-		u, err := url.Parse("mysql:" + rest)
-		if err != nil {
-			return ConnectionConfig{}
-		}
-		port := 3306
-		if u.Port() != "" {
-			if p, err := strconv.Atoi(u.Port()); err == nil {
-				port = p
-			}
-		}
-		dbName := strings.TrimPrefix(u.Path, "/")
-		if dbName == "" {
-			dbName = "mysql"
-		}
-		return ConnectionConfig{
-			Name:     dbName + " (MySQL · " + filepath.Base(source) + ")",
-			Driver:   "mysql",
-			Host:     nonEmpty(u.Hostname(), "127.0.0.1"),
-			Port:     port,
-			Database: dbName,
-		}
-	}
-	return ConnectionConfig{}
-}
-
-func parseDBURI(raw, workspaceRoot, source string) (ConnectionConfig, bool) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ConnectionConfig{}, false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	baseScheme := strings.Split(scheme, "+")[0]
-	var drv string
-	var defaultPort int
-	sslMode := "disable"
-	switch baseScheme {
-	case "mysql", "mariadb":
-		drv = "mysql"
-		defaultPort = 3306
-	case "redis", "rediss":
-		drv = "redis"
-		defaultPort = 6379
-		if baseScheme == "rediss" {
-			sslMode = "require"
-		}
-	case "elasticsearch", "es", "opensearch":
-		drv = "elasticsearch"
-		defaultPort = 9200
-	case "postgres", "postgresql":
-		drv = "postgres"
-		defaultPort = 5432
-	case "sqlite":
-		p := strings.TrimPrefix(u.Path, "/")
-		if strings.HasPrefix(raw, "sqlite:////") {
-			p = "/" + p
-		} else if p != "" && !filepath.IsAbs(p) {
-			p = filepath.Join(workspaceRoot, p)
-		}
-		if p == "" {
-			return ConnectionConfig{}, false
-		}
-		return ConnectionConfig{
-			Name:     filepath.Base(p) + " (" + filepath.Base(source) + ")",
-			Driver:   "sqlite",
-			Database: p,
-		}, true
-	default:
-		return ConnectionConfig{}, false
-	}
-	port := defaultPort
-	if u.Port() != "" {
-		if p, err := strconv.Atoi(u.Port()); err == nil {
-			port = p
-		}
-	}
-	dbName := strings.TrimPrefix(u.Path, "/")
-	if drv == "redis" && dbName == "" {
-		dbName = "0"
-	} else if drv != "redis" && drv != "elasticsearch" && dbName == "" {
-		return ConnectionConfig{}, false
-	}
-	user := ""
-	pass := ""
-	if u.User != nil {
-		user = u.User.Username()
-		pass, _ = u.User.Password()
-	}
-	host := nonEmpty(u.Hostname(), "127.0.0.1")
-	label := fmt.Sprintf("%s (%s · %s)", nonEmpty(dbName, host), drv, filepath.Base(source))
-	if drv == "redis" {
-		label = fmt.Sprintf("Redis · %s:%d/db%d (%s)", host, port, parseRedisDBIndex(dbName), filepath.Base(source))
-	} else if drv == "elasticsearch" {
-		label = fmt.Sprintf("Elasticsearch · %s:%d (%s)", host, port, filepath.Base(source))
-	}
-	return ConnectionConfig{
-		Name:     label,
-		Driver:   drv,
-		Host:     host,
-		Port:     port,
-		Database: dbName,
-		Username: user,
-		Password: pass,
-		SSLMode:  sslMode,
-	}, true
 }
 
 func parseDockerComposeDBs(content string) []ConnectionConfig {
@@ -505,6 +1003,26 @@ func (m *Manager) GenerateModelCode(id, schema, table, target, pkgName string) (
 		className = "EntityModel"
 	}
 	switch strings.ToLower(target) {
+	case "java-mybatis-plus", "mybatis-plus":
+		if pkgName == "" {
+			pkgName = "com.example.entity"
+		}
+		return GeneratedCode{
+			Target:   "java-mybatis-plus",
+			Language: "java",
+			Filename: className + ".java",
+			Code:     renderJavaMyBatisPlus(pkgName, table, className, cols),
+		}, nil
+	case "mybatis-xml", "mybatis":
+		if pkgName == "" {
+			pkgName = "com.example"
+		}
+		return GeneratedCode{
+			Target:   "mybatis-xml",
+			Language: "xml",
+			Filename: className + "Mapper.xml",
+			Code:     renderMyBatisXMLAndMapper(pkgName, table, className, cols),
+		}, nil
 	case "java-jpa", "java":
 		if pkgName == "" {
 			pkgName = "com.example.entity"
@@ -585,6 +1103,133 @@ func sqlTypeCategory(sqlType string) string {
 	default:
 		return "string"
 	}
+}
+
+func renderJavaMyBatisPlus(pkg, table, className string, cols []ColumnInfo) string {
+	usesBigDecimal, usesDateTime, usesDate := false, false, false
+	for _, c := range cols {
+		switch sqlTypeCategory(c.Type) {
+		case "decimal":
+			usesBigDecimal = true
+		case "datetime":
+			usesDateTime = true
+		case "date":
+			usesDate = true
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString("package " + pkg + ";\n\n")
+	sb.WriteString("import com.baomidou.mybatisplus.annotation.IdType;\n")
+	sb.WriteString("import com.baomidou.mybatisplus.annotation.TableField;\n")
+	sb.WriteString("import com.baomidou.mybatisplus.annotation.TableId;\n")
+	sb.WriteString("import com.baomidou.mybatisplus.annotation.TableName;\n")
+	sb.WriteString("import lombok.Data;\n")
+	if usesBigDecimal {
+		sb.WriteString("import java.math.BigDecimal;\n")
+	}
+	if usesDateTime {
+		sb.WriteString("import java.time.LocalDateTime;\n")
+	}
+	if usesDate {
+		sb.WriteString("import java.time.LocalDate;\n")
+	}
+	sb.WriteString("\n/**\n * " + table + " 实体类\n */\n")
+	sb.WriteString("@Data\n@TableName(\"" + table + "\")\n")
+	sb.WriteString("public class " + className + " {\n\n")
+	for _, c := range cols {
+		if strings.TrimSpace(c.Comment) != "" {
+			sb.WriteString("    /** " + strings.ReplaceAll(c.Comment, "*/", "") + " */\n")
+		}
+		if c.PrimaryKey {
+			idType := "IdType.INPUT"
+			if strings.Contains(strings.ToLower(c.Extra), "auto_increment") || sqlTypeCategory(c.Type) == "int64" || sqlTypeCategory(c.Type) == "int" {
+				idType = "IdType.AUTO"
+			}
+			sb.WriteString(fmt.Sprintf("    @TableId(value = \"%s\", type = %s)\n", c.Name, idType))
+		} else {
+			sb.WriteString(fmt.Sprintf("    @TableField(\"%s\")\n", c.Name))
+		}
+		sb.WriteString(fmt.Sprintf("    private %s %s;\n\n", javaTypeFor(c.Type, c.PrimaryKey), toCamelCase(c.Name)))
+	}
+	sb.WriteString("}\n")
+	return sb.String()
+}
+
+func jdbcTypeFor(sqlType string) string {
+	switch sqlTypeCategory(sqlType) {
+	case "int64":
+		return "BIGINT"
+	case "int":
+		return "INTEGER"
+	case "decimal":
+		return "DECIMAL"
+	case "float":
+		return "DOUBLE"
+	case "bool":
+		return "BIT"
+	case "datetime":
+		return "TIMESTAMP"
+	case "date":
+		return "DATE"
+	case "bytes":
+		return "BLOB"
+	default:
+		return "VARCHAR"
+	}
+}
+
+func renderMyBatisXMLAndMapper(basePkg, table, className string, cols []ColumnInfo) string {
+	entityFQN := basePkg + ".entity." + className
+	mapperFQN := basePkg + ".mapper." + className + "Mapper"
+	pkCol := cols[0]
+	for _, c := range cols {
+		if c.PrimaryKey {
+			pkCol = c
+			break
+		}
+	}
+	colNames := make([]string, len(cols))
+	for i, c := range cols {
+		colNames[i] = c.Name
+	}
+
+	var sb strings.Builder
+	sb.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+	sb.WriteString("<!DOCTYPE mapper PUBLIC \"-//mybatis.org//DTD Mapper 3.0//EN\" \"http://mybatis.org/dtd/mybatis-3-mapper.dtd\">\n")
+	sb.WriteString(fmt.Sprintf("<mapper namespace=\"%s\">\n\n", mapperFQN))
+	sb.WriteString(fmt.Sprintf("    <resultMap id=\"BaseResultMap\" type=\"%s\">\n", entityFQN))
+	for _, c := range cols {
+		tag := "result"
+		if c.PrimaryKey {
+			tag = "id"
+		}
+		sb.WriteString(fmt.Sprintf("        <%s column=\"%s\" property=\"%s\" jdbcType=\"%s\"/>\n", tag, c.Name, toCamelCase(c.Name), jdbcTypeFor(c.Type)))
+	}
+	sb.WriteString("    </resultMap>\n\n")
+	sb.WriteString("    <sql id=\"Base_Column_List\">\n")
+	sb.WriteString("        " + strings.Join(colNames, ", ") + "\n")
+	sb.WriteString("    </sql>\n\n")
+	sb.WriteString(fmt.Sprintf("    <select id=\"selectById\" resultMap=\"BaseResultMap\">\n        SELECT <include refid=\"Base_Column_List\"/>\n        FROM %s\n        WHERE %s = #{%s}\n    </select>\n\n", table, pkCol.Name, toCamelCase(pkCol.Name)))
+	sb.WriteString(fmt.Sprintf("    <select id=\"selectList\" resultMap=\"BaseResultMap\">\n        SELECT <include refid=\"Base_Column_List\"/>\n        FROM %s\n        LIMIT 100\n    </select>\n\n", table))
+	valParams := make([]string, len(cols))
+	for i, c := range cols {
+		valParams[i] = fmt.Sprintf("#{%s,jdbcType=%s}", toCamelCase(c.Name), jdbcTypeFor(c.Type))
+	}
+	sb.WriteString(fmt.Sprintf("    <insert id=\"insert\" parameterType=\"%s\">\n        INSERT INTO %s (%s)\n        VALUES (%s)\n    </insert>\n\n", entityFQN, table, strings.Join(colNames, ", "), strings.Join(valParams, ", ")))
+	sb.WriteString(fmt.Sprintf("    <update id=\"updateById\" parameterType=\"%s\">\n        UPDATE %s\n        <set>\n", entityFQN, table))
+	for _, c := range cols {
+		if c.PrimaryKey {
+			continue
+		}
+		prop := toCamelCase(c.Name)
+		sb.WriteString(fmt.Sprintf("            <if test=\"%s != null\">%s = #{%s,jdbcType=%s},</if>\n", prop, c.Name, prop, jdbcTypeFor(c.Type)))
+	}
+	sb.WriteString(fmt.Sprintf("        </set>\n        WHERE %s = #{%s}\n    </update>\n\n", pkCol.Name, toCamelCase(pkCol.Name)))
+	sb.WriteString(fmt.Sprintf("    <delete id=\"deleteById\">\n        DELETE FROM %s WHERE %s = #{%s}\n    </delete>\n\n", table, pkCol.Name, toCamelCase(pkCol.Name)))
+	sb.WriteString("</mapper>\n\n")
+	sb.WriteString(fmt.Sprintf("<!-- Companion %sMapper.java -->\n/*\npackage %s.mapper;\n\nimport %s;\nimport java.util.List;\n\npublic interface %sMapper {\n    %s selectById(%s %s);\n    List<%s> selectList();\n    int insert(%s record);\n    int updateById(%s record);\n    int deleteById(%s %s);\n}\n*/\n",
+		className, basePkg, entityFQN, className, className, javaTypeFor(pkCol.Type, true), toCamelCase(pkCol.Name), className, className, className, javaTypeFor(pkCol.Type, true), toCamelCase(pkCol.Name)))
+	return sb.String()
 }
 
 func renderJavaJPA(pkg, table, className string, cols []ColumnInfo) string {

@@ -1161,8 +1161,20 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 	}
 }
 
-func systemPromptForAction(action string) string {
+func wantsChineseCommit(prompt string) bool {
+	low := strings.ToLower(prompt)
+	return strings.Contains(prompt, "中文") ||
+		strings.Contains(low, "chinese") ||
+		strings.Contains(low, "devhelper-zh") ||
+		strings.Contains(low, "joycode-detailed") ||
+		strings.Contains(low, "single-line-zh")
+}
+
+func systemPromptForAction(action string, prompt ...string) string {
 	if action == "commit-msg" {
+		if len(prompt) > 0 && wantsChineseCommit(prompt[0]) {
+			return "你是一名资深研发工程师，正在使用类似京东 DevHelper / JoyCode 的规范生成 Git Commit Message。请严格使用 Conventional Commits 格式（如 feat(scope): 简明中文描述），主题与正文使用地道简洁的简体中文，保留类名、方法名与文件名原样。仅输出最终提交信息纯文本，严禁包裹 Markdown 代码块（```）、严禁输出 <think> 思考标签、严禁添加任何寒暄或解释。"
+		}
 		return "You are a senior software engineer writing a Git commit message in Conventional Commits format (type(scope): subject). Output ONLY the raw commit message (concise subject line <= 72 chars, optional blank line and bullet points). Do NOT wrap in markdown code fences, do NOT output <think> reasoning tags, and do NOT add conversational preamble or explanations."
 	}
 	return "You are an expert AI coding assistant inside MASTERBRAIN IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks."
@@ -1182,7 +1194,11 @@ func buildFullPrompt(req PromptRequest) string {
 	case "tests":
 		sb.WriteString("You are a test engineer. Write thorough unit tests (JUnit 5 for Java, pytest for Python, or idiomatic framework for the language) covering normal cases and edge cases.\n\n")
 	case "commit-msg":
-		sb.WriteString("Generate a concise, high-signal Conventional Commit message (subject line <= 72 chars + optional bullet points) for the following git diff. Output ONLY the raw commit message text without markdown code fences, <think> tags, or explanations.\n\n")
+		if wantsChineseCommit(req.Prompt) {
+			sb.WriteString("请根据以下 Git diff 生成高质量、符合京东 DevHelper / JoyCode 习惯的简体中文 Conventional Commit 提交信息（主题 <= 72 字符，可按所选风格附简洁条目）。仅输出提交信息纯文本，不要代码围栏、不要 <think> 标签、不要解释。\n\n")
+		} else {
+			sb.WriteString("Generate a concise, high-signal Conventional Commit message (subject line <= 72 chars + optional bullet points) for the following git diff. Output ONLY the raw commit message text without markdown code fences, <think> tags, or explanations.\n\n")
+		}
 	case "code-review":
 		sb.WriteString("Perform a thorough IntelliJ-grade code review on the following git diff. Group findings by: Critical Bugs, Performance/Memory, Maintainability, and Positive Highlights.\n\n")
 	case "sql":
@@ -1256,7 +1272,7 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	}
 
 	fullPrompt := buildFullPrompt(req)
-	sysPrompt := systemPromptForAction(req.Action)
+	sysPrompt := systemPromptForAction(req.Action, req.Prompt)
 
 	if prov.Mode == "http" {
 		if isAnthropicProvider(prov) {

@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"crypto/sha256"
@@ -2543,6 +2544,187 @@ public class OrderService {
 		xmlGutter := reqJSON(t, h, http.MethodGet, "/api/symbols/gutter-nav?path="+mapperXML, nil, tok)
 		if !strings.Contains(xmlGutter.Body.String(), `"direction":"super"`) || !strings.Contains(xmlGutter.Body.String(), "OrderMapper.java") {
 			t.Fatalf("expected MyBatis XML ↑ super gutter nav pointing to OrderMapper.java, got %s", xmlGutter.Body.String())
+		}
+	})
+
+	// ==================== TC-079m: JD DevHelper / JoyCode Commit Bridge & Deep MySQL Config Discovery ====================
+	t.Run("TC079m_DevHelperJoyCodeCommitBridgeAndDeepMySQLConfigDiscovery", func(t *testing.T) {
+		writePluginJar := func(jarPath, pluginID, pluginName, desc string) {
+			_ = os.MkdirAll(filepath.Dir(jarPath), 0755)
+			f, err := os.Create(jarPath)
+			if err != nil {
+				t.Fatalf("create jar: %v", err)
+			}
+			zw := zip.NewWriter(f)
+			w, _ := zw.Create("META-INF/plugin.xml")
+			_, _ = w.Write([]byte(fmt.Sprintf(`<idea-plugin><id>%s</id><name>%s</name><version>2.4.1</version><description>%s</description></idea-plugin>`, pluginID, pluginName, desc)))
+			_ = zw.Close()
+			_ = f.Close()
+		}
+
+		fakeIDE := t.TempDir()
+		writePluginJar(filepath.Join(fakeIDE, "plugins", "jd-devhelper", "lib", "devhelper.jar"), "com.jd.devhelper", "DevHelper", "JD DevHelper AI Commit Helper")
+		writePluginJar(filepath.Join(fakeIDE, "plugins", "joycode", "lib", "joycode.jar"), "com.jd.joycode", "JoyCode", "JD JoyCode AI Coding Assistant")
+		optDir := filepath.Join(fakeIDE, "options")
+		_ = os.MkdirAll(optDir, 0755)
+		_ = os.WriteFile(filepath.Join(optDir, "devhelper.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<application>
+  <component name="DevHelperSettings">
+    <option name="apiBaseUrl" value="http://127.0.0.1:19876/v1" />
+    <option name="apiKey" value="jd-dh-mock-token-999" />
+    <option name="modelName" value="joycode-commit-pro" />
+    <option name="commitPrompt" value="用简洁中文列出核心改动与影响范围" />
+  </component>
+</application>`), 0644)
+
+		// 1. Inspect commit plugins -> must detect BOTH DevHelper and JoyCode and auto-sync jd-devhelper provider
+		cpRR := reqJSON(t, h, http.MethodGet, "/api/jetbrains/commit-plugins?configDir="+url.QueryEscape(fakeIDE), nil, tok)
+		if cpRR.Code != 200 {
+			t.Fatalf("GET /api/jetbrains/commit-plugins failed: %d %s", cpRR.Code, cpRR.Body.String())
+		}
+		var cpResp struct {
+			DevHelperDetected bool   `json:"devHelperDetected"`
+			JoyCodeDetected   bool   `json:"joyCodeDetected"`
+			GatewayBaseURL    string `json:"gatewayBaseUrl"`
+			GatewayModel      string `json:"gatewayModel"`
+			GatewayHasKey     bool   `json:"gatewayHasKey"`
+			CustomPrompt      string `json:"customPrompt"`
+		}
+		_ = json.Unmarshal(cpRR.Body.Bytes(), &cpResp)
+		if !cpResp.DevHelperDetected || !cpResp.JoyCodeDetected || cpResp.GatewayBaseURL != "http://127.0.0.1:19876/v1" || !cpResp.GatewayHasKey || cpResp.GatewayModel != "joycode-commit-pro" {
+			t.Fatalf("unexpected commit-plugins bridge response: %+v raw=%s", cpResp, cpRR.Body.String())
+		}
+		provRR := reqJSON(t, h, http.MethodGet, "/api/ai/providers", nil, tok)
+		if !strings.Contains(provRR.Body.String(), `"id":"jd-devhelper"`) {
+			t.Fatalf("expected jd-devhelper provider auto-synced in AI Hub, got %s", provRR.Body.String())
+		}
+
+		// 2. Chinese DevHelper commit draft with branch ticket extraction
+		zhDiff := "=== Changed Files Manifest ===\nadded\torder/OrderService.java\n\ndiff --git a/order/OrderService.java b/order/OrderService.java\nnew file mode 100644\n+public class OrderService {\n+    public void createOrder() {}\n+}\n"
+		draftRR := reqJSON(t, h, http.MethodPost, "/api/git/draft-commit-msg", map[string]interface{}{
+			"diff":       zhDiff,
+			"paths":      []string{"order/OrderService.java"},
+			"lang":       "zh",
+			"style":      "devhelper-zh",
+			"branch":     "feat/JD-2088-order",
+			"autoTicket": true,
+		}, tok)
+		if draftRR.Code != 200 || !strings.Contains(draftRR.Body.String(), "[JD-2088]") || !strings.Contains(draftRR.Body.String(), "新增") {
+			t.Fatalf("expected DevHelper Chinese draft with [JD-2088], got %d %s", draftRR.Code, draftRR.Body.String())
+		}
+
+		// 3. Deep multi-module workspace DB config auto-discovery on POST /api/workspace/open
+		ws := t.TempDir()
+		orderRes := filepath.Join(ws, "services", "order-web", "src", "main", "resources")
+		legacyRes := filepath.Join(ws, "services", "legacy-dao", "src", "main", "resources")
+		xmlRes := filepath.Join(ws, "services", "xml-dao", "src", "main", "resources")
+		_ = os.MkdirAll(orderRes, 0755)
+		_ = os.MkdirAll(legacyRes, 0755)
+		_ = os.MkdirAll(xmlRes, 0755)
+
+		_ = os.WriteFile(filepath.Join(orderRes, "application-dev.yml"), []byte(`spring:
+  datasource:
+    druid:
+      master:
+        url: jdbc:mysql://${ORDER_MYSQL_HOST:10.66.8.12}:${ORDER_MYSQL_PORT:3307}/${ORDER_MYSQL_DB:jd_order_center}?useUnicode=true&characterEncoding=utf8
+        username: ord_admin
+        password: "Ord#Pass@2026"
+      slave:
+        url: jdbc:mysql://10.66.8.13:3307/jd_order_ro?useSSL=false
+        username: ord_ro
+        password: 'ReadOnly!99'
+`), 0644)
+
+		_ = os.WriteFile(filepath.Join(ws, "pom.xml"), []byte(`<project><properties><jdbc.mysql.host>10.66.8.55</jdbc.mysql.host></properties></project>`), 0644)
+		_ = os.WriteFile(filepath.Join(legacyRes, "jdbc.properties"), []byte("jdbc.url=jdbc\\:mysql\\://${jdbc.mysql.host}:3309/legacy_mall?useSSL=false\njdbc.username=legacy_u\njdbc.password=leg_pw\n"), 0644)
+		_ = os.WriteFile(filepath.Join(xmlRes, "spring-datasource.xml"), []byte(`<beans><bean id="ds"><property name="url" value="jdbc:mysql:replication://10.66.9.1:3306,10.66.9.2:3306/xml_trade?useSSL=false&amp;serverTimezone=Asia/Shanghai"/><property name="username" value="xml_u"/><property name="password" value="xml_p"/></bean></beans>`), 0644)
+		_ = os.WriteFile(filepath.Join(ws, ".env.local"), []byte("MYSQL_HOST=10.66.10.5\nMYSQL_PORT=3308\nMYSQL_DATABASE=env_pay\nMYSQL_USER=pay_app\nMYSQL_PASSWORD=pay_sec\n"), 0644)
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]string{"path": ws}, tok)
+		if openRR.Code != 200 {
+			t.Fatalf("POST /api/workspace/open failed: %d %s", openRR.Code, openRR.Body.String())
+		}
+
+		connsRR := reqJSON(t, h, http.MethodGet, "/api/db/connections", nil, tok)
+		var conns []struct {
+			Driver   string `json:"driver"`
+			Host     string `json:"host"`
+			Port     int    `json:"port"`
+			Database string `json:"database"`
+			Username string `json:"username"`
+			Password string `json:"password"`
+			Source   string `json:"source"`
+		}
+		_ = json.Unmarshal(connsRR.Body.Bytes(), &conns)
+		hasTarget := func(host string, port int, dbName, user, pass string) bool {
+			for _, c := range conns {
+				if c.Driver == "mysql" && c.Host == host && c.Port == port && c.Database == dbName && c.Username == user && c.Password == pass && c.Source != "" {
+					return true
+				}
+			}
+			return false
+		}
+		if !hasTarget("10.66.8.12", 3307, "jd_order_center", "ord_admin", "Ord#Pass@2026") ||
+			!hasTarget("10.66.8.13", 3307, "jd_order_ro", "ord_ro", "ReadOnly!99") ||
+			!hasTarget("10.66.8.55", 3309, "legacy_mall", "legacy_u", "leg_pw") ||
+			!hasTarget("10.66.9.1", 3306, "xml_trade", "xml_u", "xml_p") ||
+			!hasTarget("10.66.10.5", 3308, "env_pay", "pay_app", "pay_sec") {
+			t.Fatalf("missing expected auto-discovered MySQL connections, got: %+v", conns)
+		}
+
+		// 4. Multi-line YAML paste + p6spy special-password URL parsing
+		yamlPaste := reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{
+			"url": "url: jdbc:mysql://${DB_H:10.9.9.9}:3307/paste_db?useSSL=false\nusername: paste_u\npassword: \"P@ss#Word1\"",
+		}, tok)
+		if !strings.Contains(yamlPaste.Body.String(), `"host":"10.9.9.9"`) ||
+			!strings.Contains(yamlPaste.Body.String(), `"database":"paste_db"`) ||
+			!strings.Contains(yamlPaste.Body.String(), `"username":"paste_u"`) ||
+			!strings.Contains(yamlPaste.Body.String(), `"password":"P@ss#Word1"`) {
+			t.Fatalf("multi-line YAML parse-url failed: %s", yamlPaste.Body.String())
+		}
+		p6Parse := reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{
+			"url": "jdbc:p6spy:mysql://user:p@ss#1@10.1.2.3:3306/p6_db",
+		}, tok)
+		if !strings.Contains(p6Parse.Body.String(), `"host":"10.1.2.3"`) ||
+			!strings.Contains(p6Parse.Body.String(), `"database":"p6_db"`) ||
+			!strings.Contains(p6Parse.Body.String(), `"password":"p@ss#1"`) {
+			t.Fatalf("p6spy special-password parse-url failed: %s", p6Parse.Body.String())
+		}
+
+		// 5. SQLite table-meta, MyBatis-Plus & MyBatis XML codegen, and Markdown export
+		sqPath := filepath.Join(ws, "meta_test.db")
+		saveSQ := reqJSON(t, h, http.MethodPost, "/api/db/connections", map[string]interface{}{
+			"name": "Meta SQLite", "driver": "sqlite", "database": sqPath,
+		}, tok)
+		var sqConn struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(saveSQ.Body.Bytes(), &sqConn)
+		_ = reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqConn.ID,
+			"query":        "CREATE TABLE t_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, order_no TEXT NOT NULL, amount REAL); CREATE UNIQUE INDEX idx_order_no ON t_orders(order_no); INSERT INTO t_orders(order_no, amount) VALUES ('JD1001', 99.5);",
+		}, tok)
+		metaRR := reqJSON(t, h, http.MethodGet, "/api/db/table-meta?id="+url.QueryEscape(sqConn.ID)+"&table=t_orders", nil, tok)
+		if metaRR.Code != 200 || !strings.Contains(metaRR.Body.String(), "idx_order_no") || !strings.Contains(metaRR.Body.String(), "order_no") {
+			t.Fatalf("expected SQLite table-meta with columns & index, got %d %s", metaRR.Code, metaRR.Body.String())
+		}
+		mpRR := reqJSON(t, h, http.MethodPost, "/api/db/generate-code", map[string]interface{}{
+			"connectionId": sqConn.ID, "table": "t_orders", "target": "java-mybatis-plus", "packageName": "com.jd.order.entity",
+		}, tok)
+		if mpRR.Code != 200 || !strings.Contains(mpRR.Body.String(), "@TableName") || !strings.Contains(mpRR.Body.String(), "@TableId") {
+			t.Fatalf("expected MyBatis-Plus entity codegen, got %d %s", mpRR.Code, mpRR.Body.String())
+		}
+		mbRR := reqJSON(t, h, http.MethodPost, "/api/db/generate-code", map[string]interface{}{
+			"connectionId": sqConn.ID, "table": "t_orders", "target": "mybatis-xml", "packageName": "com.jd.order",
+		}, tok)
+		if mbRR.Code != 200 || !strings.Contains(mbRR.Body.String(), "BaseResultMap") || !strings.Contains(mbRR.Body.String(), "selectById") {
+			t.Fatalf("expected MyBatis XML codegen, got %d %s", mbRR.Code, mbRR.Body.String())
+		}
+		mdRR := reqJSON(t, h, http.MethodPost, "/api/db/export", map[string]interface{}{
+			"connectionId": sqConn.ID, "query": "SELECT id, order_no, amount FROM t_orders", "format": "markdown", "table": "t_orders",
+		}, tok)
+		if mdRR.Code != 200 || !strings.Contains(mdRR.Body.String(), "| id | order_no | amount |") || !strings.Contains(mdRR.Body.String(), "JD1001") {
+			t.Fatalf("expected Markdown table export, got %d %s", mdRR.Code, mdRR.Body.String())
 		}
 	})
 }

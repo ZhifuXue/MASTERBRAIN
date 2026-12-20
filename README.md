@@ -313,16 +313,18 @@ cd backend && go test -race -v ./...
   1. **编辑器内联改写（`Ctrl+I` / `⌘I`）**：在代码任意光标处或选中一段代码后按 `Ctrl+I`（macOS `⌘I`），输入修改需求，AI 会在代码行间直接渲染红绿 Diff 预览，点击 `Accept` 采纳或 `Discard` 撤销。
   2. **多文件工程级改写与一键回滚**：在右侧 AI Hub 开启修改模式发送需求，AI 生成跨文件变更方案后可打开 **Visual Diff Review** 逐块（Hunk-by-Hunk）勾选或拒绝修改；每次应用前自动创建快照，随时一键 **Rollback** 无损回滚。
 
-### 6. Git 工作流、点击行号看 Git Blame 与三路冲突合并
+### 6. Git 工作流、京东 DevHelper / JoyCode AI Commit 兼容、行号 Git Blame 与三路冲突合并
+- **京东 DevHelper & JoyCode AI Commit 原生兼容**：内置插件桥接引擎自动扫描本机 IntelliJ / PyCharm 插件目录与配置（`options/*devhelper*.xml`、`*joycode*.xml`、`~/.devhelper`、`~/.joycode` 等），将探测到的 OpenAI 兼容网关配置自动同步至 AI Hub 的 `jd-devhelper` 提供商。在 Git 面板点击 Commit 样式按钮可切换 **`京东 DevHelper 中文规范`**、**`JoyCode 变更详述`**、**`极简中文单行`**、**`Conventional Commits (EN)`**，支持 8 类快捷提交类型标签、分支需求号 `[TICKET]` 自动提取、自定义团队规范与零配置离线草稿兜底；同时支持基于 `git commit --only -- <paths...>` 的精准部分文件提交。
 - **点击行号即看 Git Blame**：在打开的任意 Git 仓库文件中，**鼠标左键直接点击编辑器左侧任意行号**，立即弹出该行的 **修改作者、邮箱、精确提交时间、Commit 说明**，并支持一键打开该次 Commit 的完整文件对比（Diff）！
 - **人性化分支切换与对比**：底部状态栏点击当前分支名即可呼出 **VCS Popup**，支持脏工作区 **Smart Checkout（自动暂存未提交修改 → 切换分支 → 自动恢复修改）**、跨分支差异对比以及可视化 Stash 管理。
 - **三栏可视化冲突解决器 (`Git → Resolve Merge Conflicts...`)**：遇到 Merge / Pull 冲突时打开左（Ours）/ 中（合并结果）/ 右（Theirs）三栏视图，支持逐块一键采纳左/右/双方或调用 **AI 智能合并冲突**。
 
-### 7. 内置 DataGrip 级数据库客户端（MySQL 置顶 + 连接串一键解析）
+### 7. 内置 DataGrip 级数据库客户端（MySQL 置顶 + 工程多格式连接串深度自动识别 + MyBatis-Plus 生成）
 - 点击左侧栏 **Database Client** 图标 → 点击 `+ New Connection`：
-  - **MySQL / MariaDB 位于第 1 位默认选中**（同时内置纯 Go PostgreSQL 与 SQLite 驱动，**零外部 JDBC 驱动下载**）。
-  - **一键粘贴 URL 自动填充**：在弹窗顶部的快速粘贴框直接粘贴 `jdbc:mysql://user:pass@host:3306/db`、`mysql://...`、Go DSN `user:pass@tcp(host:3306)/db` 或 `mysql -h ... -u ... -p...`，主机、端口、库名、账号密码全部自动解析填好！
-  - 连接后支持表结构树浏览、带表名/列名智能补全的 SQL 控制台、双击表格单元格直接改库、`EXPLAIN` 分析、AI 自然语言写 SQL，以及**右键数据表一键生成 Java JPA/Record、Python SQLAlchemy/Pydantic、Go Struct、TypeScript 代码**。
+  - **MySQL / MariaDB 位于第 1 位默认选中**（同时内置纯 Go PostgreSQL、SQLite 驱动，并支持 **Elasticsearch / Redis**，**零外部 JDBC 驱动下载**）。
+  - **一键粘贴 URL 自动填充**：在弹窗顶部的快速粘贴框直接粘贴 `jdbc:mysql://user:pass@host:3306/db`、`mysql://...`、Go DSN `user:pass@tcp(host:3306)/db`、`p6spy:` / `log4jdbc:` / `mysql:replication://` / `loadbalance://` / `failover://` / Connector/J `address=(protocol=tcp)(host=...)(port=...)` 多行 YAML/XML/properties 片段或 `mysql -h ... -u ... -p...`，自动处理 XML `&amp;`、`.properties` 转义、`${VAR:default}` 与含 `@`/`:`/`#`/`!` 的复杂密码，主机、端口、库名、账号密码全部自动解析填好！
+  - **打开工程自动扫描 + 工程配置雷达**：打开项目时自动触发两阶段深度扫描（也可点击数据库面板 **「工程配置雷达」** 手动重扫），覆盖 `application*.yml` / `.properties`、Druid / Hikari / Dynamic / ShardingSphere 多数据源、Spring / MyBatis XML、`pom.xml` Maven 属性与跨文件环境变量引用、`.env*`、`docker-compose.yml`、Django `DATABASES` 及 SQLite 文件。
+  - **DataGrip 级交互与一键代码生成**：支持实时 **Database/Schema 切换**、**`数据 (Data)` / `结构与索引 (Structure：字段注释·主键·索引·外键)`** 双视图、多标签 SQL 控制台、表右键快捷菜单、可视化表单新增/克隆行弹窗、结果网格过滤/排序/`LIMIT-OFFSET` 分页、CSV/JSON/SQL/**Markdown** 导出，以及**一键生成 MyBatis-Plus 实体类（`@TableName`/`@TableId`/`@TableField`）与 MyBatis Mapper XML + 接口**（同时保留 Java JPA/Record、Python SQLAlchemy/Pydantic、Go Struct、TypeScript 生成）。
 
 ### 8. 内置 Beyond Compare 全功能对比套件
 - 点击左侧栏 **Beyond Compare Suite** 图标（或菜单 `Tools → Beyond Compare Suite`）：

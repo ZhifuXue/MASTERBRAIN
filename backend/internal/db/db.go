@@ -8,10 +8,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,15 +26,16 @@ import (
 type ConnectionConfig struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Driver   string `json:"driver"` // "sqlite", "postgres", "mysql"
+	Driver   string `json:"driver"` // "sqlite", "postgres", "mysql", "redis", "elasticsearch"
 	Host     string `json:"host,omitempty"`
 	Port     int    `json:"port,omitempty"`
-	Database string `json:"database"` // file path for sqlite, db name for pg/mysql
+	Database string `json:"database"` // file path for sqlite, db name for pg/mysql, db index for redis
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
 	SSLMode  string `json:"sslMode,omitempty"`
 	ReadOnly bool   `json:"readOnly,omitempty"`
 	Color    string `json:"color,omitempty"`
+	Source   string `json:"source,omitempty"` // config file or IDE source where discovered
 }
 
 type TableInfo struct {
@@ -47,6 +50,37 @@ type ColumnInfo struct {
 	Nullable   bool   `json:"nullable"`
 	PrimaryKey bool   `json:"primaryKey"`
 	DefaultVal string `json:"defaultVal,omitempty"`
+	Comment    string `json:"comment,omitempty"`
+	Extra      string `json:"extra,omitempty"`
+}
+
+type IndexInfo struct {
+	Name    string   `json:"name"`
+	Unique  bool     `json:"unique"`
+	Primary bool     `json:"primary"`
+	Type    string   `json:"type,omitempty"`
+	Columns []string `json:"columns"`
+}
+
+type ForeignKeyInfo struct {
+	Name      string `json:"name"`
+	Column    string `json:"column"`
+	RefTable  string `json:"refTable"`
+	RefColumn string `json:"refColumn"`
+}
+
+type TableMetadata struct {
+	Schema      string           `json:"schema"`
+	Name        string           `json:"name"`
+	Engine      string           `json:"engine,omitempty"`
+	Collation   string           `json:"collation,omitempty"`
+	Comment     string           `json:"comment,omitempty"`
+	ApproxRows  int64            `json:"approxRows"`
+	DataBytes   int64            `json:"dataBytes"`
+	IndexBytes  int64            `json:"indexBytes"`
+	Columns     []ColumnInfo     `json:"columns"`
+	Indexes     []IndexInfo      `json:"indexes"`
+	ForeignKeys []ForeignKeyInfo `json:"foreignKeys"`
 }
 
 type SchemaTree struct {
@@ -273,6 +307,10 @@ func (m *Manager) UpsertImportedConnection(cfg ConnectionConfig) (ConnectionConf
 		}
 		if !cur.ReadOnly && cfg.ReadOnly {
 			cur.ReadOnly = true
+			changed = true
+		}
+		if cur.Source == "" && cfg.Source != "" {
+			cur.Source = cfg.Source
 			changed = true
 		}
 		if changed {
@@ -518,11 +556,20 @@ func (m *Manager) IntrospectSchema(id string) (*SchemaTree, error) {
 		}
 
 	case "mysql", "mariadb":
-		rows, err := pool.QueryContext(ctx, `
+		q := `
 			SELECT table_schema, table_name, table_type
 			FROM information_schema.tables
 			WHERE table_schema = DATABASE()
-			ORDER BY table_name`)
+			ORDER BY table_name`
+		if strings.TrimSpace(cfg.Database) == "" {
+			q = `
+				SELECT table_schema, table_name, table_type
+				FROM information_schema.tables
+				WHERE table_schema NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')
+				ORDER BY table_schema, table_name
+				LIMIT 500`
+		}
+		rows, err := pool.QueryContext(ctx, q)
 		if err != nil {
 			return nil, err
 		}
@@ -540,6 +587,78 @@ func (m *Manager) IntrospectSchema(id string) (*SchemaTree, error) {
 		}
 	}
 	return tree, nil
+}
+
+// ListDatabases returns available databases/schemas/db-indices on the connection.
+func (m *Manager) ListDatabases(id string) ([]string, error) {
+	cfgRaw, err := m.getConfig(id)
+	if err != nil {
+		return nil, err
+	}
+	switch normalizeDriver(cfgRaw.Driver) {
+	case "redis":
+		out := make([]string, 16)
+		for i := 0; i < 16; i++ {
+			out[i] = fmt.Sprintf("%d", i)
+		}
+		return out, nil
+	case "sqlite":
+		return []string{filepath.Base(cfgRaw.Database)}, nil
+	case "elasticsearch":
+		return []string{}, nil
+	}
+	pool, cfg, err := m.getPool(id)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	switch normalizeDriver(cfg.Driver) {
+	case "mysql":
+		rows, err := pool.QueryContext(ctx, "SHOW DATABASES")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var userDBs, sysDBs []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err == nil {
+				switch strings.ToLower(name) {
+				case "information_schema", "performance_schema", "mysql", "sys":
+					sysDBs = append(sysDBs, name)
+				default:
+					userDBs = append(userDBs, name)
+				}
+			}
+		}
+		return append(userDBs, sysDBs...), nil
+	case "postgres":
+		rows, err := pool.QueryContext(ctx, "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname")
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err == nil {
+				out = append(out, name)
+			}
+		}
+		return out, nil
+	}
+	return []string{}, nil
+}
+
+// SwitchDatabase updates the active database/db-index of a connection and resets its cached pool.
+func (m *Manager) SwitchDatabase(id, database string) (ConnectionConfig, error) {
+	cfg, err := m.getConfig(id)
+	if err != nil {
+		return ConnectionConfig{}, err
+	}
+	cfg.Database = strings.TrimSpace(database)
+	return m.SaveConnection(cfg)
 }
 
 var identSafe = regexp.MustCompile(`^[A-Za-z0-9_.\-$ ]+$`)
@@ -607,7 +726,8 @@ func (m *Manager) GetColumns(id, schema, table string) ([]ColumnInfo, error) {
 			           WHERE tc.constraint_type = 'PRIMARY KEY'
 			             AND tc.table_schema = c.table_schema AND tc.table_name = c.table_name
 			             AND kcu.column_name = c.column_name
-			       ) AS is_pk
+			       ) AS is_pk,
+			       COALESCE(pg_catalog.col_description(format('%I.%I', c.table_schema, c.table_name)::regclass::oid, c.ordinal_position), '')
 			FROM information_schema.columns c
 			WHERE c.table_schema = $1 AND c.table_name = $2
 			ORDER BY c.ordinal_position`, schema, table)
@@ -618,25 +738,36 @@ func (m *Manager) GetColumns(id, schema, table string) ([]ColumnInfo, error) {
 		for rows.Next() {
 			var c ColumnInfo
 			var nullable string
-			if err := rows.Scan(&c.Name, &c.Type, &nullable, &c.DefaultVal, &c.PrimaryKey); err == nil {
+			if err := rows.Scan(&c.Name, &c.Type, &nullable, &c.DefaultVal, &c.PrimaryKey, &c.Comment); err == nil {
 				c.Nullable = strings.EqualFold(nullable, "YES")
 				cols = append(cols, c)
 			}
 		}
 	case "mysql", "mariadb":
-		rows, err := pool.QueryContext(ctx, `
-			SELECT column_name, column_type, is_nullable, column_key, COALESCE(column_default, '')
-			FROM information_schema.columns
-			WHERE table_schema = DATABASE() AND table_name = ?
-			ORDER BY ordinal_position`, table)
-		if err != nil {
-			return nil, err
+		targetSchema := strings.TrimSpace(schema)
+		var rows *sql.Rows
+		var qErr error
+		if targetSchema != "" {
+			rows, qErr = pool.QueryContext(ctx, `
+				SELECT column_name, column_type, is_nullable, column_key, COALESCE(column_default, ''), COALESCE(column_comment, ''), COALESCE(extra, '')
+				FROM information_schema.columns
+				WHERE table_schema = ? AND table_name = ?
+				ORDER BY ordinal_position`, targetSchema, table)
+		} else {
+			rows, qErr = pool.QueryContext(ctx, `
+				SELECT column_name, column_type, is_nullable, column_key, COALESCE(column_default, ''), COALESCE(column_comment, ''), COALESCE(extra, '')
+				FROM information_schema.columns
+				WHERE table_schema = DATABASE() AND table_name = ?
+				ORDER BY ordinal_position`, table)
+		}
+		if qErr != nil {
+			return nil, qErr
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var c ColumnInfo
 			var nullable, key string
-			if err := rows.Scan(&c.Name, &c.Type, &nullable, &key, &c.DefaultVal); err == nil {
+			if err := rows.Scan(&c.Name, &c.Type, &nullable, &key, &c.DefaultVal, &c.Comment, &c.Extra); err == nil {
 				c.Nullable = strings.EqualFold(nullable, "YES")
 				c.PrimaryKey = key == "PRI"
 				cols = append(cols, c)
@@ -644,6 +775,211 @@ func (m *Manager) GetColumns(id, schema, table string) ([]ColumnInfo, error) {
 		}
 	}
 	return cols, nil
+}
+
+// GetTableMetadata returns full DataGrip-style structure: columns (with comments/extra), indexes, foreign keys, and table stats.
+func (m *Manager) GetTableMetadata(id, schema, table string) (*TableMetadata, error) {
+	cols, err := m.GetColumns(id, schema, table)
+	if err != nil {
+		return nil, err
+	}
+	meta := &TableMetadata{
+		Schema:      schema,
+		Name:        table,
+		Columns:     cols,
+		Indexes:     []IndexInfo{},
+		ForeignKeys: []ForeignKeyInfo{},
+	}
+	cfgRaw, err := m.getConfig(id)
+	if err != nil {
+		return meta, nil
+	}
+	drv := normalizeDriver(cfgRaw.Driver)
+	if drv == "redis" || drv == "elasticsearch" {
+		return meta, nil
+	}
+	pool, _, err := m.getPool(id)
+	if err != nil {
+		return meta, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	switch drv {
+	case "sqlite":
+		meta.Engine = "SQLite"
+		meta.Schema = "main"
+		if rows, err := pool.QueryContext(ctx, fmt.Sprintf("PRAGMA index_list(%s)", quoteIdent("sqlite", table))); err == nil {
+			type idxRaw struct {
+				name   string
+				unique bool
+				origin string
+			}
+			var raws []idxRaw
+			for rows.Next() {
+				var seq, uniq, partial int
+				var name, origin string
+				if rows.Scan(&seq, &name, &uniq, &origin, &partial) == nil {
+					raws = append(raws, idxRaw{name: name, unique: uniq == 1, origin: origin})
+				}
+			}
+			_ = rows.Close()
+			for _, ir := range raws {
+				var idxCols []string
+				if cRows, err := pool.QueryContext(ctx, fmt.Sprintf("PRAGMA index_info(%s)", quoteIdent("sqlite", ir.name))); err == nil {
+					for cRows.Next() {
+						var seqno, cid int
+						var cname sql.NullString
+						if cRows.Scan(&seqno, &cid, &cname) == nil && cname.Valid {
+							idxCols = append(idxCols, cname.String)
+						}
+					}
+					_ = cRows.Close()
+				}
+				meta.Indexes = append(meta.Indexes, IndexInfo{
+					Name:    ir.name,
+					Unique:  ir.unique,
+					Primary: ir.origin == "pk",
+					Type:    "BTREE",
+					Columns: idxCols,
+				})
+			}
+		}
+		if rows, err := pool.QueryContext(ctx, fmt.Sprintf("PRAGMA foreign_key_list(%s)", quoteIdent("sqlite", table))); err == nil {
+			for rows.Next() {
+				var idNum, seq int
+				var refTbl, fromCol, toCol, onUpd, onDel, match string
+				if rows.Scan(&idNum, &seq, &refTbl, &fromCol, &toCol, &onUpd, &onDel, &match) == nil {
+					meta.ForeignKeys = append(meta.ForeignKeys, ForeignKeyInfo{
+						Name:      fmt.Sprintf("fk_%s_%d", table, idNum),
+						Column:    fromCol,
+						RefTable:  refTbl,
+						RefColumn: toCol,
+					})
+				}
+			}
+			_ = rows.Close()
+		}
+		_ = pool.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s", quoteIdent("sqlite", table))).Scan(&meta.ApproxRows)
+
+	case "mysql":
+		targetSchema := strings.TrimSpace(schema)
+		if targetSchema == "" {
+			targetSchema = cfgRaw.Database
+		}
+		var tblRef string
+		if targetSchema != "" {
+			tblRef = quoteIdent("mysql", targetSchema) + "." + quoteIdent("mysql", table)
+		} else {
+			tblRef = quoteIdent("mysql", table)
+		}
+		_ = pool.QueryRowContext(ctx, `
+			SELECT COALESCE(engine,''), COALESCE(table_collation,''), COALESCE(table_comment,''),
+			       COALESCE(table_rows,0), COALESCE(data_length,0), COALESCE(index_length,0)
+			FROM information_schema.tables
+			WHERE table_schema = ? AND table_name = ?`, targetSchema, table).
+			Scan(&meta.Engine, &meta.Collation, &meta.Comment, &meta.ApproxRows, &meta.DataBytes, &meta.IndexBytes)
+		if rows, err := pool.QueryContext(ctx, fmt.Sprintf("SHOW INDEX FROM %s", tblRef)); err == nil {
+			idxOrder := []string{}
+			idxMap := map[string]*IndexInfo{}
+			cNames, _ := rows.Columns()
+			for rows.Next() {
+				vals := make([]interface{}, len(cNames))
+				ptrs := make([]interface{}, len(cNames))
+				for i := range vals {
+					ptrs[i] = &vals[i]
+				}
+				if rows.Scan(ptrs...) != nil {
+					continue
+				}
+				rowMap := map[string]string{}
+				for i, cn := range cNames {
+					switch tv := vals[i].(type) {
+					case []byte:
+						rowMap[strings.ToLower(cn)] = string(tv)
+					case nil:
+					default:
+						rowMap[strings.ToLower(cn)] = fmt.Sprintf("%v", tv)
+					}
+				}
+				kName := rowMap["key_name"]
+				if kName == "" {
+					continue
+				}
+				if _, ok := idxMap[kName]; !ok {
+					idxOrder = append(idxOrder, kName)
+					idxMap[kName] = &IndexInfo{
+						Name:    kName,
+						Unique:  rowMap["non_unique"] == "0",
+						Primary: strings.EqualFold(kName, "PRIMARY"),
+						Type:    rowMap["index_type"],
+					}
+				}
+				if col := rowMap["column_name"]; col != "" {
+					idxMap[kName].Columns = append(idxMap[kName].Columns, col)
+				}
+			}
+			_ = rows.Close()
+			for _, kn := range idxOrder {
+				meta.Indexes = append(meta.Indexes, *idxMap[kn])
+			}
+		}
+		if rows, err := pool.QueryContext(ctx, `
+			SELECT constraint_name, column_name, referenced_table_name, referenced_column_name
+			FROM information_schema.key_column_usage
+			WHERE table_schema = ? AND table_name = ? AND referenced_table_name IS NOT NULL
+			ORDER BY ordinal_position`, targetSchema, table); err == nil {
+			for rows.Next() {
+				var fk ForeignKeyInfo
+				if rows.Scan(&fk.Name, &fk.Column, &fk.RefTable, &fk.RefColumn) == nil {
+					meta.ForeignKeys = append(meta.ForeignKeys, fk)
+				}
+			}
+			_ = rows.Close()
+		}
+
+	case "postgres":
+		if schema == "" {
+			schema = "public"
+		}
+		meta.Engine = "PostgreSQL"
+		_ = pool.QueryRowContext(ctx, `
+			SELECT COALESCE(obj_description(format('%I.%I', $1, $2)::regclass::oid), ''),
+			       COALESCE(reltuples::bigint, 0)
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = $1 AND c.relname = $2`, schema, table).
+			Scan(&meta.Comment, &meta.ApproxRows)
+		if rows, err := pool.QueryContext(ctx, `
+			SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 ORDER BY indexname`, schema, table); err == nil {
+			for rows.Next() {
+				var name, def string
+				if rows.Scan(&name, &def) == nil {
+					meta.Indexes = append(meta.Indexes, IndexInfo{
+						Name:    name,
+						Unique:  strings.Contains(strings.ToUpper(def), "UNIQUE"),
+						Primary: strings.HasSuffix(strings.ToLower(name), "_pkey"),
+						Columns: []string{def},
+					})
+				}
+			}
+			_ = rows.Close()
+		}
+		if rows, err := pool.QueryContext(ctx, `
+			SELECT tc.constraint_name, kcu.column_name, ccu.table_name, ccu.column_name
+			FROM information_schema.table_constraints tc
+			JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema
+			JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema
+			WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = $1 AND tc.table_name = $2`, schema, table); err == nil {
+			for rows.Next() {
+				var fk ForeignKeyInfo
+				if rows.Scan(&fk.Name, &fk.Column, &fk.RefTable, &fk.RefColumn) == nil {
+					meta.ForeignKeys = append(meta.ForeignKeys, fk)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	return meta, nil
 }
 
 func (m *Manager) GetDDL(id, schema, table string) (string, error) {
@@ -954,6 +1290,31 @@ func FormatExport(res *QueryResult, format, tableName string) (string, error) {
 				tableName, strings.Join(res.Columns, ", "), strings.Join(vals, ", ")))
 		}
 		return sb.String(), nil
+	case "markdown", "md":
+		var sb strings.Builder
+		esc := func(v string) string {
+			v = strings.ReplaceAll(v, "\r\n", " ")
+			v = strings.ReplaceAll(v, "\n", " ")
+			return strings.ReplaceAll(v, "|", "\\|")
+		}
+		sb.WriteString("| " + strings.Join(res.Columns, " | ") + " |\n")
+		seps := make([]string, len(res.Columns))
+		for i := range seps {
+			seps[i] = "---"
+		}
+		sb.WriteString("| " + strings.Join(seps, " | ") + " |\n")
+		for _, r := range res.Rows {
+			vals := make([]string, len(res.Columns))
+			for i := range res.Columns {
+				if i >= len(r) || r[i] == nil {
+					vals[i] = "NULL"
+				} else {
+					vals[i] = esc(fmt.Sprintf("%v", r[i]))
+				}
+			}
+			sb.WriteString("| " + strings.Join(vals, " | ") + " |\n")
+		}
+		return sb.String(), nil
 	default:
 		return "", fmt.Errorf("unsupported export format: %s", format)
 	}
@@ -1033,10 +1394,163 @@ func (m *Manager) ImportFromIdea(workspaceRoot string) ([]ConnectionConfig, erro
 //   - es://elastic:pass@127.0.0.1:9200/orders  |  elasticsearch://127.0.0.1:9200  |  https://elastic:pass@host:9200
 //   - jdbc:postgresql://user:pass@localhost:5432/appdb  |  postgres://user:pass@localhost:5432/appdb
 //   - jdbc:sqlite:/path/to/app.db  |  sqlite:///path/to/app.db
+var (
+	reEnvDefaultPlaceholder = regexp.MustCompile(`\$\{[A-Za-z0-9_.\-]+:-?([^}]*)\}`)
+	reEmbeddedConnURL       = regexp.MustCompile(`(?i)(?:jdbc:(?:(?:p6spy|log4jdbc|tracing|aws-wrapper|shardingsphere|otel):)*)?(?:mysql(?::(?:replication|loadbalance|failover|aurora))?|mariadb(?::(?:replication|loadbalance|aurora))?|postgres(?:ql)?(?:\+\w+)?|sqlite3?|rediss?|elasticsearch|opensearch|es)://[^\s"'` + "`" + `<>)]+|jdbc:sqlite:[^\s"'` + "`" + `<>)]+|jdbc:(?:(?:p6spy|log4jdbc|tracing|aws-wrapper|shardingsphere|otel):)*(?:mysql|mariadb):address=\([^)]+\)[^\s"'` + "`" + `<>]*|[^\s"'=:@]+(?::[^\s"'=@]*)?@tcp\([^)]+\)/[^\s"'` + "`" + `<>]*`)
+	reSnippetUser           = regexp.MustCompile(`(?im)(?:^|[\s,;])(?:spring\.datasource(?:\.[\w.-]+)?\.username|jdbc[._-]?(?:user(?:name)?)|username|user|db_user|mysql_user)\s*[:=]\s*["']?([^\s"'#;,]+)["']?`)
+	reSnippetPass           = regexp.MustCompile(`(?im)(?:^|[\s,;])(?:spring\.datasource(?:\.[\w.-]+)?\.password|jdbc[._-]?(?:pass(?:word)?|pwd)|password|pass|pwd|db_pass(?:word)?|mysql_password|mysql_root_password)\s*[:=]\s*(?:"([^"]*)"|'([^']*)'|([^\s#;,]+))`)
+	reXMLPropUser           = regexp.MustCompile(`(?is)<(?:property|parameter)\b[^>]*name=["'](?:username|user|jdbc\.user(?:name)?)["'][^>]*value=["']([^"']*)["']`)
+	reXMLPropPass           = regexp.MustCompile(`(?is)<(?:property|parameter)\b[^>]*name=["'](?:password|pass|pwd|jdbc\.password)["'][^>]*value=["']([^"']*)["']`)
+	reMySQLAddressHost      = regexp.MustCompile(`(?i)\(host=([^)]+)\)`)
+	reMySQLAddressPort      = regexp.MustCompile(`(?i)\(port=(\d+)\)`)
+	reJDBCWrapperPrefix     = regexp.MustCompile(`(?i)^(?:p6spy|log4jdbc|tracing|aws-wrapper|shardingsphere|otel):`)
+	reMySQLSubProto         = regexp.MustCompile(`(?i)^(mysql|mariadb):(?:replication|loadbalance|failover|aurora)://`)
+	reQueryParamExtract     = regexp.MustCompile(`(?:^|&)([^=&]+)=([^&]*)`)
+)
+
+func unescapeConfigText(s string) string {
+	s = html.UnescapeString(s)
+	s = strings.ReplaceAll(s, `\:`, `:`)
+	s = strings.ReplaceAll(s, `\=`, `=`)
+	return s
+}
+
+func resolveDefaultPlaceholders(s string) string {
+	for i := 0; i < 4; i++ {
+		next := reEnvDefaultPlaceholder.ReplaceAllString(s, "$1")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
+}
+
+func parseAuthoritySafe(authority string) (user, pass, host string, port int) {
+	hostPort := authority
+	// Split on the LAST '@' so passwords containing '@', ':', '#', '!' never break parsing!
+	if at := strings.LastIndex(authority, "@"); at >= 0 {
+		userInfo := authority[:at]
+		hostPort = authority[at+1:]
+		if colon := strings.Index(userInfo, ":"); colon >= 0 {
+			user = userInfo[:colon]
+			pass = userInfo[colon+1:]
+		} else {
+			user = userInfo
+		}
+		if u, err := url.QueryUnescape(user); err == nil {
+			user = u
+		}
+		if p, err := url.QueryUnescape(pass); err == nil {
+			pass = p
+		}
+	}
+	// Handle multi-host failover lists: host1:3306,host2:3306 -> host1:3306
+	if comma := strings.Index(hostPort, ","); comma >= 0 {
+		hostPort = hostPort[:comma]
+	}
+	// Handle IPv6 [::1]:3306
+	if strings.HasPrefix(hostPort, "[") {
+		if closeBr := strings.Index(hostPort, "]"); closeBr >= 0 {
+			host = hostPort[1:closeBr]
+			rest := hostPort[closeBr+1:]
+			if strings.HasPrefix(rest, ":") {
+				if p, err := strconv.Atoi(rest[1:]); err == nil && p > 0 {
+					port = p
+				}
+			}
+			return
+		}
+	}
+	if colon := strings.LastIndex(hostPort, ":"); colon >= 0 {
+		host = hostPort[:colon]
+		if p, err := strconv.Atoi(strings.TrimSpace(hostPort[colon+1:])); err == nil && p > 0 {
+			port = p
+		}
+	} else {
+		host = hostPort
+	}
+	return
+}
+
+func extractRawQueryParams(rawQuery string) map[string]string {
+	out := map[string]string{}
+	for _, m := range reQueryParamExtract.FindAllStringSubmatch(rawQuery, -1) {
+		k, _ := url.QueryUnescape(m[1])
+		v, _ := url.QueryUnescape(m[2])
+		if k != "" {
+			out[strings.ToLower(k)] = v
+		}
+	}
+	return out
+}
+
+func firstNonEmptyCapture(m []string) string {
+	for i := 1; i < len(m); i++ {
+		if m[i] != "" {
+			return m[i]
+		}
+	}
+	return ""
+}
+
+// ParseConnectionURL parses JDBC URLs (incl. p6spy/log4jdbc/replication/loadbalance/address=...),
+// standard DB URIs, Go MySQL DSNs, Redis/ES URLs, CLI commands, and multi-line YAML/properties/XML snippets.
 func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
-	raw := strings.TrimSpace(rawInput)
-	if raw == "" {
+	cleanedInput := unescapeConfigText(strings.TrimSpace(rawInput))
+	if cleanedInput == "" {
 		return nil, errors.New("请输入数据库连接 URL（支持 MySQL / Redis / Elasticsearch / PostgreSQL / SQLite）")
+	}
+
+	// Extract companion username/password from multi-line config snippets (YAML / .properties / XML / .env)
+	var snippetUser, snippetPass string
+	if m := reXMLPropUser.FindStringSubmatch(cleanedInput); len(m) > 1 {
+		snippetUser = strings.TrimSpace(m[1])
+	} else if m := reSnippetUser.FindStringSubmatch(cleanedInput); len(m) > 1 {
+		snippetUser = strings.TrimSpace(m[1])
+	}
+	if m := reXMLPropPass.FindStringSubmatch(cleanedInput); len(m) > 1 {
+		snippetPass = strings.TrimSpace(m[1])
+	} else if m := reSnippetPass.FindStringSubmatch(cleanedInput); len(m) > 1 {
+		snippetPass = strings.TrimSpace(firstNonEmptyCapture(m))
+	}
+	if strings.HasPrefix(snippetUser, "${") {
+		snippetUser = resolveDefaultPlaceholders(snippetUser)
+		if strings.HasPrefix(snippetUser, "${") {
+			snippetUser = ""
+		}
+	}
+	if strings.HasPrefix(snippetPass, "${") {
+		snippetPass = resolveDefaultPlaceholders(snippetPass)
+		if strings.HasPrefix(snippetPass, "${") {
+			snippetPass = ""
+		}
+	}
+
+	raw := cleanedInput
+	// If pasted text is a multi-line config block or has key prefix (url: ..., spring.datasource.url=...), extract the URL token!
+	if strings.Contains(raw, "\n") || (!strings.HasPrefix(strings.ToLower(raw), "redis-cli ") && !strings.HasPrefix(strings.ToLower(raw), "mysql ") && (strings.Contains(raw, "=") || strings.Contains(raw, "url:")) && !strings.HasPrefix(strings.ToLower(raw), "jdbc:") && !strings.Contains(raw, "://")) {
+		if m := reEmbeddedConnURL.FindString(raw); m != "" {
+			raw = m
+		}
+	} else if m := reEmbeddedConnURL.FindString(raw); m != "" && !strings.HasPrefix(strings.ToLower(raw), "redis-cli ") && !strings.HasPrefix(strings.ToLower(raw), "mysql ") && (strings.HasPrefix(strings.ToLower(raw), "url:") || strings.HasPrefix(strings.ToLower(raw), "jdbc-url:") || strings.Contains(strings.SplitN(raw, "://", 2)[0], "=") || strings.HasPrefix(raw, "<")) {
+		raw = m
+	}
+	// Trim wrapping quotes and trailing semicolons/commas
+	raw = strings.Trim(strings.TrimSpace(raw), `"'`+"`"+`,;`)
+	raw = resolveDefaultPlaceholders(raw)
+
+	applySnippetCreds := func(cfg *ConnectionConfig) *ConnectionConfig {
+		if cfg == nil {
+			return nil
+		}
+		if (cfg.Username == "" || (cfg.Driver == "mysql" && cfg.Username == "root" && snippetUser != "")) && snippetUser != "" {
+			cfg.Username = snippetUser
+		}
+		if cfg.Password == "" && snippetPass != "" {
+			cfg.Password = snippetPass
+		}
+		return cfg
 	}
 
 	// 1a. CLI format: redis-cli -h 127.0.0.1 -p 6379 -a pass -n 0 [--tls] [-u redis://...]
@@ -1047,7 +1561,8 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 			t := tokens[i]
 			switch {
 			case (t == "-u" || t == "--uri") && i+1 < len(tokens):
-				return ParseConnectionURL(tokens[i+1])
+				parsed, err := ParseConnectionURL(tokens[i+1])
+				return applySnippetCreds(parsed), err
 			case (t == "-h" || t == "--host") && i+1 < len(tokens):
 				i++
 				cfg.Host = tokens[i]
@@ -1068,7 +1583,7 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 			}
 		}
 		cfg.Name = fmt.Sprintf("Redis · %s:%d/db%d", cfg.Host, cfg.Port, parseRedisDBIndex(cfg.Database))
-		return cfg, nil
+		return applySnippetCreds(cfg), nil
 	}
 
 	// 1b. CLI format: mysql -h 127.0.0.1 -P 3306 -u root -p123456 mydb
@@ -1106,7 +1621,7 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		} else {
 			cfg.Name = fmt.Sprintf("MySQL · %s:%d", cfg.Host, cfg.Port)
 		}
-		return cfg, nil
+		return applySnippetCreds(cfg), nil
 	}
 
 	// 2. Go MySQL DSN format: user:pass@tcp(127.0.0.1:3306)/dbname?params
@@ -1129,17 +1644,74 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		} else {
 			cfg.Name = fmt.Sprintf("MySQL · %s:%d", cfg.Host, cfg.Port)
 		}
-		return cfg, nil
+		return applySnippetCreds(cfg), nil
 	}
 
-	// 3. Strip leading "jdbc:" prefix if present
+	// 3. Strip leading "jdbc:" prefix and any JDBC proxy/wrapper prefixes (p6spy:, log4jdbc:, tracing:, etc.)
 	work := raw
 	if strings.HasPrefix(strings.ToLower(work), "jdbc:") {
 		work = work[5:]
 	}
+	for reJDBCWrapperPrefix.MatchString(work) {
+		work = reJDBCWrapperPrefix.ReplaceAllString(work, "")
+	}
 
-	// SQLite URLs: sqlite:/path/to/db or sqlite:///path/to/db
+	// 3b. Handle MySQL Connector/J address=(protocol=tcp)(host=H)(port=P)/dbname?params
 	low := strings.ToLower(work)
+	if (strings.HasPrefix(low, "mysql:address=") || strings.HasPrefix(low, "mariadb:address=")) {
+		host := "127.0.0.1"
+		port := 3306
+		if hm := reMySQLAddressHost.FindStringSubmatch(work); len(hm) > 1 {
+			host = strings.TrimSpace(hm[1])
+		}
+		if pm := reMySQLAddressPort.FindStringSubmatch(work); len(pm) > 1 {
+			fmt.Sscanf(pm[1], "%d", &port)
+		}
+		after := work
+		if slash := strings.Index(after, ")/"); slash >= 0 {
+			after = after[slash+2:]
+		} else {
+			after = ""
+		}
+		dbName := after
+		var rawQuery string
+		if qi := strings.Index(dbName, "?"); qi >= 0 {
+			rawQuery = dbName[qi+1:]
+			dbName = dbName[:qi]
+		}
+		qMap := extractRawQueryParams(rawQuery)
+		user := qMap["user"]
+		if user == "" {
+			user = qMap["username"]
+		}
+		if user == "" {
+			user = "root"
+		}
+		pass := qMap["password"]
+		if pass == "" {
+			pass = qMap["pwd"]
+		}
+		connName := fmt.Sprintf("MySQL · %s:%d", host, port)
+		if dbName != "" {
+			connName = fmt.Sprintf("MySQL · %s@%s", dbName, host)
+		}
+		return applySnippetCreds(&ConnectionConfig{
+			Name:     connName,
+			Driver:   "mysql",
+			Host:     host,
+			Port:     port,
+			Database: dbName,
+			Username: user,
+			Password: pass,
+			SSLMode:  qMap["sslmode"],
+		}), nil
+	}
+
+	// 3c. Normalize MySQL/MariaDB cluster/HA sub-protocols
+	work = reMySQLSubProto.ReplaceAllString(work, "$1://")
+	low = strings.ToLower(work)
+
+	// 3d. SQLite URLs: sqlite:/path/to/db or sqlite:///path/to/db
 	if strings.HasPrefix(low, "sqlite:") || strings.HasPrefix(low, "sqlite3:") {
 		idx := strings.Index(work, ":")
 		dbPath := work[idx+1:]
@@ -1160,12 +1732,12 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		work = "mysql://" + work
 	}
 
-	u, err := url.Parse(work)
-	if err != nil {
-		return nil, fmt.Errorf("无法解析数据库 URL: %w", err)
-	}
+	schemeEnd := strings.Index(work, "://")
+	rawScheme := strings.ToLower(strings.TrimSpace(work[:schemeEnd]))
+	// Support SQLAlchemy dialect+driver schemes like mysql+pymysql:// or postgresql+psycopg2://
+	scheme := strings.Split(rawScheme, "+")[0]
+	rest := work[schemeEnd+3:]
 
-	scheme := strings.ToLower(u.Scheme)
 	var driver string
 	defaultPort := 3306
 	defaultSSL := ""
@@ -1197,38 +1769,47 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		return nil, fmt.Errorf("不支持的数据库协议 %q（支持 mysql / redis / elasticsearch(es/http/https) / postgresql / sqlite）", scheme)
 	}
 
-	host := u.Hostname()
+	// Split rest safely into authority / path / rawQuery without breaking on special chars in passwords
+	var rawQuery string
+	if qi := strings.Index(rest, "?"); qi >= 0 {
+		rawQuery = rest[qi+1:]
+		rest = rest[:qi]
+	}
+	var authority, pathPart string
+	if si := strings.Index(rest, "/"); si >= 0 {
+		authority = rest[:si]
+		pathPart = rest[si+1:]
+	} else {
+		authority = rest
+	}
+
+	user, pass, host, port := parseAuthoritySafe(authority)
 	if host == "" {
 		host = "127.0.0.1"
 	}
-	port := defaultPort
-	if u.Port() != "" {
-		fmt.Sscanf(u.Port(), "%d", &port)
+	if port == 0 {
+		port = defaultPort
 	}
-	dbName := strings.TrimPrefix(u.Path, "/")
-	// Handle SQL Server / JDBC semicolon params if appended to path
+	dbName := strings.TrimPrefix(pathPart, "/")
 	if semi := strings.Index(dbName, ";"); semi >= 0 {
 		dbName = dbName[:semi]
 	}
-
-	user := ""
-	pass := ""
-	if u.User != nil {
-		user = u.User.Username()
-		pass, _ = u.User.Password()
+	if u, err := url.PathUnescape(dbName); err == nil {
+		dbName = u
 	}
-	q := u.Query()
+
+	qMap := extractRawQueryParams(rawQuery)
 	if user == "" {
-		if qu := q.Get("user"); qu != "" {
+		if qu := qMap["user"]; qu != "" {
 			user = qu
-		} else if qu := q.Get("username"); qu != "" {
+		} else if qu := qMap["username"]; qu != "" {
 			user = qu
 		}
 	}
 	if pass == "" {
-		if qp := q.Get("password"); qp != "" {
+		if qp := qMap["password"]; qp != "" {
 			pass = qp
-		} else if qp := q.Get("pwd"); qp != "" {
+		} else if qp := qMap["pwd"]; qp != "" {
 			pass = qp
 		}
 	}
@@ -1237,7 +1818,7 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 	}
 	if driver == "redis" {
 		if dbName == "" {
-			if qdb := q.Get("db"); qdb != "" {
+			if qdb := qMap["db"]; qdb != "" {
 				dbName = qdb
 			} else {
 				dbName = "0"
@@ -1245,9 +1826,15 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		}
 	}
 
-	sslMode := q.Get("sslmode")
+	sslMode := qMap["sslmode"]
 	if sslMode == "" {
-		sslMode = defaultSSL
+		if strings.EqualFold(qMap["usessl"], "true") {
+			sslMode = "require"
+		} else if strings.EqualFold(qMap["usessl"], "false") {
+			sslMode = "disable"
+		} else {
+			sslMode = defaultSSL
+		}
 	}
 	labelDrv := "MySQL"
 	switch driver {
@@ -1265,7 +1852,7 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		connName = fmt.Sprintf("%s · %s@%s", labelDrv, dbName, host)
 	}
 
-	return &ConnectionConfig{
+	return applySnippetCreds(&ConnectionConfig{
 		Name:     connName,
 		Driver:   driver,
 		Host:     host,
@@ -1274,5 +1861,5 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		Username: user,
 		Password: pass,
 		SSLMode:  sslMode,
-	}, nil
+	}), nil
 }

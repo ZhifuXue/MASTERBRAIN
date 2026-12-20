@@ -161,6 +161,20 @@ type pluginCompatRule struct {
 }
 
 var nativePluginCompatRules = []pluginCompatRule{
+	{"devhelper", "native-built-in", "已由 MASTERBRAIN 原生接管京东 DevHelper AI 提交信息生成、提交规范模板与研发效率工具", []string{"ai", "git", "commit-msg", "devtools"}},
+	{"joycode", "native-built-in", "已由 MASTERBRAIN 原生兼容京东 JoyCode 智能编程助手、AI Commit 与网关授权同步", []string{"ai", "git", "commit-msg"}},
+	{"joycoder", "native-built-in", "已由 MASTERBRAIN 原生兼容京东 JoyCoder 智能编码助手与 AI Commit", []string{"ai", "git", "commit-msg"}},
+	{"git-commit-message-helper", "native-built-in", "已由 MASTERBRAIN 原生接管 Git Commit 规范模板与 AI 提交信息生成", []string{"ai", "git", "commit-msg"}},
+	{"commit-message-helper", "native-built-in", "已由 MASTERBRAIN 原生接管 Git Commit 规范模板与 AI 提交信息生成", []string{"ai", "git", "commit-msg"}},
+	{"git-commit-template", "native-built-in", "已由 MASTERBRAIN 原生接管 Git Commit 规范模板与 AI 提交信息生成", []string{"ai", "git", "commit-msg"}},
+	{"aicommit", "native-built-in", "已由 MASTERBRAIN 原生接管 Git Commit 规范模板与 AI 提交信息生成", []string{"ai", "git", "commit-msg"}},
+	{"ai-commit", "native-built-in", "已由 MASTERBRAIN 原生接管 Git Commit 规范模板与 AI 提交信息生成", []string{"ai", "git", "commit-msg"}},
+	{"lingma", "native-built-in", "已由 MASTERBRAIN AI Hub 与 AI Commit 引擎原生兼容接管", []string{"ai", "commit-msg"}},
+	{"tongyi", "native-built-in", "已由 MASTERBRAIN AI Hub 与 AI Commit 引擎原生兼容接管", []string{"ai", "commit-msg"}},
+	{"codegeex", "native-built-in", "已由 MASTERBRAIN AI Hub 与 AI Commit 引擎原生兼容接管", []string{"ai", "commit-msg"}},
+	{"marscode", "native-built-in", "已由 MASTERBRAIN AI Hub 与 AI Commit 引擎原生兼容接管", []string{"ai", "commit-msg"}},
+	{"fitten", "native-built-in", "已由 MASTERBRAIN AI Hub 与 AI Commit 引擎原生兼容接管", []string{"ai", "commit-msg"}},
+	{"comate", "native-built-in", "已由 MASTERBRAIN AI Hub 与 AI Commit 引擎原生兼容接管", []string{"ai", "commit-msg"}},
 	{"gittoolbox", "native-built-in", "已由 JetLite 内置行内 Git Blame / 分支状态 / 提交图谱原生接管", []string{"git", "blame"}},
 	{"gitlens", "native-built-in", "已由 JetLite 内置 Git Blame / Side-by-Side Diff / 历史追溯原生接管", []string{"git", "blame"}},
 	{"eamodio.gitlens", "native-built-in", "已由 JetLite 内置 Git Blame / 历史 / Diff 原生接管", []string{"git", "blame"}},
