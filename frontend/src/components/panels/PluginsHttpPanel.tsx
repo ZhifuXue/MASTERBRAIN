@@ -154,15 +154,12 @@ Accept: application/json
               background: 'linear-gradient(155deg, rgba(59,124,246,0.1) 0%, rgba(79,192,207,0.04) 100%)',
               display: 'flex', flexDirection: 'column', gap: 7,
             }}>
-              <div style={{ fontWeight: 700, fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Layers size={13} color="var(--accent-text)" /> 一键迁移现有 IDE 配置与插件
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                自动扫描本机 <b>IntelliJ / PyCharm / VS Code / Cursor / Eclipse</b>，一键同步全量配置、快捷键、SDK、数据库与全部插件。
+              <div style={{ fontWeight: 600, fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Layers size={13} color="var(--accent-text)" /> IDE 配置与插件迁移
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => onOpenMigrate?.('auto')}>
-                  <Layers size={11.5} /> 一键迁移向导
+                  <Layers size={11.5} /> 一键迁移
                 </button>
                 <button className="btn btn-sm" onClick={() => onOpenMigrate?.('marketplace')}>
                   <Package size={11.5} color="var(--cyan)" /> 插件市场
@@ -173,36 +170,35 @@ Accept: application/json
             {/* JetBrains .idea/ */}
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 9, background: 'var(--bg-panel-alt)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                <span style={{ fontWeight: 700, fontSize: 12 }}>JetBrains (.idea/)</span>
-                <span className={`pill ${ideaInfo?.hasIdeaDir ? 'pill-green' : ''}`}>{ideaInfo?.hasIdeaDir ? 'Detected' : 'None'}</span>
+                <span style={{ fontWeight: 600, fontSize: 12 }}>JetBrains (.idea/)</span>
+                <span className={`pill ${ideaInfo?.hasIdeaDir ? 'pill-green' : ''}`}>{ideaInfo?.hasIdeaDir ? '已识别' : '未发现'}</span>
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                 {ideaInfo?.jdkName && <div>JDK: <b>{ideaInfo.jdkName}</b> ({ideaInfo.languageLevel || 'default'})</div>}
                 {ideaInfo?.modules?.length > 0 && <div>Modules: <b>{ideaInfo.modules.join(', ')}</b></div>}
-                {ideaInfo?.hasDataSources && <div style={{ color: 'var(--cyan)' }}>dataSources.xml ready to import in DB Explorer</div>}
-                {!ideaInfo?.hasIdeaDir && <div>Open any IntelliJ/PyCharm repo to auto-read modules, runConfigs &amp; dataSources.</div>}
+                {ideaInfo?.hasDataSources && <div style={{ color: 'var(--cyan)' }}>dataSources.xml</div>}
+                {!ideaInfo?.hasIdeaDir && <div style={{ color: 'var(--text-muted)' }}>无 .idea 目录</div>}
               </div>
             </div>
 
             {/* VS Code .vscode/ & .code-workspace */}
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 9, background: 'var(--bg-panel-alt)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                <span style={{ fontWeight: 700, fontSize: 12 }}>VS Code (.vscode / .code-workspace)</span>
+                <span style={{ fontWeight: 600, fontSize: 12 }}>VS Code (.vscode/)</span>
                 <span className={`pill ${vs?.hasVSCodeDir || vs?.workspaceFiles?.length ? 'pill-blue' : ''}`}>
-                  {vs?.hasVSCodeDir || vs?.workspaceFiles?.length ? 'Detected' : 'None'}
+                  {vs?.hasVSCodeDir || vs?.workspaceFiles?.length ? '已识别' : '未发现'}
                 </span>
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                 {(vs?.tasksCount > 0 || vs?.launchCount > 0 || vs?.snippetsCount > 0) && (
                   <div>
-                    Auto-imported: <b>{vs.tasksCount || 0}</b> tasks · <b>{vs.launchCount || 0}</b> launches · <b>{vs.snippetsCount || 0}</b> snippets
+                    {vs.tasksCount || 0} tasks · {vs.launchCount || 0} launches · {vs.snippetsCount || 0} snippets
                   </div>
                 )}
-                {vs?.tabSize > 0 && <div>settings.json: tabSize <b>{vs.tabSize}</b>{vs.fontSize ? ` · fontSize ${vs.fontSize}` : ''}</div>}
-                {vs?.pythonInterpreter && <div className="mono" style={{ fontSize: 10.5 }}>Python: {vs.pythonInterpreter}</div>}
+                {vs?.tabSize > 0 && <div>tabSize: <b>{vs.tabSize}</b>{vs.fontSize ? ` · fontSize: ${vs.fontSize}` : ''}</div>}
+                {vs?.pythonInterpreter && <div className="mono" style={{ fontSize: 10.5 }}>{vs.pythonInterpreter}</div>}
                 {vs?.workspaceFolders?.length > 0 && (
                   <div style={{ marginTop: 5, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                    <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)' }}>Workspace Roots (.code-workspace):</div>
                     {vs.workspaceFolders.map((wf: string) => (
                       <button key={wf} className="btn btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => onOpenFolder?.(wf)}>
                         <FolderOpen size={11} color="var(--yellow)" /> {wf.split(/[\\/]/).pop() || wf}
@@ -211,7 +207,7 @@ Accept: application/json
                   </div>
                 )}
                 {!vs?.hasVSCodeDir && !vs?.workspaceFiles?.length && (
-                  <div>Supports JSONC settings.json, tasks.json, launch.json, .code-snippets, .code-workspace &amp; ⌘⇧P / ⌘P.</div>
+                  <div style={{ color: 'var(--text-muted)' }}>无 .vscode 目录</div>
                 )}
               </div>
             </div>
@@ -219,33 +215,30 @@ Accept: application/json
             {/* Eclipse .project / .classpath / .settings / *.launch */}
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 9, background: 'var(--bg-panel-alt)' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                <span style={{ fontWeight: 700, fontSize: 12 }}>Eclipse (.project / .classpath / .launch)</span>
+                <span style={{ fontWeight: 600, fontSize: 12 }}>Eclipse (.project)</span>
                 <span className={`pill ${ec?.hasEclipseProject || ec?.hasClasspath ? 'pill-orange' : ''}`}>
-                  {ec?.hasEclipseProject || ec?.hasClasspath ? 'Detected' : 'None'}
+                  {ec?.hasEclipseProject || ec?.hasClasspath ? '已识别' : '未发现'}
                 </span>
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                {ec?.projectName && <div>Project: <b>{ec.projectName}</b> {ec.javaCompliance ? `(Java ${ec.javaCompliance})` : ''}</div>}
-                {ec?.natures?.length > 0 && <div>Natures: <b>{ec.natures.join(', ')}</b></div>}
-                {ec?.sourceDirs?.length > 0 && <div>Sources: <code className="mono">{ec.sourceDirs.join(', ')}</code></div>}
-                {ec?.jreContainer && <div>JRE: <b>{ec.jreContainer}</b></div>}
-                {ec?.launchFiles?.length > 0 && <div>Launches: <b>{ec.launchFiles.join(', ')}</b> (in top Run menu)</div>}
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                {ec?.projectName && <div><b>{ec.projectName}</b> {ec.javaCompliance ? `(Java ${ec.javaCompliance})` : ''}</div>}
+                {ec?.natures?.length > 0 && <div>{ec.natures.join(', ')}</div>}
+                {ec?.sourceDirs?.length > 0 && <div><code className="mono">{ec.sourceDirs.join(', ')}</code></div>}
+                {ec?.jreContainer && <div>{ec.jreContainer}</div>}
+                {ec?.launchFiles?.length > 0 && <div>{ec.launchFiles.join(', ')}</div>}
                 {!ec?.hasEclipseProject && !ec?.hasClasspath && (
-                  <div>Supports .project, .classpath, .settings/*.prefs, *.launch &amp; ⌘⇧R / ⌘⇧T / ⌥⇧R shortcuts.</div>
+                  <div style={{ color: 'var(--text-muted)' }}>无 .project 文件</div>
                 )}
               </div>
             </div>
 
             {/* Universal Package & Theme Importer */}
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 9, background: 'var(--bg-panel-alt)' }}>
-              <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Palette size={13} color="var(--cyan)" /> 离线安装插件 / 主题 / 配置包
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginBottom: 7, lineHeight: 1.5 }}>
-                支持 <b>IntelliJ</b> (<code>settings.zip / .jar / .icls</code>)、<b>VS Code</b> (<code>.vsix / theme.json</code>)、<b>Eclipse</b> (<code>.epf / .jar</code>)。
+              <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
+                <Palette size={13} color="var(--cyan)" /> 离线安装插件 / 主题
               </div>
               <label className="btn btn-primary btn-sm" style={{ display: 'inline-flex' }}>
-                <Upload size={12} /> 导入 .vsix / .jar / settings.zip / .epf
+                <Upload size={12} /> 选择 .vsix / .jar / .zip / .epf
                 <input type="file" accept=".jar,.zip,.vsix,.icls,.xml,.json,.epf" style={{ display: 'none' }} onChange={handlePackageUpload} />
               </label>
               {importMsg && <div style={{ marginTop: 6, fontSize: 11, color: importMsg.includes('失败') ? 'var(--red)' : 'var(--green-bright)' }}>{importMsg}</div>}

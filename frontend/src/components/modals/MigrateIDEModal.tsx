@@ -210,11 +210,10 @@ export const MigrateIDEModal: React.FC<MigrateIDEModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 720, maxHeight: '86vh' }} onClick={(e) => e.stopPropagation()}>
-        <div className="panel-header">
+      <div className="modal-box" data-testid="migrate-ide-modal" style={{ width: 720, maxHeight: '86vh' }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
-            <Layers size={15} color="var(--accent-text)" />
-            全生态一键迁移 &amp; 插件安装中心（IntelliJ · VS Code · Eclipse）
+            <Layers size={14} color="var(--accent-text)" /> IDE 配置迁移与插件
           </span>
           <button className="btn btn-ghost btn-sm" onClick={onClose}><X size={14} /></button>
         </div>

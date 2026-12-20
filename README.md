@@ -319,12 +319,13 @@ cd backend && go test -race -v ./...
 - **人性化分支切换与对比**：底部状态栏点击当前分支名即可呼出 **VCS Popup**，支持脏工作区 **Smart Checkout（自动暂存未提交修改 → 切换分支 → 自动恢复修改）**、跨分支差异对比以及可视化 Stash 管理。
 - **三栏可视化冲突解决器 (`Git → Resolve Merge Conflicts...`)**：遇到 Merge / Pull 冲突时打开左（Ours）/ 中（合并结果）/ 右（Theirs）三栏视图，支持逐块一键采纳左/右/双方或调用 **AI 智能合并冲突**。
 
-### 7. 内置 DataGrip 级数据库客户端（MySQL 置顶 + 工程多格式连接串深度自动识别 + MyBatis-Plus 生成）
-- 点击左侧栏 **Database Client** 图标 → 点击 `+ New Connection`：
-  - **MySQL / MariaDB 位于第 1 位默认选中**（同时内置纯 Go PostgreSQL、SQLite 驱动，并支持 **Elasticsearch / Redis**，**零外部 JDBC 驱动下载**）。
-  - **一键粘贴 URL 自动填充**：在弹窗顶部的快速粘贴框直接粘贴 `jdbc:mysql://user:pass@host:3306/db`、`mysql://...`、Go DSN `user:pass@tcp(host:3306)/db`、`p6spy:` / `log4jdbc:` / `mysql:replication://` / `loadbalance://` / `failover://` / Connector/J `address=(protocol=tcp)(host=...)(port=...)` 多行 YAML/XML/properties 片段或 `mysql -h ... -u ... -p...`，自动处理 XML `&amp;`、`.properties` 转义、`${VAR:default}` 与含 `@`/`:`/`#`/`!` 的复杂密码，主机、端口、库名、账号密码全部自动解析填好！
-  - **打开工程自动扫描 + 工程配置雷达**：打开项目时自动触发两阶段深度扫描（也可点击数据库面板 **「工程配置雷达」** 手动重扫），覆盖 `application*.yml` / `.properties`、Druid / Hikari / Dynamic / ShardingSphere 多数据源、Spring / MyBatis XML、`pom.xml` Maven 属性与跨文件环境变量引用、`.env*`、`docker-compose.yml`、Django `DATABASES` 及 SQLite 文件。
-  - **DataGrip 级交互与一键代码生成**：支持实时 **Database/Schema 切换**、**`数据 (Data)` / `结构与索引 (Structure：字段注释·主键·索引·外键)`** 双视图、多标签 SQL 控制台、表右键快捷菜单、可视化表单新增/克隆行弹窗、结果网格过滤/排序/`LIMIT-OFFSET` 分页、CSV/JSON/SQL/**Markdown** 导出，以及**一键生成 MyBatis-Plus 实体类（`@TableName`/`@TableId`/`@TableField`）与 MyBatis Mapper XML + 接口**（同时保留 Java JPA/Record、Python SQLAlchemy/Pydantic、Go Struct、TypeScript 生成）。
+### 7. 内置超越 DBeaver 的数据库工作台（MySQL 置顶 · SSH/SSL · ER 图 · 执行计划 · 服务监控）
+- 点击右侧栏 **数据** 图标 → `+ 新建连接`（三标签弹窗：**`常规` | `SSH / SSL` | `高级参数`**）：
+  - **MySQL / MariaDB 位于第 1 位默认选中**（同时内置纯 Go PostgreSQL、SQLite、**Redis / Elasticsearch**，**零外部驱动下载**）。
+  - **双向 JDBC URL 实时同步与多格式粘贴**：粘贴 `jdbc:mysql://...`、`mysql://...`、Go DSN、`p6spy:` / `replication://` / `loadbalance://` / 多行 YAML / XML / properties 片段即刻填充表单；反向修改主机/端口/库名/时区/字符集也会实时同步回 URL 栏，支持含 `@`/`:`/`?`/`#`/`!` 复杂密码与 JDBC 参数自动过滤翻译。
+  - **免保存库探测与企业级连接安全**：内置 **`刷新库` (`SHOW DATABASES`)** 免保存探测、`测试连接` 实时返回版本号与延迟 `ms`、**SSH 跳板机端口转发隧道**、**TLS/SSL（CA/客户端证书）**、IANA 时区 / 字符集设置以及 **`Dev/Test/Stage/Prod` 环境标签与生产写操作保护弹窗**。
+  - **工程多格式配置自动扫描**：打开工程自动触发两阶段扫描（也可点击 **「工程配置雷达」** 手动重扫），覆盖 `application*.yml`/`.properties`、Druid/Hikari/ShardingSphere 多数据源、XML、`pom.xml`、`.env*`、`docker-compose.yml` 与 Django 配置。
+  - **全套 DataGrip 级开发与运维视图**：支持库表侧栏内联展开字段、**表/视图/存储过程/触发器** 分类浏览、多标签 SQL 控制台、**多语句多结果集标签页**、**手动事务（`BEGIN` / `COMMIT` / `ROLLBACK`）**、服务端 `WHERE` 过滤栏、双击单元格直改、单元格/表右键菜单、**单行 Pretty-JSON 检视抽屉**、**可视化表设计器（`CREATE`/`ALTER` DDL 预览与执行）**、**可视化 `EXPLAIN` 执行计划与索引优化建议**、**交互式 SVG ER 图（物理外键 + `*_id` 智能推断虚线）**、**服务监控（`SHOW FULL PROCESSLIST` + `KILL` + 参数搜索）**、**SQL Dump 导出与多语句脚本导入**、**一键模拟测试数据生成**、4 格式导出（CSV/JSON/Markdown/SQL）及 **8 种 ORM/实体类代码生成**（MyBatis-Plus/XML/JPA/Record/SQLAlchemy/Pydantic/Go Struct/TypeScript）。
 
 ### 8. 内置 Beyond Compare 全功能对比套件
 - 点击左侧栏 **Beyond Compare Suite** 图标（或菜单 `Tools → Beyond Compare Suite`）：
@@ -392,14 +393,14 @@ cd backend && go test -race -v ./...
 
 ---
 
-## 五、持续演进的自动化回归测试体系 (Regression Test Suite)
+## 五、持续演进的自动化回归测试体系 (150+ Micro-Feature Regression Matrix)
 
-本项目维护一套严格的五层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
-1. **静态门禁**：杜绝任何 Electron 不兼容的原生阻塞弹窗（`window.prompt / confirm / alert`）。
-2. **TypeScript 与懒加载分包门禁**：严格校验首屏包体积（`< 480 KB`）与 Monaco/XTerm 按需异步拆分。
-3. **四端交叉编译门禁**：每次构建自动校验 `windows/amd64`（含 Win32 ConPTY）、`darwin/arm64`、`darwin/amd64`、`linux/amd64` 零警告通过。
-4. **Go `-race` 全接口并发回归测试**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go)）：覆盖全部项目模板脚手架、Git 克隆/拉取/行级 Blame、Maven `settings.xml` 注入、MySQL URL 解析、AI 实时 `/models` 拉取与终端 PTY 退格编辑。
-5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js)）：真实启动桌面窗口模拟用户点击全流程并校验操作系统私有内存占用（`< 100 MB`）。
+本项目维护一套覆盖 **150+ 细粒度功能点与易用性断言** 的五层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
+1. **静态与卫生门禁 (`TC-001`、`TC-005`、`TC-006`)**：杜绝原生阻塞弹窗（`window.prompt / confirm / alert`）、拦截冗余噪声文案回潮、拦截硬编码密钥。
+2. **TypeScript 与懒加载分包门禁 (`TC-002`、`TC-003`)**：严格校验首屏入口 JS 体积（`< 480 KB`）与 Monaco/XTerm 按需异步拆分。
+3. **四端交叉编译门禁 (`TC-004`)**：每次构建自动校验 `windows/amd64`（含 Win32 ConPTY）、`darwin/arm64`、`darwin/amd64`、`linux/amd64` 零警告通过。
+4. **Go `-race` 全接口与真实 TCP MySQL v10 协议回归测试**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go) + [`micro_feature_matrix_test.go`](./backend/internal/server/micro_feature_matrix_test.go)）：内置纯 Go MySQL Protocol v10 模拟服务端，覆盖特殊字符密码 DSN、SSH 隧道、DB 探测、表设计器、可视化 `EXPLAIN`、ER 图、服务监控/`KILL`、多语句多结果集、手动事务、Dump/Import、Mock 数据生成、Git 分支/Stash/三路冲突合并、Beyond Compare 与 AI 多文件回滚。
+5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测（`85/85` 全量场景）**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js) + [`tests/e2e_micro_feature_suite.js`](./tests/e2e_micro_feature_suite.js)）：内置 Node TCP MySQL v10 协议服务端，真实启动桌面窗口模拟点击校验 UI 像素级对齐、无溢出、无杂乱描述、全部 MySQL/DataGrip 进阶工作流与 `<100MB` 私有内存占用。
 
 ---
 

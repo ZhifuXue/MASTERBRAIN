@@ -170,23 +170,23 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-            <Rocket size={16} color="var(--accent-text)" />
-            <span style={{ fontWeight: 700, fontSize: 13.5 }}>MASTERBRAIN 无感热更新与发行中心</span>
-            <span className="pill mono" style={{ fontSize: 10.5 }}>每 1 小时自动双校验</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Rocket size={15} color="var(--accent-text)" />
+            <span style={{ fontWeight: 600, fontSize: 13 }}>更新中心</span>
+            <span className="pill mono" style={{ fontSize: 10 }}>每小时自动检查</span>
           </div>
           <button className="btn btn-ghost btn-sm" onClick={onClose}>
             <X size={14} />
           </button>
         </div>
 
-        <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
           {/* Status Banner */}
           <div
             data-testid="update-reason-badge"
             style={{
-              padding: '12px 14px',
-              borderRadius: 10,
+              padding: '10px 12px',
+              borderRadius: 8,
               border: `1px solid ${status?.hasUpdate ? 'rgba(63, 178, 115, 0.36)' : 'var(--border-strong)'}`,
               background: status?.hasUpdate ? 'var(--green-soft)' : 'var(--bg-panel-alt)',
               display: 'flex',
@@ -195,19 +195,18 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
               gap: 12,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
               {status?.hasUpdate ? (
-                <Sparkles size={18} color="var(--green-bright)" />
+                <Sparkles size={16} color="var(--green-bright)" />
               ) : (
-                <CheckCircle2 size={18} color="var(--accent-text)" />
+                <CheckCircle2 size={16} color="var(--accent-text)" />
               )}
               <div>
-                <div style={{ fontWeight: 700, fontSize: 13, color: status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)' }}>
+                <div style={{ fontWeight: 600, fontSize: 12.5, color: status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)' }}>
                   {reasonLabel}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                  自动轮询策略：每 60 分钟自动执行「语义版本号 + 构建时间戳」双重比对
-                  {status?.lastCheckedAt ? ` · 上次检查 ${fmtTs(undefined, status.lastCheckedAt)}` : ''}
+                <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 1 }}>
+                  版本号与构建时间戳双重比对{status?.lastCheckedAt ? ` · 上次 ${fmtTs(undefined, status.lastCheckedAt)}` : ''}
                 </div>
               </div>
             </div>
@@ -226,40 +225,34 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
 
           {/* Dual Version + Timestamp Comparison Grid */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <div style={{ padding: '11px 13px', borderRadius: 9, background: 'var(--bg-panel-alt)', border: '1px solid var(--border)' }}>
-              <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>LOCAL BUILD // 当前运行版本</div>
-              <div className="mono" style={{ fontSize: 15, fontWeight: 700, marginTop: 4 }}>
+            <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border)' }}>
+              <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>当前版本</div>
+              <div className="mono" style={{ fontSize: 15, fontWeight: 600, marginTop: 3 }}>
                 v{status?.localVersion || '2.0.0'}
                 {status?.localCommit ? <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>({status.localCommit.slice(0, 7)})</span> : null}
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 5 }}>
                 <Clock size={11} />
                 <span>{fmtTs(status?.localBuildTimestamp, status?.localBuildTimeISO)}</span>
               </div>
-              <div style={{ fontSize: 10.5, color: 'var(--green-bright)', marginTop: 4 }}>
-                ✓ 升级后自动彻底删除旧安装包与临时缓存（零垃圾堆积）
-              </div>
             </div>
 
-            <div style={{ padding: '11px 13px', borderRadius: 9, background: 'var(--bg-panel-alt)', border: '1px solid var(--border-strong)' }}>
-              <div className="mono" style={{ fontSize: 10.5, color: 'var(--accent-text)' }}>REMOTE LATEST // 云端最新发行包</div>
-              <div className="mono" style={{ fontSize: 15, fontWeight: 700, marginTop: 4, color: status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)' }}>
+            <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border-strong)' }}>
+              <div style={{ fontSize: 10.5, color: 'var(--accent-text)' }}>最新版本</div>
+              <div className="mono" style={{ fontSize: 15, fontWeight: 600, marginTop: 3, color: status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)' }}>
                 {latest ? `v${latest.version}` : checking ? '同步中...' : `v${status?.localVersion || '2.0.0'}`}
                 {latest?.commit ? <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>({latest.commit.slice(0, 7)})</span> : null}
               </div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 4, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 5 }}>
                 <Clock size={11} />
-                <span>{latest ? fmtTs(latest.buildTimestamp, latest.buildTimeISO) : '等待获取远端清单'}</span>
+                <span>{latest ? fmtTs(latest.buildTimestamp, latest.buildTimeISO) : '待获取'}</span>
               </div>
             </div>
           </div>
 
           {/* Release Notes */}
           {latest?.notes && (
-            <div style={{ padding: '10px 13px', borderRadius: 8, background: 'rgba(0,0,0,0.22)', border: '1px solid var(--border)', fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-              <div className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 4 }}>
-                更新说明 · Release Highlights
-              </div>
+            <div style={{ padding: '9px 12px', borderRadius: 7, background: 'var(--bg-editor)', border: '1px solid var(--border)', fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
               {latest.notes}
             </div>
           )}
@@ -268,25 +261,20 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
           <div
             data-testid="update-preserve-guarantee"
             style={{
-              padding: '11px 13px',
-              borderRadius: 9,
+              padding: '8px 11px',
+              borderRadius: 7,
               background: 'var(--accent-soft)',
-              border: '1px solid rgba(53, 116, 240, 0.28)',
+              border: '1px solid rgba(53, 116, 240, 0.25)',
               display: 'flex',
-              alignItems: 'flex-start',
-              gap: 9,
-              fontSize: 11.8,
-              lineHeight: 1.52,
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 11.5,
             }}
           >
-            <ShieldCheck size={16} color="var(--accent-text)" style={{ flexShrink: 0, marginTop: 2 }} />
-            <div>
-              <strong style={{ color: 'var(--text-primary)' }}>100% 无感升级与配置状态保护：</strong>
-              <span style={{ color: 'var(--text-secondary)', marginLeft: 4 }}>
-                所有用户配置、Maven/JDK/Python 路径、AI 服务商密钥、数据库连接、已迁移插件，以及<strong>当前已打开的工程、编辑标签页、光标位置与未保存代码草稿</strong>均独立持久化于{' '}
-                <code className="mono" style={{ fontSize: 11 }}>{status?.preservedDir || '~/.jetlite'}</code>，程序内更新或安装包覆盖安装均绝不清理任何用户数据。
-              </span>
-            </div>
+            <ShieldCheck size={14} color="var(--accent-text)" style={{ flexShrink: 0 }} />
+            <span style={{ color: 'var(--text-primary)' }}>
+              <strong>100% 无感升级与配置状态保护</strong>（保留 <code className="mono" style={{ fontSize: 11 }}>{status?.preservedDir || '~/.jetlite'}</code> 与当前会话）
+            </span>
           </div>
 
           {/* Download Progress Bar */}

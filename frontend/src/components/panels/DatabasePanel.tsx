@@ -1,15 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Database, Plus, Trash2, Play, RefreshCw, Download, Table2, Key,
-  FileCode, Sparkles, Upload, Check, Columns, Eye, Radar, Code2,
-  Bookmark, GitCompare, Search, Copy, Edit3, Layers, ArrowUp, ArrowDown,
-  ChevronLeft, ChevronRight, X, PlusCircle
+  Activity, ArrowDown, ArrowUp, Bookmark, Check, ChevronDown, ChevronLeft,
+  ChevronRight, Code2, Columns, Copy, Database, Dice5, Download, Edit3, Eye,
+  FileCode, GitCompare, Key, Layers, PanelRight, Play, Plus, PlusCircle,
+  Radar, RefreshCw, RotateCcw, Search, Sparkles, Table2, Trash2, Upload, X,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { initMonaco, monaco, monacoThemeForApp, updateSQLSchemaCompletions } from '../../editor/monacoSetup';
 import { SavedQuery } from '../../types';
 import { fmtShortcut } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
+import { ConnectionFormState, DB_ENGINES, DbConnectionModal } from './db/DbConnectionModal';
+import {
+  ERDiagramView, ExplainPlanView, RowInspectorDrawer, ServerMonitorModal,
+  SqlDumpImportModal, TableDesignerModal,
+} from './db/DbProViews';
 
 interface DatabasePanelProps {
   workspaceRoot: string;
@@ -23,14 +28,6 @@ interface DatabasePanelProps {
   onSendToCompare?: (leftText: string, title: string) => void;
   onAISqlRequest?: (schemaSummary: string, naturalPrompt: string) => Promise<string>;
 }
-
-const DB_ENGINES = [
-  { id: 'mysql', label: 'MySQL', badge: '推荐 #1', defaultPort: 3306, defaultUser: 'root', defaultDb: '', defaultName: 'Local MySQL', color: '#4ea1ff' },
-  { id: 'redis', label: 'Redis', badge: 'KV 缓存', defaultPort: 6379, defaultUser: '', defaultDb: '0', defaultName: 'Local Redis', color: '#ff6477' },
-  { id: 'elasticsearch', label: 'Elasticsearch', badge: 'ES 检索', defaultPort: 9200, defaultUser: '', defaultDb: '', defaultName: 'Local Elasticsearch', color: '#38d39f' },
-  { id: 'postgres', label: 'PostgreSQL', badge: 'PG', defaultPort: 5432, defaultUser: 'postgres', defaultDb: '', defaultName: 'Local PostgreSQL', color: '#7ea6ff' },
-  { id: 'sqlite', label: 'SQLite', badge: '本地文件', defaultPort: 0, defaultUser: '', defaultDb: '', defaultName: 'Local SQLite', color: '#f5b95f' },
-] as const;
 
 const CODE_TARGETS = [
   { id: 'java-mybatis-plus', label: 'MyBatis-Plus' },
@@ -89,6 +86,45 @@ function fmtBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function envColor(envTag?: string): string {
+  switch ((envTag || '').toLowerCase()) {
+    case 'prod': return 'var(--red)';
+    case 'stage': return 'var(--orange)';
+    case 'test': return 'var(--green-bright)';
+    case 'dev': return 'var(--accent-text)';
+    default: return '';
+  }
+}
+
+function emptyConnForm(presetDriver = 'mysql'): ConnectionFormState {
+  const spec = DB_ENGINES.find((e) => e.id === presetDriver) || DB_ENGINES[0];
+  return {
+    id: '',
+    name: spec.defaultName,
+    driver: spec.id,
+    host: '127.0.0.1',
+    port: spec.defaultPort,
+    database: spec.defaultDb,
+    username: spec.defaultUser,
+    password: '',
+    sslMode: 'disable',
+    sslCaPath: '',
+    sslCertPath: '',
+    sslKeyPath: '',
+    timezone: '',
+    charset: spec.id === 'mysql' ? 'utf8mb4' : '',
+    timeoutSec: 10,
+    params: '',
+    envTag: '',
+    sshEnabled: false,
+    sshHost: '',
+    sshPort: 22,
+    sshUser: '',
+    sshKeyPath: '',
+    readOnly: false,
+  };
+}
+
 export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   workspaceRoot,
   refreshKey = 0,
@@ -106,23 +142,41 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const [activeId, setActiveId] = useState<string>('');
   const [availableDbs, setAvailableDbs] = useState<string[]>([]);
   const [schemaTree, setSchemaTree] = useState<any>(null);
+  const [dbObjects, setDbObjects] = useState<{ views: string[]; routines: string[]; triggers: string[] }>({ views: [], routines: [], triggers: [] });
+  const [objTab, setObjTab] = useState<'tables' | 'views' | 'routines' | 'triggers'>('tables');
+  const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
   const [tableFilter, setTableFilter] = useState('');
   const [selectedTable, setSelectedTable] = useState<{ schema: string; name: string; type?: string } | null>(null);
   const [columnsMap, setColumnsMap] = useState<Record<string, any[]>>({});
-  const [viewMode, setViewMode] = useState<'data' | 'structure'>('data');
+  const [viewMode, setViewMode] = useState<'data' | 'structure' | 'er' | 'explain'>('data');
   const [tableMeta, setTableMeta] = useState<TableMeta | null>(null);
+  const [erDiagram, setErDiagram] = useState<any>(null);
+  const [explainReport, setExplainReport] = useState<any>(null);
   const [tableCtxMenu, setTableCtxMenu] = useState<{ x: number; y: number; schema: string; name: string; type?: string } | null>(null);
+  const [cellCtxMenu, setCellCtxMenu] = useState<{ x: number; y: number; rowIdx: number; colIdx: number } | null>(null);
+
+  // Manual Transaction state
+  const [manualTx, setManualTx] = useState(false);
+  const [inTx, setInTx] = useState(false);
 
   // Multi-tab SQL Consoles
   const [consoles, setConsoles] = useState<ConsoleTab[]>([{ id: 'c-1', title: 'Console 1', sql: 'SELECT 1 AS ok;' }]);
   const [activeConsoleId, setActiveConsoleId] = useState('c-1');
   const activeConsole = consoles.find((c) => c.id === activeConsoleId) || consoles[0];
+  const activeConsoleIdRef = useRef(activeConsoleId);
+  activeConsoleIdRef.current = activeConsoleId;
   const sql = activeConsole?.sql ?? 'SELECT 1 AS ok;';
   const setSql = (val: string) => {
-    setConsoles((prev) => prev.map((c) => (c.id === activeConsoleId ? { ...c, sql: val } : c)));
+    const targetId = activeConsoleIdRef.current;
+    setConsoles((prev) => prev.map((c) => (c.id === targetId ? { ...c, sql: val } : c)));
   };
 
+  // Query Results (supports multi-statement result tabs + Execution Log)
   const [result, setResult] = useState<any>(null);
+  const [activeResultTab, setActiveResultTab] = useState<number | 'log'>(0);
+  const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
+  const [showInspector, setShowInspector] = useState(false);
+  const [whereClause, setWhereClause] = useState('');
   const [rowFilter, setRowFilter] = useState('');
   const [sortState, setSortState] = useState<{ colIdx: number; dir: 'asc' | 'desc' } | null>(null);
   const [pageOffset, setPageOffset] = useState(0);
@@ -132,9 +186,14 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<string[]>([]);
   const [savedQueries, setSavedQueries] = useState<SavedQuery[]>([]);
+
+  // Modals
   const [ddlModal, setDdlModal] = useState<{ title: string; ddl: string } | null>(null);
   const [exportModal, setExportModal] = useState<{ title: string; content: string } | null>(null);
   const [scanModal, setScanModal] = useState<{ items: Array<{ source: string; config: any }> } | null>(null);
+  const [showDesigner, setShowDesigner] = useState<{ mode: 'create' | 'alter'; table?: string } | null>(null);
+  const [showMonitor, setShowMonitor] = useState(false);
+  const [showDump, setShowDump] = useState(false);
   const [rowFormModal, setRowFormModal] = useState<{
     mode: 'insert' | 'clone';
     schema: string;
@@ -149,63 +208,49 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const [aiSqlPrompt, setAiSqlPrompt] = useState('');
   const [editingCell, setEditingCell] = useState<{ rowIdx: number; colIdx: number; value: string } | null>(null);
   const [showAdd, setShowAdd] = useState(false);
-  const [pasteUrl, setPasteUrl] = useState('');
-  const [urlParseMsg, setUrlParseMsg] = useState('');
-  const [form, setForm] = useState({
-    id: '', name: 'Local MySQL', driver: 'mysql', host: '127.0.0.1', port: 3306,
-    database: '', username: 'root', password: '', sslMode: 'disable', readOnly: false,
-  });
-  const [testMsg, setTestMsg] = useState('');
+  const [connInitialForm, setConnInitialForm] = useState<ConnectionFormState>(emptyConnForm('mysql'));
 
   useEffect(() => {
-    if (!tableCtxMenu) return;
-    const close = () => setTableCtxMenu(null);
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setTableCtxMenu(null); };
+    if (!tableCtxMenu && !cellCtxMenu) return;
+    const close = () => {
+      setTableCtxMenu(null);
+      setCellCtxMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [tableCtxMenu]);
+  }, [tableCtxMenu, cellCtxMenu]);
 
-  const selectEnginePreset = (drv: string) => {
-    const spec = DB_ENGINES.find((e) => e.id === drv) || DB_ENGINES[0];
-    setForm((prev) => ({
-      ...prev,
-      driver: spec.id,
-      port: spec.defaultPort,
-      username: spec.defaultUser,
-      database: spec.id === 'redis' ? (prev.driver === 'redis' ? prev.database : '0') : (prev.driver === spec.id ? prev.database : spec.defaultDb),
-      sslMode: spec.id === 'elasticsearch' && prev.sslMode === 'require' ? 'require' : 'disable',
-      name: prev.id ? prev.name : spec.defaultName,
-    }));
-  };
+  useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingCell) { setEditingCell(null); return; }
+      if (showAdd) { setShowAdd(false); return; }
+      if (showDesigner) { setShowDesigner(null); return; }
+      if (showMonitor) { setShowMonitor(false); return; }
+      if (showDump) { setShowDump(false); return; }
+      if (scanModal) { setScanModal(null); return; }
+      if (rowFormModal) { setRowFormModal(null); return; }
+      if (genModal) { setGenModal(null); return; }
+      if (ddlModal || exportModal) { setDdlModal(null); setExportModal(null); return; }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [editingCell, showAdd, showDesigner, showMonitor, showDump, scanModal, rowFormModal, genModal, ddlModal, exportModal]);
 
   const openNewConnectionModal = (presetDriver = 'mysql') => {
-    const spec = DB_ENGINES.find((e) => e.id === presetDriver) || DB_ENGINES[0];
-    setForm({
-      id: '',
-      name: spec.defaultName,
-      driver: spec.id,
-      host: '127.0.0.1',
-      port: spec.defaultPort,
-      database: spec.defaultDb,
-      username: spec.defaultUser,
-      password: '',
-      sslMode: 'disable',
-      readOnly: false,
-    });
-    setPasteUrl('');
-    setUrlParseMsg('');
-    setTestMsg('');
+    setConnInitialForm(emptyConnForm(presetDriver));
     setShowAdd(true);
   };
 
   const openEditConnection = (cur: any) => {
     if (!cur) return;
     const spec = DB_ENGINES.find((e) => e.id === cur.driver) || DB_ENGINES[0];
-    setForm({
+    setConnInitialForm({
       id: cur.id || '',
       name: cur.name || '',
       driver: cur.driver || 'mysql',
@@ -215,125 +260,22 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       username: cur.username || '',
       password: cur.password || '',
       sslMode: cur.sslMode || 'disable',
+      sslCaPath: cur.sslCaPath || '',
+      sslCertPath: cur.sslCertPath || '',
+      sslKeyPath: cur.sslKeyPath || '',
+      timezone: cur.timezone || '',
+      charset: cur.charset || '',
+      timeoutSec: cur.timeoutSec || 10,
+      params: cur.params || '',
+      envTag: cur.envTag || '',
+      sshEnabled: Boolean(cur.sshEnabled),
+      sshHost: cur.sshHost || '',
+      sshPort: cur.sshPort || 22,
+      sshUser: cur.sshUser || '',
+      sshKeyPath: cur.sshKeyPath || '',
       readOnly: Boolean(cur.readOnly),
     });
-    setPasteUrl('');
-    setUrlParseMsg('');
-    setTestMsg('');
     setShowAdd(true);
-  };
-
-  const applyParsedUrlClient = (rawInput: string) => {
-    const raw = rawInput
-      .replace(/&amp;/gi, '&')
-      .replace(/\\:/g, ':')
-      .replace(/\\=/g, '=')
-      .trim();
-    if (!raw) {
-      setUrlParseMsg('');
-      return;
-    }
-
-    // Immediate optimistic client parse for standard single-line URLs (while backend handles YAML/XML/p6spy/replication/failover/placeholders)
-    const unquoted = raw.replace(/^(?:spring\.datasource(?:\.[\w.-]+)?\.url|jdbc-url|jdbcUrl|url)\s*[:=]\s*/i, '').replace(/^["']|["']$/g, '').replace(/\$\{[A-Za-z0-9_.\-]+:-?([^}]*)\}/g, '$1');
-    const dsnMatch = unquoted.match(/^([^:@]*)(?::([^@]*))?@tcp\(([^):]+)(?::(\d+))?\)\/([^?]*)/);
-    if (dsnMatch && !raw.includes('\n')) {
-      const host = dsnMatch[3] || '127.0.0.1';
-      const port = dsnMatch[4] ? Number(dsnMatch[4]) : 3306;
-      const database = dsnMatch[5] || '';
-      setForm((prev) => ({
-        ...prev,
-        driver: 'mysql',
-        username: dsnMatch[1] || 'root',
-        password: dsnMatch[2] || prev.password,
-        host,
-        port,
-        database,
-        name: database ? `MySQL · ${database}@${host}` : `MySQL · ${host}:${port}`,
-      }));
-      setUrlParseMsg('✓ 已自动解析 Go MySQL DSN 连接串');
-    } else if (!raw.includes('\n')) {
-      const work = unquoted
-        .replace(/^jdbc:/i, '')
-        .replace(/^(?:p6spy|log4jdbc|tracing|aws-wrapper|shardingsphere|otel):/i, '')
-        .replace(/^(mysql|mariadb):(?:replication|loadbalance|failover|aurora):\/\//i, '$1://');
-      if (/^sqlite3?:/i.test(work)) {
-        const p = work.replace(/^sqlite3?:(?:\/\/)?/i, '').split('?')[0];
-        setForm((prev) => ({
-          ...prev,
-          driver: 'sqlite',
-          database: p,
-          name: `SQLite · ${p.split(/[\\/]/).pop() || 'db'}`,
-        }));
-        setUrlParseMsg('✓ 已自动解析 SQLite 路径');
-      } else {
-        try {
-          const normalized = /^[a-z0-9+.-]+:\/\//i.test(work)
-            ? work
-            : (work.includes(':3306') || work.includes('/') ? `mysql://${work}` : '');
-          if (normalized) {
-            const firstHostNorm = normalized.replace(/(^[^/]+:\/\/(?:[^@/]*@)?)([^,/]+),[^/?]+/, '$1$2');
-            const u = new URL(firstHostNorm);
-            const proto = u.protocol.replace(':', '').split('+')[0].toLowerCase();
-            let driver = 'mysql';
-            let defaultPort = 3306;
-            let sslMode = 'disable';
-            if (proto === 'redis' || proto === 'rediss') {
-              driver = 'redis';
-              defaultPort = 6379;
-              if (proto === 'rediss') sslMode = 'require';
-            } else if (proto === 'es' || proto === 'elasticsearch' || proto === 'opensearch' || proto === 'http' || proto === 'https') {
-              driver = 'elasticsearch';
-              defaultPort = 9200;
-              if (proto === 'https') sslMode = 'require';
-            } else if (proto.includes('postgres') || proto === 'pg') {
-              driver = 'postgres';
-              defaultPort = 5432;
-            }
-            const host = u.hostname || '127.0.0.1';
-            const port = u.port ? Number(u.port) : defaultPort;
-            let database = decodeURIComponent((u.pathname || '').replace(/^\/+/, '').split(';')[0]);
-            if (driver === 'redis' && !database) database = u.searchParams.get('db') || '0';
-            const username = decodeURIComponent(u.username || u.searchParams.get('user') || u.searchParams.get('username') || (driver === 'mysql' ? 'root' : ''));
-            const password = decodeURIComponent(u.password || u.searchParams.get('password') || u.searchParams.get('pwd') || '');
-            const labelMap: Record<string, string> = { mysql: 'MySQL', redis: 'Redis', elasticsearch: 'Elasticsearch', postgres: 'Postgres' };
-            const label = labelMap[driver] || driver.toUpperCase();
-            setForm((prev) => ({
-              ...prev,
-              driver,
-              host,
-              port,
-              database,
-              username,
-              password: password || prev.password,
-              sslMode: u.searchParams.get('sslmode') || sslMode,
-              name: driver === 'redis' ? `Redis · ${host}:${port}/db${database || '0'}` : (database ? `${label} · ${database}@${host}` : `${label} · ${host}:${port}`),
-            }));
-            setUrlParseMsg(`✓ 已自动填充 ${label} 连接信息`);
-          }
-        } catch {}
-      }
-    }
-
-    // Authoritative backend parser handles multi-line YAML/properties/XML blocks, passwords with '@'/':', p6spy/replication/address=, CLI strings
-    api<any>('/api/db/parse-url', { method: 'POST', body: JSON.stringify({ url: rawInput }) })
-      .then((parsed) => {
-        if (parsed && parsed.driver) {
-          setForm((prev) => ({
-            ...prev,
-            name: parsed.name || prev.name,
-            driver: parsed.driver,
-            host: parsed.host || prev.host,
-            port: parsed.port || prev.port,
-            database: parsed.database ?? prev.database,
-            username: parsed.username ?? prev.username,
-            password: parsed.password || prev.password,
-            sslMode: parsed.sslMode || prev.sslMode,
-          }));
-          setUrlParseMsg(`✓ 已精准识别 ${parsed.driver.toUpperCase()} 连接配置（含占位符/多行凭据解析）`);
-        }
-      })
-      .catch(() => {});
   };
 
   const sqlHostRef = useRef<HTMLDivElement>(null);
@@ -379,6 +321,10 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       padding: { top: 6, bottom: 6 },
     });
     sqlEdRef.current = ed;
+    const hostEl = sqlHostRef.current as any;
+    hostEl.__setSql = (val: string) => {
+      ed.setValue(val);
+    };
 
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       const sel = ed.getSelection();
@@ -391,6 +337,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       setSql(ed.getValue());
     });
     return () => {
+      delete hostEl.__setSql;
       d.dispose();
       ed.dispose();
       sqlEdRef.current = null;
@@ -408,12 +355,35 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     monaco.editor.setTheme(monacoThemeForApp(theme));
   }, [theme]);
 
+  const activeConn = connections.find((c) => c.id === activeId);
+  const activeDriver = (activeConn?.driver || schemaTree?.driver || 'mysql').toLowerCase();
+  const isRedis = activeDriver === 'redis';
+  const isES = activeDriver === 'elasticsearch';
+  const isNoSQL = isRedis || isES;
+
   const loadDatabasesList = async (id: string) => {
     try {
       const dbs = await api<string[]>(`/api/db/databases?id=${encodeURIComponent(id)}`);
       setAvailableDbs(dbs || []);
     } catch {
       setAvailableDbs([]);
+    }
+  };
+
+  const loadObjectsList = async (id: string, drv: string) => {
+    if (drv === 'redis' || drv === 'elasticsearch') {
+      setDbObjects({ views: [], routines: [], triggers: [] });
+      return;
+    }
+    try {
+      const rep = await api<{ views: string[]; routines: string[]; triggers: string[] }>(`/api/db/objects?id=${encodeURIComponent(id)}`);
+      setDbObjects({
+        views: rep?.views || [],
+        routines: rep?.routines || [],
+        triggers: rep?.triggers || [],
+      });
+    } catch {
+      setDbObjects({ views: [], routines: [], triggers: [] });
     }
   };
 
@@ -429,6 +399,10 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       const conn = connections.find((c) => c.id === id);
       onActiveConnectionChange?.(id, conn?.name || tree?.database || id, tree);
       loadDatabasesList(id);
+      loadObjectsList(id, (conn?.driver || tree?.driver || '').toLowerCase());
+      api<{ inTransaction: boolean }>(`/api/db/tx?id=${encodeURIComponent(id)}`)
+        .then((t) => setInTx(Boolean(t?.inTransaction)))
+        .catch(() => {});
     } catch (e: any) {
       setError(e.message);
       setSchemaTree(null);
@@ -450,11 +424,16 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     }
   };
 
-  const activeConn = connections.find((c) => c.id === activeId);
-  const activeDriver = (activeConn?.driver || schemaTree?.driver || 'mysql').toLowerCase();
-  const isRedis = activeDriver === 'redis';
-  const isES = activeDriver === 'elasticsearch';
-  const isNoSQL = isRedis || isES;
+  const toggleTableColumns = async (schema: string, name: string) => {
+    const next = !expandedTables[name];
+    setExpandedTables((prev) => ({ ...prev, [name]: next }));
+    if (next && !columnsMap[name]?.length && activeId) {
+      try {
+        const cols = await api<any[]>(`/api/db/columns?id=${encodeURIComponent(activeId)}&schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(name)}`);
+        if (cols) setColumnsMap((prev) => ({ ...prev, [name]: cols }));
+      } catch {}
+    }
+  };
 
   useEffect(() => {
     const ed = sqlEdRef.current;
@@ -472,10 +451,16 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     if (activeId) {
       setSelectedTable(null);
       setTableMeta(null);
+      setExpandedTables({});
+      setObjTab('tables');
       setViewMode('data');
+      setWhereClause('');
+      setSelectedRowIdx(null);
       loadSchema(activeId);
     } else {
       setAvailableDbs([]);
+      setDbObjects({ views: [], routines: [], triggers: [] });
+      setInTx(false);
     }
   }, [activeId]);
 
@@ -488,15 +473,53 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       });
       await loadConnections();
       await loadSchema(activeId);
-      setNotice(`已切换至数据库: ${nextDb}`);
+      setNotice(`已切换至 ${nextDb}`);
     } catch (e: any) {
       setError(`切换数据库失败: ${e.message}`);
     }
   };
 
-  const runQuery = async (queryStr = sql) => {
+  const handleTxAction = async (action: 'begin' | 'commit' | 'rollback') => {
+    if (!activeId) return;
+    try {
+      const r = await api<{ inTransaction: boolean }>('/api/db/tx', {
+        method: 'POST',
+        body: JSON.stringify({ connectionId: activeId, action }),
+      });
+      setInTx(Boolean(r?.inTransaction));
+      setNotice(action === 'begin' ? '已开启手动事务' : action === 'commit' ? '事务已提交' : '事务已回滚');
+      if (action === 'rollback' && selectedTable && !isNoSQL) {
+        await runQuery(buildTableSelect(selectedTable.name, whereClause, pageOffset));
+      }
+    } catch (e: any) {
+      setError(`事务操作失败: ${e.message}`);
+    }
+  };
+
+  const toggleManualTxMode = async () => {
+    if (!activeId || isNoSQL) return;
+    if (!manualTx) {
+      setManualTx(true);
+      await handleTxAction('begin');
+    } else {
+      if (inTx) {
+        const ok = await showConfirm({
+          title: '切回自动提交',
+          message: '当前存在未提交事务，切回前将回滚未提交变更，是否继续？',
+          confirmText: '回滚并切换',
+          danger: true,
+        });
+        if (!ok) return;
+        await handleTxAction('rollback');
+      }
+      setManualTx(false);
+    }
+  };
+
+  const runQuery = async (customSQL?: string) => {
+    const queryStr = customSQL !== undefined ? customSQL : (sqlEdRef.current ? sqlEdRef.current.getValue() : sql);
     if (!activeId || !queryStr.trim()) {
-      if (!activeId) setError('Select or auto-discover a database connection first.');
+      if (!activeId) setError('请先选择或创建数据库连接');
       return;
     }
     setError('');
@@ -504,12 +527,12 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     try {
       const safety = await api<{ dangerous: boolean; reason?: string }>('/api/db/check-safety', {
         method: 'POST',
-        body: JSON.stringify({ query: queryStr }),
+        body: JSON.stringify({ query: queryStr, connectionId: activeId, envTag: activeConn?.envTag || '' }),
       });
       if (safety?.dangerous) {
         const ok = await showConfirm({
-          title: '⚠️ Database Safety Guard',
-          message: `${safety.reason}\n\nCommand / Query:\n${queryStr.slice(0, 260)}\n\n确定继续执行吗？`,
+          title: '安全确认',
+          message: `${safety.reason}\n\n${queryStr.slice(0, 260)}`,
           confirmText: '确认执行',
           danger: true,
         });
@@ -519,12 +542,24 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
 
     setBusy(true);
     try {
+      if (manualTx && !isNoSQL && !inTx) {
+        await api('/api/db/tx', { method: 'POST', body: JSON.stringify({ connectionId: activeId, action: 'begin' }) });
+        setInTx(true);
+      }
       const res = await api<any>('/api/db/query', {
         method: 'POST',
         body: JSON.stringify({ connectionId: activeId, query: queryStr, maxRows: 500 }),
       });
       setResult(res);
+      setInTx(Boolean(res?.inTransaction));
+      if (res?.results?.length > 1) {
+        const firstSelect = res.results.findIndex((r: any) => r.isSelect);
+        setActiveResultTab(firstSelect >= 0 ? firstSelect : 0);
+      } else {
+        setActiveResultTab(0);
+      }
       setSortState(null);
+      setSelectedRowIdx(null);
       setViewMode('data');
       setHistory((prev) => [queryStr.trim(), ...prev.filter((h) => h !== queryStr.trim())].slice(0, 20));
     } catch (e: any) {
@@ -535,13 +570,36 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   };
   runQueryRef.current = runQuery;
 
+  const runCurrentStatementAtCursor = () => {
+    const ed = sqlEdRef.current;
+    if (!ed) return runQuery();
+    const sel = ed.getSelection();
+    const model = ed.getModel();
+    if (sel && model && !sel.isEmpty()) {
+      return runQuery(model.getValueInRange(sel));
+    }
+    const text = ed.getValue();
+    const pos = ed.getPosition();
+    if (!model || !pos) return runQuery(text);
+    const offset = model.getOffsetAt(pos);
+    const before = text.lastIndexOf(';', Math.max(0, offset - 1));
+    const after = text.indexOf(';', offset);
+    const stmt = text.slice(before >= 0 ? before + 1 : 0, after >= 0 ? after : text.length).trim();
+    return runQuery(stmt || text);
+  };
+
+  const buildTableSelect = (tableName: string, where = '', offset = 0) => {
+    const w = where.trim() ? ` WHERE ${where.trim()}` : '';
+    return `SELECT * FROM ${tableName}${w} LIMIT ${pageSize} OFFSET ${offset};`;
+  };
+
   useEffect(() => {
     if (pendingSql?.sql) {
       setSql(pendingSql.sql);
       if (activeId) {
         runQuery(pendingSql.sql);
       } else {
-        setNotice('SQL loaded from editor — select a connection and press Execute.');
+        setNotice('已载入 SQL，请先选择数据库连接');
       }
       onPendingSqlHandled?.();
     }
@@ -558,12 +616,45 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         setScanModal({ items: found });
         const firstId = found[0]?.config?.id;
         if (!activeId && firstId) setActiveId(firstId);
-        setNotice(`✓ 已精准识别 ${found.length} 个工程数据源（按 MySQL 优先排序）`);
+        setNotice(`已识别 ${found.length} 个工程数据源`);
       } else {
-        setNotice('未在工程配置文件（application*.yml / jdbc.properties / spring-*.xml / .env / docker-compose）中检测到数据库连接。');
+        setNotice('未在工程配置中检测到数据库连接');
       }
     } catch (e: any) {
-      setError(`Auto-discover error: ${e.message}`);
+      setError(`扫描失败: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openExplainView = async () => {
+    if (!activeId || !sql.trim() || isNoSQL) return;
+    setBusy(true);
+    setError('');
+    try {
+      const rep = await api<any>('/api/db/explain', {
+        method: 'POST',
+        body: JSON.stringify({ connectionId: activeId, query: sql }),
+      });
+      setExplainReport(rep);
+      setViewMode('explain');
+    } catch (e: any) {
+      setError(`EXPLAIN 失败: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openERDiagramView = async () => {
+    if (!activeId || isNoSQL) return;
+    setBusy(true);
+    setError('');
+    try {
+      const diag = await api<any>(`/api/db/er-diagram?id=${encodeURIComponent(activeId)}`);
+      setErDiagram(diag);
+      setViewMode('er');
+    } catch (e: any) {
+      setError(`ER 图加载失败: ${e.message}`);
     } finally {
       setBusy(false);
     }
@@ -587,7 +678,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         code: gen.code,
       });
     } catch (e: any) {
-      setError(`Code generation error: ${e.message}`);
+      setError(`代码生成失败: ${e.message}`);
     } finally {
       setBusy(false);
     }
@@ -596,12 +687,13 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const inspectTable = async (schema: string, name: string, type = '', openStructure = false) => {
     setSelectedTable({ schema, name, type });
     setPageOffset(0);
+    setWhereClause('');
     await loadTableMeta(schema, name);
     if (openStructure) {
       setViewMode('structure');
       return;
     }
-    let q = `SELECT * FROM ${name} LIMIT ${pageSize};`;
+    let q = buildTableSelect(name, '', 0);
     if (isRedis) {
       const qKey = /\s/.test(name) ? JSON.stringify(name) : name;
       switch (type.toUpperCase()) {
@@ -621,7 +713,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const showDDL = async (schema: string, name: string) => {
     try {
       const r = await api<{ ddl: string }>(`/api/db/ddl?id=${encodeURIComponent(activeId)}&schema=${encodeURIComponent(schema)}&table=${encodeURIComponent(name)}`);
-      const titlePrefix = isRedis ? 'Redis Key' : isES ? 'ES Mapping & Settings' : 'DDL';
+      const titlePrefix = isRedis ? 'Redis Key' : isES ? 'ES Mapping' : 'DDL';
       setDdlModal({ title: `${titlePrefix}: ${name}`, ddl: r.ddl || '-- No DDL available' });
     } catch (e: any) {
       setError(e.message);
@@ -640,14 +732,40 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     }
   };
 
+  const handleGenerateMock = async () => {
+    if (!activeId || !selectedTable || isNoSQL) return;
+    const raw = await showPrompt({
+      title: '生成测试数据',
+      message: `向表 ${selectedTable.name} 插入模拟记录数量（1-500）：`,
+      defaultValue: '10',
+      confirmText: '生成写入',
+    });
+    const count = Math.max(1, Math.min(500, Number(raw) || 0));
+    if (!raw || !count) return;
+    setBusy(true);
+    try {
+      const r = await api<{ inserted: number }>('/api/db/generate-mock', {
+        method: 'POST',
+        body: JSON.stringify({ connectionId: activeId, schema: selectedTable.schema, table: selectedTable.name, count }),
+      });
+      setNotice(`已生成 ${r.inserted} 条测试数据`);
+      await runQuery(buildTableSelect(selectedTable.name, whereClause, pageOffset));
+    } catch (e: any) {
+      setError(`生成失败: ${e.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openVisualRowForm = (mode: 'insert' | 'clone', row?: any[]) => {
     if (!selectedTable) return;
     const cols = columnsMap[selectedTable.name] || [];
     const values: Record<string, string> = {};
     const nulls: Record<string, boolean> = {};
+    const curCols = activeResultObj?.columns || [];
     cols.forEach((c: any) => {
-      if (mode === 'clone' && row && result?.columns) {
-        const idx = result.columns.indexOf(c.name);
+      if (mode === 'clone' && row && curCols.length) {
+        const idx = curCols.indexOf(c.name);
         if (idx >= 0 && !c.primaryKey) {
           if (row[idx] === null || row[idx] === undefined) {
             values[c.name] = '';
@@ -682,29 +800,34 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         body: JSON.stringify({ connectionId: activeId, schema: rowFormModal.schema, table: rowFormModal.table, op: 'insert', values: payload }),
       });
       setRowFormModal(null);
-      setNotice(`✓ 已插入新行到 ${rowFormModal.table}`);
-      await runQuery(`SELECT * FROM ${rowFormModal.table} LIMIT ${pageSize} OFFSET ${pageOffset};`);
+      setNotice(`已插入新行至 ${rowFormModal.table}`);
+      await runQuery(buildTableSelect(rowFormModal.table, whereClause, pageOffset));
     } catch (e: any) {
-      setError(`Insert failed: ${e.message}`);
+      setError(`插入失败: ${e.message}`);
     }
   };
 
-  const saveCellEdit = async () => {
-    if (!editingCell || !selectedTable || !result || isNoSQL) return;
+  const buildRowKeys = (row: any[]) => {
+    if (!selectedTable || !activeResultObj) return {};
     const cols = columnsMap[selectedTable.name] || [];
     const pkCols = cols.filter((c) => c.primaryKey).map((c) => c.name);
-    const colName = result.columns[editingCell.colIdx];
-    const row = displayedRows[editingCell.rowIdx];
-    if (!row) return;
     const keys: Record<string, any> = {};
     if (pkCols.length > 0) {
-      for (const pk of pkCols) {
-        const idx = result.columns.indexOf(pk);
+      pkCols.forEach((pk) => {
+        const idx = activeResultObj.columns.indexOf(pk);
         if (idx >= 0) keys[pk] = row[idx];
-      }
+      });
     } else {
-      result.columns.forEach((c: string, i: number) => { keys[c] = row[i]; });
+      activeResultObj.columns.forEach((c: string, i: number) => { keys[c] = row[i]; });
     }
+    return keys;
+  };
+
+  const updateCellValue = async (rowIdx: number, colIdx: number, nextVal: any) => {
+    if (!selectedTable || !activeResultObj || isNoSQL) return;
+    const row = displayedRows[rowIdx];
+    if (!row) return;
+    const colName = activeResultObj.columns[colIdx];
     try {
       await api('/api/db/row-edit', {
         method: 'POST',
@@ -713,22 +836,42 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           schema: selectedTable.schema,
           table: selectedTable.name,
           op: 'update',
-          keys,
-          values: { [colName]: editingCell.value },
+          keys: buildRowKeys(row),
+          values: { [colName]: nextVal },
         }),
       });
       setEditingCell(null);
       await runQuery(sql);
     } catch (e: any) {
-      setError(`Row update failed: ${e.message}`);
+      setError(`更新失败: ${e.message}`);
+    }
+  };
+
+  const deleteRowConfirmed = async (row: any[]) => {
+    if (!selectedTable || !activeResultObj) return;
+    const ok = await showConfirm({
+      title: '删除数据行',
+      message: '确定删除该行记录吗？',
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api('/api/db/row-edit', {
+        method: 'POST',
+        body: JSON.stringify({ connectionId: activeId, schema: selectedTable.schema, table: selectedTable.name, op: 'delete', keys: buildRowKeys(row) }),
+      });
+      await runQuery(sql);
+    } catch (e: any) {
+      setError(`删除失败: ${e.message}`);
     }
   };
 
   const handleSaveQuerySnippet = async () => {
     if (!sql.trim()) return;
     const name = await showPrompt({
-      title: '保存查询片段 · Save Query Snippet',
-      message: '为当前查询命令设置书签名称：',
+      title: '保存查询书签',
+      message: '书签名称：',
       defaultValue: selectedTable ? `Query ${selectedTable.name}` : 'My Query',
     });
     if (!name?.trim()) return;
@@ -738,7 +881,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         body: JSON.stringify({ name: name.trim(), connectionId: activeId, sql: sql.trim() }),
       });
       setSavedQueries(list || []);
-      setNotice(`Saved query "${name.trim()}"`);
+      setNotice(`已保存书签「${name.trim()}」`);
     } catch (e: any) {
       setError(e.message);
     }
@@ -751,7 +894,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     try {
       const tables = schemaTree?.tables || [];
       const summary = tables.map((t: any) => {
-        const cols = (columnsMap[t.name] || []).map((c: any) => `${c.name} ${c.type}${c.primaryKey ? ' PK' : ''}${c.comment ? ` /*${c.comment}*/` : ''}`).join(', ');
+        const cols = (columnsMap[t.name] || []).map((c: any) => `${c.name} ${c.type}${c.primaryKey ? ' PK' : ''}`).join(', ');
         return `${t.type || 'Table'} ${t.name}(${cols})`;
       }).join('\n');
       const generated = await onAISqlRequest(summary, aiSqlPrompt);
@@ -759,7 +902,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       setSql((match ? match[1] : generated).trim());
       setAiSqlPrompt('');
     } catch (e: any) {
-      setError(`AI Query error: ${e.message}`);
+      setError(`AI 生成失败: ${e.message}`);
     } finally {
       setBusy(false);
     }
@@ -771,25 +914,19 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     setNotice('');
     try {
       const res = await api<{
-        discovered: number;
-        imported: number;
-        updated: number;
-        sources: string[];
-        secretHintCount: number;
-        connections: any[];
+        discovered: number; imported: number; updated: number;
+        sources: string[]; secretHintCount: number; connections: any[];
       }>('/api/db/import-jetbrains', { method: 'POST' });
       const list = res?.connections || [];
       setConnections(list);
       if (!activeId && list.length > 0) setActiveId(list[0].id);
       if ((res?.discovered || 0) > 0 || (res?.imported || 0) > 0) {
-        const srcText = res.sources?.length ? `（来源: ${res.sources.slice(0, 3).join(' · ')}）` : '';
-        const secHint = res.secretHintCount > 0 ? `；其中 ${res.secretHintCount} 个由系统钥匙串托管密码，点右侧编辑图标补填密码即可直连` : '';
-        setNotice(`✓ 已同步 ${res.discovered} 个 IntelliJ / DataGrip 数据库配置（新增 ${res.imported} · 更新 ${res.updated}）${srcText}${secHint}`);
+        setNotice(`已同步 ${res.discovered} 个 JetBrains 数据源（新增 ${res.imported} · 更新 ${res.updated}）`);
       } else {
-        setNotice('未在本机 IntelliJ / DataGrip 全局目录或当前工程 .idea 中检测到 dataSources.xml；可点击雷达图标深度扫描工程配置文件。');
+        setNotice('未检测到 dataSources.xml');
       }
     } catch (e: any) {
-      setError(`导入 IntelliJ 数据库配置失败: ${e.message}`);
+      setError(`导入失败: ${e.message}`);
     } finally {
       setBusy(false);
     }
@@ -810,12 +947,23 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     if (activeConsoleId === id) setActiveConsoleId(remaining[0].id);
   };
 
+  const multiResults: any[] = result?.results?.length > 1 ? result.results : [];
+  const activeResultObj = multiResults.length > 0
+    ? (typeof activeResultTab === 'number' ? multiResults[activeResultTab] || result : null)
+    : result;
+
   const visibleTables = (schemaTree?.tables || []).filter((t: any) =>
-    !tableFilter.trim() || t.name.toLowerCase().includes(tableFilter.trim().toLowerCase()) || (t.schema || '').toLowerCase().includes(tableFilter.trim().toLowerCase())
+    t.type !== 'VIEW' && (!tableFilter.trim() || t.name.toLowerCase().includes(tableFilter.trim().toLowerCase()))
   );
+  const visibleViews = (dbObjects.views.length > 0
+    ? dbObjects.views
+    : (schemaTree?.tables || []).filter((t: any) => t.type === 'VIEW').map((t: any) => t.name)
+  ).filter((n: string) => !tableFilter.trim() || n.toLowerCase().includes(tableFilter.trim().toLowerCase()));
+  const visibleRoutines = dbObjects.routines.filter((n) => !tableFilter.trim() || n.toLowerCase().includes(tableFilter.trim().toLowerCase()));
+  const visibleTriggers = dbObjects.triggers.filter((n) => !tableFilter.trim() || n.toLowerCase().includes(tableFilter.trim().toLowerCase()));
 
   const displayedRows = useMemo(() => {
-    let rows: any[][] = result?.rows || [];
+    let rows: any[][] = activeResultObj?.rows || [];
     const q = rowFilter.trim().toLowerCase();
     if (q) {
       rows = rows.filter((r) => r.some((cell) => cell !== null && cell !== undefined && String(cell).toLowerCase().includes(q)));
@@ -837,7 +985,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       });
     }
     return rows;
-  }, [result?.rows, rowFilter, sortState]);
+  }, [activeResultObj?.rows, rowFilter, sortState]);
 
   const toggleSort = (colIdx: number) => {
     setSortState((prev) => {
@@ -847,57 +995,87 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     });
   };
 
-  const runPagedTableSelect = (nextOffset: number) => {
+  const runPagedTableSelect = (nextOffset: number, nextWhere = whereClause) => {
     if (!selectedTable || isNoSQL) return;
     const safeOffset = Math.max(0, nextOffset);
     setPageOffset(safeOffset);
-    const q = `SELECT * FROM ${selectedTable.name} LIMIT ${pageSize} OFFSET ${safeOffset};`;
+    const q = buildTableSelect(selectedTable.name, nextWhere, safeOffset);
     setSql(q);
     runQuery(q);
   };
 
+  const copyRowJSON = (row: any[]) => {
+    const obj: Record<string, any> = {};
+    (activeResultObj?.columns || []).forEach((c: string, i: number) => { obj[c] = row[i]; });
+    navigator.clipboard?.writeText(JSON.stringify(obj, null, 2)).catch(() => {});
+    setNotice('已复制 JSON');
+  };
+
+  const copyRowInsert = (row: any[]) => {
+    const cols: string[] = activeResultObj?.columns || [];
+    const tbl = selectedTable?.name || 'table_name';
+    const vals = cols.map((_, i) => {
+      const v = row[i];
+      if (v === null || v === undefined) return 'NULL';
+      if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+      return `'${String(v).replace(/'/g, "''")}'`;
+    });
+    navigator.clipboard?.writeText(`INSERT INTO ${tbl} (${cols.join(', ')}) VALUES (${vals.join(', ')});`).catch(() => {});
+    setNotice('已复制 INSERT SQL');
+  };
+
+  const curEnvCol = envColor(activeConn?.envTag);
+
   return (
     <div style={{ display: 'flex', height: '100%', background: 'var(--bg-editor)' }}>
       {/* Left DB Explorer Sidebar */}
-      <div style={{ width: 282, borderRight: '1px solid var(--border)', background: 'var(--bg-panel)', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+      <div style={{ width: 276, borderRight: '1px solid var(--border)', background: 'var(--bg-panel)', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
         <div className="panel-header">
-          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Database size={14} color="var(--orange)" /> Database</span>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Database size={13.5} color="var(--orange)" /> Database
+          </span>
           <div style={{ display: 'flex', gap: 1 }}>
-            <button className="btn btn-ghost btn-sm" data-testid="db-scan-project-btn" title="深度扫描工程配置中的 MySQL / Redis / ES / PG / SQLite (yml / properties / xml / .env / compose)" onClick={autoDiscoverProjectDBs}><Radar size={13} color="var(--cyan)" /></button>
-            <button className="btn btn-ghost btn-sm" data-testid="db-new-conn-btn" title="New Connection" onClick={() => openNewConnectionModal('mysql')}><Plus size={13} /></button>
-            <button className="btn btn-ghost btn-sm" data-testid="db-import-jetbrains-btn" title="一键导入本机 IntelliJ IDEA / DataGrip / 当前工程 .idea 数据库配置" onClick={importIdeaDS}><Upload size={13} color="var(--green-bright)" /></button>
-            <button className="btn btn-ghost btn-sm" title="刷新结构 (Refresh Schema / Keys / Indices)" onClick={() => activeId && loadSchema(activeId)}><RefreshCw size={12.5} /></button>
+            <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} data-testid="db-scan-project-btn" title="扫描工程配置数据源" onClick={autoDiscoverProjectDBs}><Radar size={12.5} color="var(--cyan)" /></button>
+            <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} data-testid="db-new-conn-btn" title="新建连接" onClick={() => openNewConnectionModal('mysql')}><Plus size={13} /></button>
+            {activeId && !isNoSQL && (
+              <>
+                <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} data-testid="db-new-table-btn" title="新建数据表" onClick={() => setShowDesigner({ mode: 'create' })}><PlusCircle size={12.5} color="var(--green-bright)" /></button>
+                <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} data-testid="db-server-monitor-btn" title="服务监控 (ProcessList / Variables)" onClick={() => setShowMonitor(true)}><Activity size={12.5} color="var(--accent-text)" /></button>
+                <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} data-testid="db-dump-btn" title="SQL 导出 / 脚本导入" onClick={() => setShowDump(true)}><Download size={12.5} /></button>
+              </>
+            )}
+            <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} data-testid="db-import-jetbrains-btn" title="导入 IntelliJ / DataGrip 数据源" onClick={importIdeaDS}><Upload size={12.5} color="var(--green-bright)" /></button>
+            <button className="btn btn-ghost btn-sm" data-testid="db-refresh-btn" style={{ padding: '0 4px' }} title="刷新" onClick={() => { loadConnections(); if (activeId) loadSchema(activeId); }}><RefreshCw size={12} /></button>
           </div>
         </div>
 
-        {/* Connection selector */}
-        <div style={{ padding: '7px 8px', borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {/* Connection + Schema Switcher */}
+        <div style={{ padding: '7px 8px', borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             <span
-              title={schemaTree ? 'Connected' : activeId ? 'Connecting...' : 'Disconnected'}
+              title={activeConn?.envTag ? `环境: ${activeConn.envTag.toUpperCase()}` : schemaTree ? '已连接' : '未连接'}
               style={{
                 width: 7, height: 7, borderRadius: '50%', flexShrink: 0,
-                background: schemaTree ? 'var(--green-bright)' : activeId ? 'var(--orange)' : 'var(--text-muted)',
-                boxShadow: schemaTree ? '0 0 7px rgba(94, 194, 110, 0.65)' : undefined,
+                background: curEnvCol || (schemaTree ? 'var(--green-bright)' : activeId ? 'var(--orange)' : 'var(--text-muted)'),
               }}
             />
-            <select className="select" data-testid="db-active-conn-select" style={{ flex: 1, minWidth: 0 }} value={activeId} onChange={(e) => setActiveId(e.target.value)}>
-              <option value="">-- Select Connection --</option>
+            <select className="select" data-testid="db-active-conn-select" style={{ flex: 1, minWidth: 0, height: 26, fontSize: 11.5 }} value={activeId} onChange={(e) => setActiveId(e.target.value)}>
+              <option value="">-- 选择连接 --</option>
               {connections.map((c) => (
                 <option key={c.id} value={c.id}>{c.name} ({c.driver})</option>
               ))}
             </select>
             {activeId && (
-              <button className="btn btn-ghost btn-sm" data-testid="db-edit-conn-btn" title="编辑连接配置 / 补填密码" onClick={() => openEditConnection(activeConn)}>
+              <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} data-testid="db-edit-conn-btn" title="编辑连接" onClick={() => openEditConnection(activeConn)}>
                 <Edit3 size={12} color="var(--accent-text)" />
               </button>
             )}
             {activeId && (
-              <button className="btn btn-ghost btn-sm" title="Delete Connection" onClick={async () => {
+              <button className="btn btn-ghost btn-sm" style={{ padding: '0 4px' }} title="删除连接" onClick={async () => {
                 const ok = await showConfirm({
                   title: '删除数据库连接',
-                  message: '确定移除当前数据库连接配置吗？',
-                  confirmText: '删除连接',
+                  message: '确定移除当前连接配置吗？',
+                  confirmText: '删除',
                   danger: true,
                 });
                 if (!ok) return;
@@ -909,18 +1087,17 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
             )}
           </div>
           {activeConn?.source && (
-            <div style={{ fontSize: 10, color: 'var(--text-muted)', paddingLeft: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`来源: ${activeConn.source}`}>
-              来源: {activeConn.source}
+            <div style={{ fontSize: 10, color: 'var(--text-muted)', paddingLeft: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={activeConn.source}>
+              {activeConn.source}
             </div>
           )}
           {activeId && !isES && availableDbs.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 12 }}>
               <Layers size={11} color="var(--cyan)" />
-              <span style={{ fontSize: 10.5, color: 'var(--text-muted)', flexShrink: 0 }}>{isRedis ? 'DB:' : '库:'}</span>
               <select
                 className="select mono"
                 data-testid="db-schema-switcher"
-                style={{ flex: 1, minWidth: 0, height: 22, fontSize: 11 }}
+                style={{ flex: 1, minWidth: 0, height: 24, fontSize: 11 }}
                 value={activeConn?.database || (isRedis ? '0' : availableDbs[0] || '')}
                 onChange={(e) => handleSwitchDatabase(e.target.value)}
               >
@@ -932,111 +1109,147 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           )}
         </div>
 
-        {/* Quick Table / Key / Index Filter */}
-        {schemaTree?.tables?.length > 0 && (
-          <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 5 }}>
-            <Search size={12} color="var(--text-muted)" />
-            <input
-              style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', color: 'var(--text-primary)', fontSize: 12 }}
-              placeholder={isRedis ? 'Filter keys...' : isES ? 'Filter indices...' : 'Filter tables...'}
-              value={tableFilter}
-              onChange={(e) => setTableFilter(e.target.value)}
-            />
-            <span className="pill">{visibleTables.length}</span>
+        {/* Categorized Object Tabs (SQL engines) */}
+        {activeId && !isNoSQL && (
+          <div style={{ padding: '5px 8px', borderBottom: '1px solid var(--border)' }}>
+            <div className="segmented" style={{ width: '100%', display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+              <button type="button" data-testid="db-obj-tab-tables" className={`seg-btn ${objTab === 'tables' ? 'active' : ''}`} style={{ justifyContent: 'center', padding: '0 2px', fontSize: 10.5 }} onClick={() => setObjTab('tables')}>表</button>
+              <button type="button" data-testid="db-obj-tab-views" className={`seg-btn ${objTab === 'views' ? 'active' : ''}`} style={{ justifyContent: 'center', padding: '0 2px', fontSize: 10.5 }} onClick={() => setObjTab('views')}>视图</button>
+              <button type="button" data-testid="db-obj-tab-routines" className={`seg-btn ${objTab === 'routines' ? 'active' : ''}`} style={{ justifyContent: 'center', padding: '0 2px', fontSize: 10.5 }} onClick={() => setObjTab('routines')}>过程</button>
+              <button type="button" data-testid="db-obj-tab-triggers" className={`seg-btn ${objTab === 'triggers' ? 'active' : ''}`} style={{ justifyContent: 'center', padding: '0 2px', fontSize: 10.5 }} onClick={() => setObjTab('triggers')}>触发</button>
+            </div>
           </div>
         )}
 
-        {/* Tables / Keys / Indices Tree */}
+        {/* Filter Input */}
+        {activeId && (schemaTree?.tables?.length > 0 || visibleViews.length > 0 || visibleRoutines.length > 0 || visibleTriggers.length > 0) && (
+          <div style={{ padding: '5px 8px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Search size={12} color="var(--text-muted)" />
+            <input
+              style={{ flex: 1, background: 'transparent', border: 'none', outline: 'none', color: 'var(--text-primary)', fontSize: 11.5 }}
+              placeholder={isRedis ? '过滤 Key...' : isES ? '过滤索引...' : '过滤对象...'}
+              value={tableFilter}
+              onChange={(e) => setTableFilter(e.target.value)}
+            />
+          </div>
+        )}
+
+        {/* Explorer Tree */}
         <div className="panel-body" style={{ padding: 6 }}>
-          {visibleTables.map((t: any) => (
-            <div key={`${t.schema}.${t.name}`} style={{ marginBottom: 4 }}>
-              <div
-                className={`tree-row ${selectedTable?.name === t.name ? 'selected' : ''}`}
-                data-testid="db-table-row"
-                data-table-name={t.name}
-                style={{ paddingLeft: 4 }}
-                onClick={() => inspectTable(t.schema, t.name, t.type)}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setTableCtxMenu({
-                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 250)),
-                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 320)),
-                    schema: t.schema,
-                    name: t.name,
-                    type: t.type,
-                  });
-                }}
-              >
-                <Table2
-                  size={13}
-                  color={isRedis ? '#ff6477' : isES ? '#38d39f' : t.type === 'VIEW' ? 'var(--accent-text)' : 'var(--cyan)'}
-                />
-                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }} title={t.schema ? `${t.schema}.${t.name}` : t.name}>
-                  {t.name}
-                </span>
-                {isRedis && t.type && <span className="pill" style={{ fontSize: 9, padding: '0 4px', opacity: 0.85 }}>{t.type}</span>}
-                {!isRedis && (
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    style={{ padding: '1px 4px' }}
-                    title="生成 MyBatis-Plus / MyBatis XML / JPA / Go / Python 代码"
-                    onClick={(e) => { e.stopPropagation(); openEntityGenerator(t.schema, t.name); }}
-                  >
-                    <Code2 size={11.5} color="var(--accent-text)" />
-                  </button>
-                )}
-                <button
-                  className="btn btn-ghost btn-sm"
-                  style={{ padding: '1px 4px' }}
-                  title={isRedis ? 'Inspect Key Value & TTL' : isES ? 'View Mapping & Settings' : 'View DDL'}
-                  onClick={(e) => { e.stopPropagation(); showDDL(t.schema, t.name); }}
-                >
-                  <FileCode size={11} />
-                </button>
-              </div>
-              {isES && t.schema && <div style={{ paddingLeft: 22, fontSize: 10, color: 'var(--text-muted)', marginBottom: 2 }}>{t.schema}</div>}
-              {columnsMap[t.name]?.map((col: any) => (
+          {activeId && (isNoSQL || objTab === 'tables') && visibleTables.map((t: any) => {
+            const isExp = Boolean(expandedTables[t.name]);
+            return (
+              <div key={`${t.schema}.${t.name}`} style={{ marginBottom: 1 }}>
                 <div
-                  key={col.name}
-                  title={col.comment ? `${col.name} (${col.type}) — ${col.comment}` : `${col.name} (${col.type})`}
-                  style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 22, height: 20, fontSize: 11, color: 'var(--text-secondary)' }}
+                  className={`tree-row ${selectedTable?.name === t.name ? 'selected' : ''}`}
+                  data-testid="db-table-row"
+                  data-table-name={t.name}
+                  style={{ paddingLeft: 2, height: 26 }}
+                  onClick={() => inspectTable(t.schema, t.name, t.type)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTableCtxMenu({
+                      x: Math.max(8, Math.min(e.clientX, window.innerWidth - 240)),
+                      y: Math.max(8, Math.min(e.clientY, window.innerHeight - 330)),
+                      schema: t.schema,
+                      name: t.name,
+                      type: t.type,
+                    });
+                  }}
                 >
-                  {col.primaryKey ? <Key size={10} color="var(--yellow)" /> : <Columns size={10} />}
-                  <span style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{col.name}</span>
-                  <span style={{ color: 'var(--text-muted)', marginLeft: 'auto', paddingRight: 6, flexShrink: 0, fontSize: 10 }}>{col.type}</span>
+                  {!isNoSQL ? (
+                    <button
+                      type="button"
+                      data-testid="db-table-expand-btn"
+                      data-table-name={t.name}
+                      style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', padding: '2px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center' }}
+                      onClick={(e) => { e.stopPropagation(); toggleTableColumns(t.schema, t.name); }}
+                      title={isExp ? '收起字段' : '展开字段'}
+                    >
+                      {isExp ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    </button>
+                  ) : <span style={{ width: 6 }} />}
+                  <Table2 size={12.5} color={isRedis ? '#ff6477' : isES ? '#38d39f' : 'var(--cyan)'} />
+                  <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 12 }}>{t.name}</span>
+                  {isRedis && t.type && <span className="pill" style={{ fontSize: 9, padding: '0 4px' }}>{t.type}</span>}
+                  {!isRedis && (
+                    <button className="btn btn-ghost btn-sm" style={{ height: 20, padding: '0 3px' }} title="生成代码" onClick={(e) => { e.stopPropagation(); openEntityGenerator(t.schema, t.name); }}>
+                      <Code2 size={11} color="var(--accent-text)" />
+                    </button>
+                  )}
+                  <button className="btn btn-ghost btn-sm" style={{ height: 20, padding: '0 3px' }} title="DDL" onClick={(e) => { e.stopPropagation(); showDDL(t.schema, t.name); }}>
+                    <FileCode size={11} />
+                  </button>
                 </div>
-              ))}
-            </div>
-          ))}
+                {isExp && columnsMap[t.name]?.map((col: any) => (
+                  <div
+                    key={col.name}
+                    title={col.comment ? `${col.name} (${col.type}) — ${col.comment}` : `${col.name} (${col.type})`}
+                    style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 26, height: 20, fontSize: 11, color: 'var(--text-secondary)' }}
+                  >
+                    {col.primaryKey ? <Key size={10} color="var(--yellow)" /> : <Columns size={10} />}
+                    <span style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{col.name}</span>
+                    <span className="mono" style={{ color: 'var(--text-muted)', marginLeft: 'auto', paddingRight: 6, fontSize: 10 }}>{col.type}</span>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
+
+          {activeId && !isNoSQL && objTab === 'views' && (
+            visibleViews.length > 0 ? visibleViews.map((name: string) => (
+              <div key={name} className="tree-row" data-testid="db-object-row" style={{ height: 26, paddingLeft: 8 }} onClick={() => inspectTable('', name, 'VIEW')}>
+                <Eye size={12} color="var(--accent-text)" />
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+              </div>
+            )) : <div className="empty-state-compact">无视图</div>
+          )}
+
+          {activeId && !isNoSQL && objTab === 'routines' && (
+            visibleRoutines.length > 0 ? visibleRoutines.map((name) => (
+              <div key={name} className="tree-row" data-testid="db-object-row" style={{ height: 26, paddingLeft: 8 }} onClick={() => setSql(`SHOW CREATE PROCEDURE ${name};`)}>
+                <FileCode size={12} color="var(--orange)" />
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+              </div>
+            )) : <div className="empty-state-compact">无存储过程</div>
+          )}
+
+          {activeId && !isNoSQL && objTab === 'triggers' && (
+            visibleTriggers.length > 0 ? visibleTriggers.map((name) => (
+              <div key={name} className="tree-row" data-testid="db-object-row" style={{ height: 26, paddingLeft: 8 }} onClick={() => showDDL('', name)}>
+                <Activity size={12} color="var(--green-bright)" />
+                <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{name}</span>
+              </div>
+            )) : <div className="empty-state-compact">无触发器</div>
+          )}
 
           {!activeId && (
-            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.55 }}>
-              <div>纯原生 Go 引擎支持 <b>MySQL (推荐) · Redis · Elasticsearch · PostgreSQL · SQLite</b> — 零外部依赖。</div>
-              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => openNewConnectionModal('mysql')}><Plus size={11} /> MySQL</button>
-                <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openNewConnectionModal('redis')}><Plus size={11} color="#ff6477" /> Redis</button>
-                <button className="btn btn-sm" style={{ flex: 1 }} onClick={() => openNewConnectionModal('elasticsearch')}><Plus size={11} color="#38d39f" /> ES</button>
+            <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 7 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                <button className="btn btn-primary btn-sm" style={{ justifyContent: 'center' }} onClick={() => openNewConnectionModal('mysql')}>MySQL</button>
+                <button className="btn btn-sm" style={{ justifyContent: 'center' }} onClick={() => openNewConnectionModal('redis')}>Redis</button>
+                <button className="btn btn-sm" style={{ justifyContent: 'center' }} onClick={() => openNewConnectionModal('elasticsearch')}>ES</button>
               </div>
-              <button className="btn btn-sm" data-testid="db-empty-import-jetbrains-btn" onClick={importIdeaDS} disabled={busy}>
-                <Upload size={12} color="var(--green-bright)" /> 从 IntelliJ / DataGrip 一键导入
+              <button className="btn btn-sm" data-testid="db-empty-import-jetbrains-btn" style={{ justifyContent: 'flex-start' }} onClick={importIdeaDS} disabled={busy}>
+                <Upload size={12} color="var(--green-bright)" /> 导入 JetBrains 数据源
               </button>
-              <button className="btn btn-sm" onClick={autoDiscoverProjectDBs} disabled={busy}>
-                <Radar size={12} color="var(--cyan)" /> 深度扫描工程 yml / properties / xml
+              <button className="btn btn-sm" style={{ justifyContent: 'flex-start' }} onClick={autoDiscoverProjectDBs} disabled={busy}>
+                <Radar size={12} color="var(--cyan)" /> 扫描工程配置
               </button>
             </div>
           )}
 
           {savedQueries.length > 0 && (
             <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
-              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)', padding: '0 8px 4px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Saved Queries ({savedQueries.length})
+              <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-muted)', padding: '0 8px 4px' }}>
+                书签 ({savedQueries.length})
               </div>
               {savedQueries.map((sq) => (
-                <div key={sq.id} className="tree-row" style={{ height: 24, paddingLeft: 6 }} onClick={() => setSql(sq.sql)}>
+                <div key={sq.id} className="tree-row" data-testid="db-saved-query-row" style={{ height: 24, paddingLeft: 6 }} onClick={() => setSql(sq.sql)}>
                   <Bookmark size={11} color="var(--orange)" />
                   <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 11.5 }}>{sq.name}</span>
-                  <button className="btn btn-ghost btn-sm" style={{ padding: 2 }} onClick={async (e) => {
+                  <button className="btn btn-ghost btn-sm" style={{ height: 18, padding: '0 2px' }} onClick={async (e) => {
                     e.stopPropagation();
                     const next = await api<SavedQuery[]>(`/api/db/saved-queries?id=${encodeURIComponent(sq.id)}`, { method: 'DELETE' });
                     setSavedQueries(next || []);
@@ -1048,114 +1261,107 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         </div>
       </div>
 
-      {/* Right Console + Structure / Result Grid */}
+      {/* Right Console + Result Grid / Structure / ER / Explain */}
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        {/* Console Toolbar */}
-        <div style={{ padding: '6px 10px', background: 'var(--bg-toolbar)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <button className="btn btn-primary btn-sm" disabled={!activeId || busy} onClick={() => runQuery()}>
-            <Play size={12} /> Execute ({fmtShortcut('⌘↵')})
+        {/* Crisp Single-Row Non-Wrapping Console Toolbar */}
+        <div className="db-toolbar-row" data-testid="db-console-toolbar">
+          <button className="btn btn-primary btn-sm" style={{ height: 22, padding: '0 8px' }} data-testid="db-exec-btn" title={`执行 SQL (${fmtShortcut('⌘↵')})`} disabled={!activeId || busy} onClick={() => runQuery()}>
+            <Play size={11} /> 执行
           </button>
 
+          {!isNoSQL && (
+            <button className="btn btn-sm" style={{ height: 22, padding: '0 7px' }} data-testid="db-exec-current-btn" disabled={!activeId || busy} onClick={runCurrentStatementAtCursor} title="执行光标所在语句">
+              当前句
+            </button>
+          )}
+
           {isRedis ? (
-            <div className="toolbar-capsule" style={{ height: 27 }}>
-              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('SCAN 0 COUNT 50'); runQuery('SCAN 0 COUNT 50'); }}>SCAN</button>
-              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('INFO'); runQuery('INFO'); }}>INFO</button>
-              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('DBSIZE'); runQuery('DBSIZE'); }}>DBSIZE</button>
-              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { setSql('KEYS *'); runQuery('KEYS *'); }}>KEYS *</button>
-              <button className="btn btn-ghost btn-sm" disabled={!sql.trim()} title="Bookmark command" onClick={handleSaveQuerySnippet}><Bookmark size={11.5} /> Save</button>
+            <div className="toolbar-capsule" style={{ height: 22 }}>
+              <button className="btn btn-ghost btn-sm mono" style={{ height: 18 }} disabled={!activeId || busy} onClick={() => { setSql('SCAN 0 COUNT 50'); runQuery('SCAN 0 COUNT 50'); }}>SCAN</button>
+              <button className="btn btn-ghost btn-sm mono" style={{ height: 18 }} disabled={!activeId || busy} onClick={() => { setSql('INFO'); runQuery('INFO'); }}>INFO</button>
+              <button className="btn btn-ghost btn-sm mono" style={{ height: 18 }} disabled={!activeId || busy} onClick={() => { setSql('DBSIZE'); runQuery('DBSIZE'); }}>DBSIZE</button>
+              <button className="btn btn-ghost btn-sm" style={{ height: 18 }} disabled={!sql.trim()} onClick={handleSaveQuerySnippet}><Bookmark size={11} /></button>
             </div>
           ) : isES ? (
-            <div className="toolbar-capsule" style={{ height: 27 }}>
-              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { const q = 'GET /_cat/indices?format=json'; setSql(q); runQuery(q); }}>_cat/indices</button>
-              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { const q = 'GET /_cluster/health'; setSql(q); runQuery(q); }}>_cluster/health</button>
-              <button className="btn btn-ghost btn-sm mono" disabled={!activeId || busy} onClick={() => { const idx = selectedTable?.name || activeConn?.database || '_all'; const q = `GET /${idx}/_search\n{\n  "query": { "match_all": {} },\n  "size": 50\n}`; setSql(q); runQuery(q); }}>match_all</button>
-              <button className="btn btn-ghost btn-sm" disabled={!sql.trim()} title="Bookmark ES query" onClick={handleSaveQuerySnippet}><Bookmark size={11.5} /> Save</button>
+            <div className="toolbar-capsule" style={{ height: 22 }}>
+              <button className="btn btn-ghost btn-sm mono" style={{ height: 18 }} disabled={!activeId || busy} onClick={() => { const q = 'GET /_cat/indices?format=json'; setSql(q); runQuery(q); }}>indices</button>
+              <button className="btn btn-ghost btn-sm mono" style={{ height: 18 }} disabled={!activeId || busy} onClick={() => { const q = 'GET /_cluster/health'; setSql(q); runQuery(q); }}>health</button>
+              <button className="btn btn-ghost btn-sm" style={{ height: 18 }} disabled={!sql.trim()} onClick={handleSaveQuerySnippet}><Bookmark size={11} /></button>
             </div>
           ) : (
-            <div className="toolbar-capsule" style={{ height: 27 }}>
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={!activeId || busy || !sql.trim()}
-                title="Show Query Execution Plan (EXPLAIN)"
-                onClick={() => {
-                  const drv = (schemaTree?.driver || '').toLowerCase();
-                  const prefix = drv.includes('sqlite') ? 'EXPLAIN QUERY PLAN ' : 'EXPLAIN ';
-                  runQuery(prefix + sql.trim().replace(/^EXPLAIN(\s+QUERY\s+PLAN)?\s+/i, ''));
-                }}
-              >
-                <Eye size={12} /> Explain
-              </button>
-              <button
-                className="btn btn-ghost btn-sm"
-                disabled={!sql.trim()}
-                title="Pretty-format SQL"
-                onClick={async () => {
+            <>
+              <div className="toolbar-capsule" style={{ height: 22 }}>
+                <button type="button" className={`btn btn-ghost btn-sm ${manualTx ? 'active' : ''}`} data-testid="db-tx-mode-btn" style={{ height: 18, padding: '0 6px', color: manualTx ? 'var(--orange)' : undefined }} disabled={!activeId} onClick={toggleManualTxMode}>
+                  {manualTx ? '手动事务' : '自动提交'}
+                </button>
+                {manualTx && (
+                  <>
+                    <button type="button" className="btn btn-ghost btn-sm" data-testid="db-tx-commit-btn" style={{ height: 18, padding: '0 5px', color: 'var(--green-bright)' }} disabled={!inTx} onClick={() => handleTxAction('commit')}>提交</button>
+                    <button type="button" className="btn btn-ghost btn-sm" data-testid="db-tx-rollback-btn" style={{ height: 18, padding: '0 5px', color: 'var(--red)' }} disabled={!inTx} onClick={() => handleTxAction('rollback')}><RotateCcw size={10} /> 回滚</button>
+                  </>
+                )}
+              </div>
+
+              <div className="toolbar-capsule" style={{ height: 22 }}>
+                <button className="btn btn-ghost btn-sm" data-testid="db-explain-btn" style={{ height: 18, padding: '0 6px' }} disabled={!activeId || busy || !sql.trim()} onClick={openExplainView}><Eye size={11} /> 计划</button>
+                <button className="btn btn-ghost btn-sm" data-testid="db-format-sql-btn" style={{ height: 18, padding: '0 6px' }} disabled={!sql.trim()} onClick={async () => {
                   try {
                     const r = await api<{ content: string }>('/api/fs/format', { method: 'POST', body: JSON.stringify({ language: 'sql', content: sql }) });
                     setSql(r.content);
                   } catch {}
-                }}
-              >
-                Format
-              </button>
-              <button className="btn btn-ghost btn-sm" disabled={!sql.trim()} title="Bookmark this SQL query" onClick={handleSaveQuerySnippet}>
-                <Bookmark size={11.5} /> Save
-              </button>
+                }}>格式化</button>
+                <button className="btn btn-ghost btn-sm" data-testid="db-save-snippet-btn" style={{ height: 18, padding: '0 5px' }} disabled={!sql.trim()} onClick={handleSaveQuerySnippet} title="保存书签"><Bookmark size={11} /></button>
+              </div>
+
               {selectedTable && (
-                <>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    data-testid="db-toolbar-gen-entity-btn"
-                    title={`生成 MyBatis-Plus / MyBatis XML / JPA / Go / Python (${selectedTable.name})`}
-                    onClick={() => openEntityGenerator(selectedTable.schema, selectedTable.name, 'java-mybatis-plus')}
-                  >
-                    <Code2 size={12} color="var(--accent-text)" /> Gen Code
+                <div className="toolbar-capsule" style={{ height: 22 }}>
+                  <button className="btn btn-ghost btn-sm" data-testid="db-toolbar-gen-entity-btn" style={{ height: 18, padding: '0 6px' }} onClick={() => openEntityGenerator(selectedTable.schema, selectedTable.name, 'java-mybatis-plus')}>
+                    <Code2 size={11} color="var(--accent-text)" /> 代码
                   </button>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    data-testid="db-toolbar-insert-btn"
-                    title={`可视化表单插入新行到 ${selectedTable.name}`}
-                    onClick={() => openVisualRowForm('insert')}
-                  >
-                    <PlusCircle size={12} color="var(--green-bright)" /> Insert
+                  <button className="btn btn-ghost btn-sm" data-testid="db-toolbar-insert-btn" style={{ height: 18, padding: '0 6px' }} onClick={() => openVisualRowForm('insert')}>
+                    <PlusCircle size={11} color="var(--green-bright)" /> 新增
                   </button>
-                </>
+                  <button className="btn btn-ghost btn-sm" data-testid="db-mock-data-btn" style={{ height: 18, padding: '0 6px' }} onClick={handleGenerateMock} title="生成模拟测试数据">
+                    <Dice5 size={11} color="var(--cyan)" /> 造数
+                  </button>
+                </div>
               )}
-            </div>
+            </>
           )}
 
-          <div className="toolbar-capsule" style={{ height: 27 }}>
-            <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('csv')}><Download size={11.5} /> CSV</button>
-            <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('json')}><Download size={11.5} /> JSON</button>
-            <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('markdown')}><Download size={11.5} /> MD</button>
-            {!isNoSQL && <button className="btn btn-ghost btn-sm" disabled={!result?.isSelect} onClick={() => doExport('sql')}><Download size={11.5} /> SQL</button>}
+          <div className="toolbar-capsule" style={{ height: 22 }}>
+            <button className="btn btn-ghost btn-sm" data-testid="db-export-csv-btn" style={{ height: 18, padding: '0 5px' }} disabled={!activeResultObj?.isSelect} onClick={() => doExport('csv')}>CSV</button>
+            <button className="btn btn-ghost btn-sm" data-testid="db-export-json-btn" style={{ height: 18, padding: '0 5px' }} disabled={!activeResultObj?.isSelect} onClick={() => doExport('json')}>JSON</button>
+            <button className="btn btn-ghost btn-sm" data-testid="db-export-md-btn" style={{ height: 18, padding: '0 5px' }} disabled={!activeResultObj?.isSelect} onClick={() => doExport('markdown')}>MD</button>
+            {!isNoSQL && <button className="btn btn-ghost btn-sm" data-testid="db-export-sql-btn" style={{ height: 18, padding: '0 5px' }} disabled={!activeResultObj?.isSelect} onClick={() => doExport('sql')}>SQL</button>}
           </div>
 
           {onAISqlRequest && (
-            <div style={{ display: 'flex', gap: 4, marginLeft: 'auto', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: 4, marginLeft: 'auto', alignItems: 'center', flexShrink: 0 }}>
               <input
                 className="input"
-                style={{ width: 195 }}
-                placeholder={isRedis ? 'Ask AI for Redis...' : isES ? 'Ask AI for ES DSL...' : 'Ask AI to write SQL...'}
+                style={{ width: 112, height: 22, fontSize: 11 }}
+                placeholder={isRedis ? 'AI 命令...' : isES ? 'AI ES DSL...' : 'AI 写 SQL...'}
                 value={aiSqlPrompt}
                 onChange={(e) => setAiSqlPrompt(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleAISql()}
               />
               <button className="btn btn-sm" disabled={busy || !aiSqlPrompt.trim()} onClick={handleAISql}>
-                <Sparkles size={12} color="var(--accent-text)" /> {isES ? 'AI ES' : isRedis ? 'AI Redis' : 'AI SQL'}
+                <Sparkles size={11} color="var(--accent-text)" />
               </button>
             </div>
           )}
         </div>
 
         {/* Multi-Tab SQL Console Bar */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '2px 8px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', overflowX: 'auto' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '2px 8px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', overflowX: 'auto', flexShrink: 0 }}>
           {consoles.map((c) => (
             <div
               key={c.id}
+              data-testid="db-console-tab"
               onClick={() => setActiveConsoleId(c.id)}
               style={{
-                display: 'inline-flex', alignItems: 'center', gap: 5, padding: '2px 8px', borderRadius: 5, fontSize: 11, cursor: 'pointer',
+                display: 'inline-flex', alignItems: 'center', gap: 5, padding: '2px 8px', borderRadius: 5, fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap',
                 background: c.id === activeConsoleId ? 'var(--bg-editor)' : 'transparent',
                 color: c.id === activeConsoleId ? 'var(--text-primary)' : 'var(--text-secondary)',
                 border: c.id === activeConsoleId ? '1px solid var(--border)' : '1px solid transparent',
@@ -1167,19 +1373,18 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
               )}
             </div>
           ))}
-          <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '1px 5px' }} title="新建 SQL 控制台标签页" onClick={addConsoleTab}>
+          <button type="button" className="btn btn-ghost btn-sm" data-testid="db-add-console-btn" style={{ height: 20, padding: '0 5px' }} title="新建控制台" onClick={addConsoleTab}>
             <Plus size={11} />
           </button>
         </div>
 
         {/* Monaco Console Editor */}
-        <div style={{ height: 158, borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}>
-          <div ref={sqlHostRef} style={{ flex: 1, minHeight: 0 }} />
+        <div style={{ height: 148, borderBottom: '1px solid var(--border)', display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+          <div ref={sqlHostRef} data-testid="db-sql-editor-host" style={{ flex: 1, minHeight: 0 }} />
           {history.length > 0 && (
-            <div style={{ display: 'flex', gap: 4, padding: '3px 8px', background: 'var(--bg-panel-alt)', borderTop: '1px solid var(--border)', overflowX: 'auto' }}>
-              <span style={{ fontSize: 10.5, color: 'var(--text-muted)', alignSelf: 'center' }}>History:</span>
+            <div style={{ display: 'flex', gap: 4, padding: '2px 8px', background: 'var(--bg-panel-alt)', borderTop: '1px solid var(--border)', overflowX: 'auto' }}>
               {history.slice(0, 6).map((h, i) => (
-                <button key={i} className="btn btn-ghost btn-sm mono" style={{ maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 11 }} onClick={() => setSql(h)}>
+                <button key={i} className="btn btn-ghost btn-sm mono" style={{ height: 20, maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 10.5 }} onClick={() => setSql(h)}>
                   {h}
                 </button>
               ))}
@@ -1187,72 +1392,117 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           )}
         </div>
 
-        {notice && <div style={{ padding: '5px 10px', background: 'var(--green-soft)', color: 'var(--green-bright)', fontSize: 11.5, borderBottom: '1px solid var(--border)' }}>{notice}</div>}
-        {error && <div style={{ padding: '6px 10px', background: 'var(--red-soft)', color: 'var(--red)', fontSize: 12, borderBottom: '1px solid var(--border)' }}>{error}</div>}
+        {notice && <div data-testid="db-notice-bar" style={{ padding: '4px 10px', background: 'var(--green-soft)', color: 'var(--green-bright)', fontSize: 11.5, borderBottom: '1px solid var(--border)', flexShrink: 0 }}>{notice}</div>}
+        {error && <div data-testid="db-error-bar" style={{ padding: '5px 10px', background: 'var(--red-soft)', color: 'var(--red)', fontSize: 11.5, borderBottom: '1px solid var(--border)', flexShrink: 0 }}>{error}</div>}
 
-        {/* Data vs Structure View Switcher + Result Grid Toolbar */}
+        {/* View Switcher + WHERE / Filter / Pagination / Row Inspector Bar */}
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-          {(result || selectedTable) && (
-            <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', fontSize: 11.5, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {selectedTable && !isNoSQL && (
-                  <div className="segmented" style={{ height: 24 }}>
-                    <button
-                      type="button"
-                      data-testid="db-view-data-tab"
-                      className={`seg-btn ${viewMode === 'data' ? 'active' : ''}`}
-                      onClick={() => setViewMode('data')}
-                    >
-                      数据 (Data)
-                    </button>
+          {(result || selectedTable || viewMode === 'er' || viewMode === 'explain') && (
+            <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', fontSize: 11, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexShrink: 0, overflowX: 'auto' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                {!isNoSQL && (
+                  <div className="segmented">
+                    <button type="button" data-testid="db-view-data-tab" className={`seg-btn ${viewMode === 'data' ? 'active' : ''}`} onClick={() => setViewMode('data')}>数据</button>
                     <button
                       type="button"
                       data-testid="db-view-structure-tab"
                       className={`seg-btn ${viewMode === 'structure' ? 'active' : ''}`}
+                      disabled={!selectedTable}
                       onClick={() => {
                         setViewMode('structure');
-                        loadTableMeta(selectedTable.schema, selectedTable.name);
+                        if (selectedTable) loadTableMeta(selectedTable.schema, selectedTable.name);
                       }}
                     >
-                      结构与索引 (Structure)
+                      结构与索引
+                    </button>
+                    <button type="button" data-testid="db-view-er-tab" className={`seg-btn ${viewMode === 'er' ? 'active' : ''}`} onClick={openERDiagramView}>ER 图</button>
+                    <button type="button" data-testid="db-view-explain-tab" className={`seg-btn ${viewMode === 'explain' ? 'active' : ''}`} onClick={() => explainReport ? setViewMode('explain') : openExplainView()}>执行计划</button>
+                  </div>
+                )}
+
+                {multiResults.length > 0 && viewMode === 'data' && (
+                  <div className="segmented">
+                    {multiResults.map((mr, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        data-testid={`db-result-set-tab-${i}`}
+                        className={`seg-btn ${activeResultTab === i ? 'active' : ''}`}
+                        onClick={() => { setActiveResultTab(i); setSelectedRowIdx(null); }}
+                      >
+                        {mr.isSelect ? `结果 ${i + 1} (${mr.rowCount})` : `语句 ${i + 1}`}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      data-testid="db-result-log-tab"
+                      className={`seg-btn ${activeResultTab === 'log' ? 'active' : ''}`}
+                      onClick={() => setActiveResultTab('log')}
+                    >
+                      日志
                     </button>
                   </div>
                 )}
-                {result && viewMode === 'data' && (
+
+                {activeResultObj && viewMode === 'data' && (
                   <>
-                    <span className="pill pill-green">{result.isSelect ? `${displayedRows.length}/${result.rowCount} row(s)` : result.message}</span>
-                    <span className="pill mono">{result.durationMs}ms</span>
-                    {result.truncated && <span className="pill pill-orange">truncated @ 500</span>}
+                    <span className="pill pill-green">{activeResultObj.isSelect ? `${displayedRows.length}/${activeResultObj.rowCount} 行` : activeResultObj.message}</span>
+                    <span className="pill mono">{activeResultObj.durationMs}ms</span>
+                    {inTx && <span className="pill pill-orange">未提交事务</span>}
                   </>
                 )}
               </div>
 
-              {viewMode === 'data' && result?.isSelect && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {viewMode === 'data' && activeResultObj?.isSelect && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                  {selectedTable && !isNoSQL && (
+                    <>
+                      <input
+                        className="input mono"
+                        data-testid="db-where-input"
+                        style={{ width: 150, height: 24, fontSize: 11 }}
+                        placeholder="WHERE 条件..."
+                        value={whereClause}
+                        onChange={(e) => setWhereClause(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') runPagedTableSelect(0, whereClause); }}
+                      />
+                      <button type="button" className="btn btn-sm" data-testid="db-where-apply-btn" style={{ height: 24, padding: '0 6px', fontSize: 10.5 }} onClick={() => runPagedTableSelect(0, whereClause)}>筛选</button>
+                    </>
+                  )}
                   <input
                     className="input"
-                    style={{ width: 145, height: 22, fontSize: 11, padding: '1px 6px' }}
-                    placeholder="Filter rows..."
+                    data-testid="db-row-filter-input"
+                    style={{ width: 110, height: 24, fontSize: 11 }}
+                    placeholder="过滤当前页..."
                     value={rowFilter}
                     onChange={(e) => setRowFilter(e.target.value)}
                   />
                   {selectedTable && !isNoSQL && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
-                      <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '1px 4px' }} disabled={pageOffset === 0} onClick={() => runPagedTableSelect(pageOffset - pageSize)}>
-                        <ChevronLeft size={12} />
-                      </button>
-                      <span className="mono" style={{ fontSize: 10.5 }}>OFFSET {pageOffset}</span>
-                      <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '1px 4px' }} disabled={(result?.rowCount || 0) < pageSize} onClick={() => runPagedTableSelect(pageOffset + pageSize)}>
-                        <ChevronRight size={12} />
-                      </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                      <button type="button" className="btn btn-ghost btn-sm" style={{ height: 24, padding: '0 3px' }} disabled={pageOffset === 0} onClick={() => runPagedTableSelect(pageOffset - pageSize)}><ChevronLeft size={12} /></button>
+                      <span className="mono" style={{ fontSize: 10.5 }}>{pageOffset}</span>
+                      <button type="button" className="btn btn-ghost btn-sm" style={{ height: 24, padding: '0 3px' }} disabled={(activeResultObj?.rowCount || 0) < pageSize} onClick={() => runPagedTableSelect(pageOffset + pageSize)}><ChevronRight size={12} /></button>
                     </div>
                   )}
+                  <button
+                    type="button"
+                    data-testid="db-row-inspector-toggle"
+                    className={`btn btn-ghost btn-sm ${showInspector ? 'active' : ''}`}
+                    style={{ height: 24, padding: '0 5px' }}
+                    title="行详情 / JSON 查看器"
+                    onClick={() => {
+                      setShowInspector((v) => !v);
+                      if (selectedRowIdx === null && displayedRows.length > 0) setSelectedRowIdx(0);
+                    }}
+                  >
+                    <PanelRight size={12.5} />
+                  </button>
                 </div>
               )}
             </div>
           )}
 
-          {/* Structure, Comments, Indexes & Foreign Keys View */}
+          {/* Structure View */}
           {viewMode === 'structure' && selectedTable && (
             <div data-testid="db-structure-view" style={{ flex: 1, overflow: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 14, fontSize: 12 }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -1261,16 +1511,16 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                 <span className="pill">约 {tableMeta?.approxRows ?? 0} 行</span>
                 {(tableMeta?.dataBytes || 0) > 0 && <span className="pill">数据 {fmtBytes(tableMeta!.dataBytes)}</span>}
                 {(tableMeta?.indexBytes || 0) > 0 && <span className="pill">索引 {fmtBytes(tableMeta!.indexBytes)}</span>}
-                {tableMeta?.comment && <span style={{ color: 'var(--text-secondary)' }}>备注: {tableMeta.comment}</span>}
+                {tableMeta?.comment && <span style={{ color: 'var(--text-secondary)' }}>{tableMeta.comment}</span>}
+                <button type="button" className="btn btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setShowDesigner({ mode: 'alter', table: selectedTable.name })}>
+                  修改表结构
+                </button>
               </div>
-
               <div>
-                <div style={{ fontWeight: 700, marginBottom: 6, fontSize: 12 }}>字段结构 (Columns · {tableMeta?.columns?.length || 0})</div>
+                <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 12 }}>字段 ({tableMeta?.columns?.length || 0})</div>
                 <table className="data-table">
                   <thead>
-                    <tr>
-                      <th>字段名</th><th>类型</th><th>主键</th><th>可空</th><th>默认值</th><th>Extra</th><th>注释 (Comment)</th>
-                    </tr>
+                    <tr><th>字段名</th><th>类型</th><th>主键</th><th>可空</th><th>默认值</th><th>Extra</th><th>注释</th></tr>
                   </thead>
                   <tbody>
                     {(tableMeta?.columns || []).map((c) => (
@@ -1287,9 +1537,8 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                   </tbody>
                 </table>
               </div>
-
               <div>
-                <div style={{ fontWeight: 700, marginBottom: 6, fontSize: 12 }}>索引 (Indexes · {tableMeta?.indexes?.length || 0})</div>
+                <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 12 }}>索引 ({tableMeta?.indexes?.length || 0})</div>
                 {tableMeta?.indexes?.length ? (
                   <table className="data-table">
                     <thead><tr><th>索引名</th><th>唯一</th><th>类型</th><th>包含字段</th></tr></thead>
@@ -1304,12 +1553,11 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                       ))}
                     </tbody>
                   </table>
-                ) : <div style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>无显式索引信息。</div>}
+                ) : <div className="empty-state-compact">无索引</div>}
               </div>
-
               {Boolean(tableMeta?.foreignKeys?.length) && (
                 <div>
-                  <div style={{ fontWeight: 700, marginBottom: 6, fontSize: 12 }}>外键关系 (Foreign Keys · {tableMeta!.foreignKeys.length})</div>
+                  <div style={{ fontWeight: 600, marginBottom: 6, fontSize: 12 }}>外键 ({tableMeta!.foreignKeys.length})</div>
                   <table className="data-table">
                     <thead><tr><th>约束名</th><th>本表字段</th><th>引用表</th><th>引用字段</th></tr></thead>
                     <tbody>
@@ -1328,99 +1576,120 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
             </div>
           )}
 
-          {/* Data Result Grid */}
+          {viewMode === 'er' && (
+            <ERDiagramView
+              diagram={erDiagram}
+              onSelectTable={(tName) => inspectTable('', tName, 'TABLE', false)}
+            />
+          )}
+
+          {viewMode === 'explain' && <ExplainPlanView report={explainReport} />}
+
+          {/* Data Result Grid + Optional Row Inspector Drawer */}
           {viewMode === 'data' && (
-            <div style={{ flex: 1, overflow: 'auto' }}>
-              {result?.isSelect && (
-                <table className="data-table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 38 }}>#</th>
-                      {result.columns.map((c: string, i: number) => (
-                        <th key={c} style={{ cursor: 'pointer', userSelect: 'none' }} onClick={() => toggleSort(i)}>
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            {c}
-                            <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: 10 }}>{result.columnTypes?.[i]}</span>
-                            {sortState?.colIdx === i && (sortState.dir === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />)}
-                          </span>
-                        </th>
-                      ))}
-                      {selectedTable && !isNoSQL && <th style={{ width: 58 }}>操作</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {displayedRows.map((row: any[], rIdx: number) => (
-                      <tr key={rIdx}>
-                        <td style={{ color: 'var(--text-muted)' }}>{rIdx + 1}</td>
-                        {row.map((val: any, cIdx: number) => {
-                          const isEd = !isNoSQL && editingCell?.rowIdx === rIdx && editingCell?.colIdx === cIdx;
-                          return (
-                            <td key={cIdx} onDoubleClick={() => selectedTable && !isNoSQL && setEditingCell({ rowIdx: rIdx, colIdx: cIdx, value: val === null ? '' : String(val) })}>
-                              {isEd ? (
-                                <div style={{ display: 'flex', gap: 4 }}>
-                                  <input
-                                    className="input mono"
-                                    style={{ padding: '1px 4px', width: '100%' }}
-                                    autoFocus
-                                    value={editingCell.value}
-                                    onChange={(e) => setEditingCell({ ...editingCell, value: e.target.value })}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') saveCellEdit();
-                                      if (e.key === 'Escape') setEditingCell(null);
-                                    }}
-                                  />
-                                  <button className="btn btn-primary btn-sm" onClick={saveCellEdit}><Check size={11} /></button>
-                                </div>
-                              ) : (
-                                val === null ? <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>NULL</span> : String(val)
-                              )}
-                            </td>
-                          );
-                        })}
-                        {selectedTable && !isNoSQL && (
-                          <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
-                            <button className="btn btn-ghost btn-sm" style={{ padding: 2 }} title="克隆此行 (Clone Row)" onClick={() => openVisualRowForm('clone', row)}>
-                              <Copy size={11} color="var(--cyan)" />
-                            </button>
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              style={{ padding: 2 }}
-                              title="Delete Row"
-                              onClick={async () => {
-                                const ok = await showConfirm({
-                                  title: '删除数据行 · Delete Row',
-                                  message: '确定从数据库表中删除该行记录吗？',
-                                  confirmText: '删除记录',
-                                  danger: true,
-                                });
-                                if (!ok) return;
-                                const cols = columnsMap[selectedTable.name] || [];
-                                const pkCols = cols.filter((c: any) => c.primaryKey).map((c: any) => c.name);
-                                const keys: Record<string, any> = {};
-                                if (pkCols.length > 0) {
-                                  pkCols.forEach((pk: string) => { const idx = result.columns.indexOf(pk); if (idx >= 0) keys[pk] = row[idx]; });
-                                } else {
-                                  result.columns.forEach((c: string, i: number) => { keys[c] = row[i]; });
-                                }
-                                try {
-                                  await api('/api/db/row-edit', {
-                                    method: 'POST',
-                                    body: JSON.stringify({ connectionId: activeId, schema: selectedTable.schema, table: selectedTable.name, op: 'delete', keys }),
-                                  });
-                                  await runQuery(sql);
-                                } catch (e: any) {
-                                  setError(`Delete failed: ${e.message}`);
-                                }
-                              }}
-                            >
-                              <Trash2 size={11} color="var(--red)" />
-                            </button>
-                          </td>
-                        )}
-                      </tr>
+            <div style={{ flex: 1, display: 'flex', minHeight: 0 }}>
+              <div style={{ flex: 1, overflow: 'auto' }}>
+                {activeResultTab === 'log' && multiResults.length > 0 ? (
+                  <div data-testid="db-result-log-view" style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {multiResults.map((mr, i) => (
+                      <div key={i} style={{ padding: '7px 10px', borderRadius: 6, border: '1px solid var(--border)', background: 'var(--bg-panel-alt)', fontSize: 11.5 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
+                          <span className="pill pill-blue">语句 {i + 1}</span>
+                          <span className="mono" style={{ color: 'var(--text-muted)' }}>{mr.isSelect ? `${mr.rowCount} 行` : `${mr.affectedRows} 受影响`} · {mr.durationMs}ms</span>
+                        </div>
+                        <div className="mono" style={{ color: 'var(--text-secondary)' }}>{mr.statementSql}</div>
+                      </div>
                     ))}
-                  </tbody>
-                </table>
+                  </div>
+                ) : activeResultObj?.isSelect ? (
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 38 }}>#</th>
+                        {activeResultObj.columns.map((c: string, i: number) => (
+                          <th key={c} data-testid={`db-col-header-${c}`} style={{ cursor: 'pointer', userSelect: 'none' }} onClick={() => toggleSort(i)}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                              {c}
+                              <span style={{ fontWeight: 400, color: 'var(--text-muted)', fontSize: 10 }}>{activeResultObj.columnTypes?.[i]}</span>
+                              {sortState?.colIdx === i && (sortState.dir === 'asc' ? <ArrowUp size={10} /> : <ArrowDown size={10} />)}
+                            </span>
+                          </th>
+                        ))}
+                        {selectedTable && !isNoSQL && <th style={{ width: 58 }}>操作</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {displayedRows.map((row: any[], rIdx: number) => (
+                        <tr
+                          key={rIdx}
+                          onClick={() => setSelectedRowIdx(rIdx)}
+                          style={{ background: selectedRowIdx === rIdx ? 'var(--bg-active-soft)' : undefined }}
+                        >
+                          <td style={{ color: 'var(--text-muted)' }}>{rIdx + 1}</td>
+                          {row.map((val: any, cIdx: number) => {
+                            const isEd = !isNoSQL && editingCell?.rowIdx === rIdx && editingCell?.colIdx === cIdx;
+                            return (
+                              <td
+                                key={cIdx}
+                                data-testid={`db-cell-${rIdx}-${cIdx}`}
+                                onDoubleClick={() => selectedTable && !isNoSQL && setEditingCell({ rowIdx: rIdx, colIdx: cIdx, value: val === null ? '' : String(val) })}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setSelectedRowIdx(rIdx);
+                                  setCellCtxMenu({
+                                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 210)),
+                                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 250)),
+                                    rowIdx: rIdx,
+                                    colIdx: cIdx,
+                                  });
+                                }}
+                              >
+                                {isEd ? (
+                                  <div style={{ display: 'flex', gap: 4 }}>
+                                    <input
+                                      className="input mono"
+                                      style={{ height: 22, padding: '1px 4px', width: '100%' }}
+                                      autoFocus
+                                      value={editingCell.value}
+                                      onChange={(e) => setEditingCell({ ...editingCell, value: e.target.value })}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') updateCellValue(editingCell.rowIdx, editingCell.colIdx, editingCell.value);
+                                        if (e.key === 'Escape') setEditingCell(null);
+                                      }}
+                                    />
+                                    <button className="btn btn-primary btn-sm" style={{ height: 22, padding: '0 4px' }} onClick={() => updateCellValue(editingCell.rowIdx, editingCell.colIdx, editingCell.value)}><Check size={11} /></button>
+                                  </div>
+                                ) : (
+                                  val === null ? <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>NULL</span> : String(val)
+                                )}
+                              </td>
+                            );
+                          })}
+                          {selectedTable && !isNoSQL && (
+                            <td style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>
+                              <button className="btn btn-ghost btn-sm" style={{ height: 20, padding: '0 2px' }} title="克隆此行" onClick={(e) => { e.stopPropagation(); openVisualRowForm('clone', row); }}>
+                                <Copy size={11} color="var(--cyan)" />
+                              </button>
+                              <button className="btn btn-ghost btn-sm" style={{ height: 20, padding: '0 2px' }} title="删除此行" onClick={(e) => { e.stopPropagation(); deleteRowConfirmed(row); }}>
+                                <Trash2 size={11} color="var(--red)" />
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : null}
+              </div>
+
+              {showInspector && activeResultObj?.isSelect && selectedRowIdx !== null && displayedRows[selectedRowIdx] && (
+                <RowInspectorDrawer
+                  columns={activeResultObj.columns}
+                  columnTypes={activeResultObj.columnTypes}
+                  row={displayedRows[selectedRowIdx]}
+                  onClose={() => setShowInspector(false)}
+                />
               )}
             </div>
           )}
@@ -1429,83 +1698,91 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
 
       {/* Table Right-Click Context Menu */}
       {tableCtxMenu && (
-        <div
-          className="context-menu"
-          data-testid="db-table-context-menu"
-          style={{ left: tableCtxMenu.x, top: tableCtxMenu.y, minWidth: 225 }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); inspectTable(t.schema, t.name, t.type, false); }}>
-            浏览前 100 行数据 (Select Top 100)
-          </div>
+        <div className="context-menu" data-testid="db-table-context-menu" style={{ left: tableCtxMenu.x, top: tableCtxMenu.y, minWidth: 220 }} onClick={(e) => e.stopPropagation()}>
+          <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); inspectTable(t.schema, t.name, t.type, false); }}>浏览数据 (Top 100)</div>
           {!isNoSQL && (
-            <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); inspectTable(t.schema, t.name, t.type, true); }}>
-              查看结构 / 注释 / 索引 (Structure)
-            </div>
+            <>
+              <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); inspectTable(t.schema, t.name, t.type, true); }}>查看结构与索引</div>
+              <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); setShowDesigner({ mode: 'alter', table: t.name }); }}>修改表结构 (Alter)</div>
+            </>
           )}
-          <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); showDDL(t.schema, t.name); }}>
-            查看建表 DDL (SHOW CREATE TABLE)
-          </div>
+          <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); showDDL(t.schema, t.name); }}>查看 DDL</div>
           <div className="ctx-sep" />
           {!isRedis && (
-            <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); openEntityGenerator(t.schema, t.name, 'java-mybatis-plus'); }}>
-              生成 MyBatis-Plus / XML / JPA 代码...
-            </div>
+            <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); openEntityGenerator(t.schema, t.name, 'java-mybatis-plus'); }}>生成 MyBatis-Plus / XML / JPA...</div>
           )}
           {!isNoSQL && (
             <>
-              <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); setSql(`SELECT COUNT(*) AS cnt FROM ${t.name};`); }}>
-                生成 COUNT(*) 查询模板
-              </div>
+              <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); setSql(`SELECT COUNT(*) AS cnt FROM ${t.name};`); }}>生成 COUNT(*)</div>
               <div className="ctx-item" onClick={() => {
                 const cols = (columnsMap[tableCtxMenu.name] || []).map((c: any) => c.name);
                 const t = tableCtxMenu.name;
                 setTableCtxMenu(null);
                 setSql(`INSERT INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')});`);
-              }}>
-                生成 INSERT SQL 模板
-              </div>
+              }}>生成 INSERT 模板</div>
             </>
           )}
           <div className="ctx-sep" />
-          <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(tableCtxMenu.name).catch(() => {}); setNotice(`已复制表名: ${tableCtxMenu.name}`); setTableCtxMenu(null); }}>
-            复制表名 ({tableCtxMenu.name})
-          </div>
+          <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(tableCtxMenu.name).catch(() => {}); setNotice(`已复制: ${tableCtxMenu.name}`); setTableCtxMenu(null); }}>复制表名</div>
           <div className="ctx-item" onClick={() => {
             const cols = (columnsMap[tableCtxMenu.name] || []).map((c: any) => c.name).join(', ');
             navigator.clipboard?.writeText(cols).catch(() => {});
-            setNotice(`已复制全部字段名 (${tableCtxMenu.name})`);
+            setNotice('已复制全部字段名');
             setTableCtxMenu(null);
-          }}>
-            复制全部字段名
-          </div>
+          }}>复制全部字段名</div>
         </div>
       )}
+
+      {/* Cell / Row Right-Click Context Menu */}
+      {cellCtxMenu && activeResultObj?.isSelect && displayedRows[cellCtxMenu.rowIdx] && (() => {
+        const row = displayedRows[cellCtxMenu.rowIdx];
+        const colName = activeResultObj.columns[cellCtxMenu.colIdx];
+        const cellVal = row[cellCtxMenu.colIdx];
+        return (
+          <div className="context-menu" data-testid="db-cell-context-menu" style={{ left: cellCtxMenu.x, top: cellCtxMenu.y, minWidth: 196 }} onClick={(e) => e.stopPropagation()}>
+            <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(cellVal === null ? 'NULL' : String(cellVal)).catch(() => {}); setNotice('已复制单元格值'); setCellCtxMenu(null); }}>复制单元格值</div>
+            <div className="ctx-item" onClick={() => { copyRowJSON(row); setCellCtxMenu(null); }}>复制整行为 JSON</div>
+            <div className="ctx-item" onClick={() => { copyRowInsert(row); setCellCtxMenu(null); }}>复制整行为 INSERT SQL</div>
+            {selectedTable && !isNoSQL && (
+              <>
+                <div className="ctx-sep" />
+                <div className="ctx-item" onClick={() => {
+                  const cond = cellVal === null ? `${colName} IS NULL` : `${colName} = '${String(cellVal).replace(/'/g, "''")}'`;
+                  setWhereClause(cond);
+                  setCellCtxMenu(null);
+                  runPagedTableSelect(0, cond);
+                }}>按此值过滤 (=)</div>
+                <div className="ctx-item" onClick={() => { setCellCtxMenu(null); updateCellValue(cellCtxMenu.rowIdx, cellCtxMenu.colIdx, null); }}>设为 NULL</div>
+                <div className="ctx-item" onClick={() => { setCellCtxMenu(null); openVisualRowForm('clone', row); }}>克隆此行</div>
+                <div className="ctx-item" style={{ color: 'var(--red)' }} onClick={() => { setCellCtxMenu(null); deleteRowConfirmed(row); }}>删除此行</div>
+              </>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Project Config Datasource Radar Modal */}
       {scanModal && (
         <div className="modal-backdrop" onClick={() => setScanModal(null)}>
-          <div className="modal-box" data-testid="db-scan-modal" style={{ width: 640, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal-box" data-testid="db-scan-modal" style={{ width: 620, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
             <div className="panel-header">
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Radar size={14} color="var(--cyan)" /> 工程配置文件数据源扫描结果（{scanModal.items.length}）
+                <Radar size={13.5} color="var(--cyan)" /> 工程数据源扫描结果 ({scanModal.items.length})
               </span>
               <button className="btn btn-ghost btn-sm" onClick={() => setScanModal(null)}>✕</button>
             </div>
-            <div style={{ padding: 12, maxHeight: '60vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ padding: 12, maxHeight: '60vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 7 }}>
               {scanModal.items.map((it, idx) => (
-                <div key={idx} style={{ padding: '9px 11px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div key={idx} style={{ padding: '8px 10px', borderRadius: 7, border: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                   <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span className="pill pill-blue">{String(it.config?.driver || '').toUpperCase()}</span>
                       <span style={{ fontWeight: 600, fontSize: 12 }}>{it.config?.name}</span>
                     </div>
-                    <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3 }}>
-                      {it.config?.driver === 'sqlite'
-                        ? it.config?.database
-                        : `${it.config?.host}:${it.config?.port}/${it.config?.database || '(server)'}${it.config?.username ? ` · user=${it.config.username}` : ''}`}
+                    <div className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>
+                      {it.config?.driver === 'sqlite' ? it.config?.database : `${it.config?.host}:${it.config?.port}/${it.config?.database || ''}`}
                     </div>
-                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 2 }}>来源: {it.source}</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 1 }}>{it.source}</div>
                   </div>
                   <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
                     <button className="btn btn-sm" onClick={() => { setScanModal(null); openEditConnection(it.config); }}>编辑</button>
@@ -1523,7 +1800,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
         <div className="modal-backdrop" onClick={() => setRowFormModal(null)}>
           <div className="modal-box" data-testid="db-row-form-modal" style={{ width: 520, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
             <div className="panel-header">
-              <span>{rowFormModal.mode === 'clone' ? '克隆数据行' : '插入新行'} — {rowFormModal.table}</span>
+              <span>{rowFormModal.mode === 'clone' ? '克隆行' : '插入新行'} — {rowFormModal.table}</span>
               <button className="btn btn-ghost btn-sm" onClick={() => setRowFormModal(null)}>✕</button>
             </div>
             <div style={{ padding: 12, maxHeight: '60vh', overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -1531,14 +1808,14 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                 <div key={c.name} style={{ display: 'grid', gridTemplateColumns: '150px 1fr auto', gap: 8, alignItems: 'center' }}>
                   <div style={{ minWidth: 0 }}>
                     <div className="mono" style={{ fontSize: 11.5, fontWeight: c.primaryKey ? 700 : 500, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {c.primaryKey ? '🔑 ' : ''}{c.name}
+                      {c.primaryKey ? 'PK ' : ''}{c.name}
                     </div>
-                    <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{c.type}{c.comment ? ` · ${c.comment}` : ''}</div>
+                    <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{c.type}</div>
                   </div>
                   <input
                     className="input mono"
                     disabled={rowFormModal.nulls[c.name]}
-                    placeholder={rowFormModal.nulls[c.name] ? 'NULL' : (c.defaultVal ? `默认: ${c.defaultVal}` : '')}
+                    placeholder={rowFormModal.nulls[c.name] ? 'NULL' : (c.defaultVal || '')}
                     value={rowFormModal.values[c.name] ?? ''}
                     onChange={(e) => setRowFormModal((prev) => prev ? { ...prev, values: { ...prev.values, [c.name]: e.target.value } } : prev)}
                   />
@@ -1553,216 +1830,87 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                 </div>
               ))}
             </div>
-            <div style={{ padding: '10px 12px', borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <div className="modal-footer">
               <button className="btn btn-sm" onClick={() => setRowFormModal(null)}>取消</button>
-              <button className="btn btn-primary btn-sm" data-testid="db-row-form-submit-btn" onClick={submitVisualRowForm}>保存写入</button>
+              <button className="btn btn-primary btn-sm" data-testid="db-row-form-submit-btn" onClick={submitVisualRowForm}>保存</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Add / Edit Connection Modal */}
-      {showAdd && (
-        <div className="modal-backdrop" onClick={() => setShowAdd(false)}>
-          <div className="modal-box" style={{ width: 540 }} onClick={(e) => e.stopPropagation()}>
-            <div className="panel-header">
-              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Database size={13.5} color="var(--accent-text)" /> {form.id ? '编辑数据库连接 (Edit Connection)' : '新建数据库连接 (New Database Connection)'}
-              </span>
-              <button className="btn btn-ghost btn-sm" onClick={() => setShowAdd(false)}>✕</button>
-            </div>
-            <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {/* Quick Engine Selector Strip — MySQL #1! */}
-              <div data-testid="db-engine-pills" style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 5 }}>
-                {DB_ENGINES.map((eng) => {
-                  const selected = form.driver === eng.id;
-                  return (
-                    <button
-                      key={eng.id}
-                      type="button"
-                      data-testid={`db-engine-pill-${eng.id}`}
-                      onClick={() => selectEnginePreset(eng.id)}
-                      style={{
-                        padding: '6px 4px', borderRadius: 7,
-                        border: `1px solid ${selected ? eng.color : 'var(--border)'}`,
-                        background: selected ? 'rgba(59,124,246,0.14)' : 'var(--bg-panel-alt)',
-                        color: 'var(--text-primary)', cursor: 'pointer',
-                        display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2,
-                      }}
-                    >
-                      <span style={{ fontSize: 11.5, fontWeight: selected ? 700 : 500, color: selected ? eng.color : 'var(--text-primary)' }}>{eng.label}</span>
-                      <span style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>{eng.badge}</span>
-                    </button>
-                  );
-                })}
-              </div>
+      {/* 3-Tab Connection Modal */}
+      <DbConnectionModal
+        open={showAdd}
+        workspaceRoot={workspaceRoot}
+        initialForm={connInitialForm}
+        onClose={() => setShowAdd(false)}
+        onSaved={async (saved) => {
+          await loadConnections();
+          setActiveId(saved.id);
+          setShowAdd(false);
+        }}
+      />
 
-              {/* 1-Click Paste MySQL / YAML / properties / XML / Redis / ES URL Box */}
-              <div style={{ padding: '9px 10px', borderRadius: 8, border: '1px solid rgba(59, 124, 246, 0.38)', background: 'rgba(59, 124, 246, 0.08)', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontWeight: 600, color: 'var(--accent-text)' }}>⚡ 粘贴连接串 / YAML 配置块一键精准解析</span>
-                  <span style={{ fontSize: 10, color: 'var(--text-muted)' }}>支持 jdbc:mysql · p6spy · replication · ${'{VAR:default}'} · 多行 YAML</span>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <input
-                    className="input mono"
-                    data-testid="db-paste-url-input"
-                    style={{ flex: 1, fontSize: 11.5 }}
-                    placeholder={
-                      form.driver === 'redis'
-                        ? '例如: redis://:password@127.0.0.1:6379/0 或 redis-cli -h 127.0.0.1 -p 6379 -a pass'
-                        : form.driver === 'elasticsearch'
-                          ? '例如: es://elastic:pass@127.0.0.1:9200 或 https://elastic:pass@host:9200'
-                          : '粘贴 jdbc:mysql://... 或整个 spring.datasource YAML 块'
-                    }
-                    value={pasteUrl}
-                    onPaste={(e) => {
-                      const clip = e.clipboardData.getData('text');
-                      if (clip && clip.includes('\n')) {
-                        e.preventDefault();
-                        const compact = clip.replace(/\r?\n/g, ' ; ');
-                        setPasteUrl(compact);
-                        applyParsedUrlClient(clip);
-                      }
-                    }}
-                    onChange={(e) => {
-                      setPasteUrl(e.target.value);
-                      applyParsedUrlClient(e.target.value);
-                    }}
-                  />
-                  <button type="button" className="btn btn-sm" onClick={() => applyParsedUrlClient(pasteUrl)} disabled={!pasteUrl.trim()}>识别填充</button>
-                </div>
-                {urlParseMsg && <div style={{ fontSize: 11, color: 'var(--green-bright)' }}>{urlParseMsg}</div>}
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 8 }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>数据库类型 (Database Engine)</span>
-                  <select className="select" data-testid="db-driver-select" value={form.driver} onChange={(e) => selectEnginePreset(e.target.value)}>
-                    <option value="mysql">MySQL / MariaDB (推荐 #1)</option>
-                    <option value="redis">Redis (KV / 缓存)</option>
-                    <option value="elasticsearch">Elasticsearch / OpenSearch (ES)</option>
-                    <option value="postgres">PostgreSQL</option>
-                    <option value="sqlite">SQLite 3 (本地文件)</option>
-                  </select>
-                </label>
-
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>连接名称 (Connection Name)</span>
-                  <input className="input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-                </label>
-              </div>
-
-              {form.driver !== 'sqlite' && (
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 8 }}>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{form.driver === 'elasticsearch' ? '主机 / 节点地址 (Host 或 https://...)' : '主机 (Host)'}</span>
-                    <input className="input mono" data-testid="db-host-input" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
-                  </label>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>端口 (Port)</span>
-                    <input className="input mono" data-testid="db-port-input" type="number" value={form.port} onChange={(e) => setForm({ ...form, port: Number(e.target.value) })} />
-                  </label>
-                </div>
-              )}
-
-              <div style={{ display: 'grid', gridTemplateColumns: (form.driver === 'redis' || form.driver === 'elasticsearch') ? '1.3fr 1fr' : '1fr', gap: 8 }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                    {form.driver === 'sqlite' ? 'SQLite 文件路径 (不存在则自动创建)' : form.driver === 'redis' ? 'Redis DB 编号 (0 - 15)' : form.driver === 'elasticsearch' ? '默认索引 (可留空浏览全集群索引)' : '数据库名 (Database / Schema)'}
-                  </span>
-                  <input
-                    className="input mono"
-                    data-testid="db-database-input"
-                    placeholder={form.driver === 'sqlite' ? `${workspaceRoot || '/tmp'}/app.db` : form.driver === 'redis' ? '0' : form.driver === 'elasticsearch' ? '可留空，或填如 orders / logs-*' : 'mydb (可留空连接实例)'}
-                    value={form.database}
-                    onChange={(e) => setForm({ ...form, database: e.target.value })}
-                  />
-                </label>
-
-                {(form.driver === 'redis' || form.driver === 'elasticsearch') && (
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{form.driver === 'redis' ? 'TLS / SSL 模式' : '协议 / TLS'}</span>
-                    <select className="select" value={form.sslMode || 'disable'} onChange={(e) => setForm({ ...form, sslMode: e.target.value })}>
-                      <option value="disable">{form.driver === 'elasticsearch' ? 'HTTP (明文)' : '普通 TCP'}</option>
-                      <option value="require">{form.driver === 'elasticsearch' ? 'HTTPS (兼容自签名证书)' : 'TLS / rediss://'}</option>
-                      <option value="verify-full">{form.driver === 'elasticsearch' ? 'HTTPS (严格校验证书)' : 'TLS (严格校验)'}</option>
-                    </select>
-                  </label>
-                )}
-              </div>
-
-              {form.driver !== 'sqlite' && (
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      {form.driver === 'redis' ? 'ACL 用户名 (Redis 6+ 选填)' : form.driver === 'elasticsearch' ? '用户名 (elastic / ApiKey / Bearer，选填)' : '用户名 (Username)'}
-                    </span>
-                    <input className="input mono" data-testid="db-user-input" placeholder={form.driver === 'elasticsearch' ? '无认证可留空' : form.driver === 'redis' ? '默认可留空' : ''} value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-                  </label>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{form.driver === 'elasticsearch' ? '密码 / API Key (选填)' : '密码 (Password)'}</span>
-                    <input className="input mono" data-testid="db-pass-input" type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-                  </label>
-                </div>
-              )}
-
-              {testMsg && <div style={{ fontSize: 11.5, color: testMsg.startsWith('Error') ? 'var(--red)' : 'var(--green-bright)' }}>{testMsg}</div>}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 4 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={form.readOnly} onChange={(e) => setForm({ ...form, readOnly: e.target.checked })} /> 只读保护 (Read-Only)
-                </label>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button className="btn" onClick={async () => {
-                    try {
-                      const r = await api<{ version: string }>('/api/db/test', { method: 'POST', body: JSON.stringify(form) });
-                      setTestMsg(`Connected: ${r.version}`);
-                    } catch (e: any) {
-                      setTestMsg(`Error: ${e.message}`);
-                    }
-                  }}>测试连接 (Test)</button>
-                  <button className="btn btn-primary" onClick={async () => {
-                    const saved = await api<any>('/api/db/connections', { method: 'POST', body: JSON.stringify(form) });
-                    await loadConnections();
-                    setActiveId(saved.id);
-                    setShowAdd(false);
-                  }}>保存并连接 (Save &amp; Connect)</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* Visual Table Designer */}
+      {showDesigner && activeId && (
+        <TableDesignerModal
+          connectionId={activeId}
+          driver={activeDriver}
+          schema={activeConn?.database || ''}
+          mode={showDesigner.mode}
+          initialTable={showDesigner.table}
+          onClose={() => setShowDesigner(null)}
+          onExecuted={async (tbl) => {
+            setShowDesigner(null);
+            await loadSchema(activeId);
+            setNotice(`表 ${tbl} 结构已更新`);
+          }}
+        />
       )}
 
-      {/* Schema-to-Code Entity / MyBatis Generator Modal */}
+      {/* Server Monitor */}
+      {showMonitor && activeId && (
+        <ServerMonitorModal
+          connectionId={activeId}
+          connName={activeConn?.name || activeId}
+          onClose={() => setShowMonitor(false)}
+        />
+      )}
+
+      {/* SQL Dump / Import */}
+      {showDump && activeId && (
+        <SqlDumpImportModal
+          connectionId={activeId}
+          onClose={() => setShowDump(false)}
+          onImported={() => loadSchema(activeId)}
+          onOpenInEditor={onOpenGeneratedCode}
+        />
+      )}
+
+      {/* Schema-to-Code Generator Modal */}
       {genModal && (
         <div className="modal-backdrop" onClick={() => setGenModal(null)}>
           <div className="modal-box" data-testid="db-gen-modal" style={{ width: 820, maxWidth: '95vw' }} onClick={(e) => e.stopPropagation()}>
             <div className="panel-header">
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Code2 size={14} color="var(--accent-text)" /> Generate Entity / MyBatis — <span className="pill pill-blue">{genModal.table}</span>
+                <Code2 size={13.5} color="var(--accent-text)" /> 代码生成 — <span className="pill pill-blue">{genModal.table}</span>
               </span>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(genModal.code); setNotice(`Copied ${genModal.filename}`); }}>
-                  <Copy size={12} /> Copy
+                <button className="btn btn-sm" onClick={() => { navigator.clipboard.writeText(genModal.code); setNotice(`已复制 ${genModal.filename}`); }}>
+                  <Copy size={12} /> 复制
                 </button>
                 {onOpenGeneratedCode && (
                   <button className="btn btn-primary btn-sm" onClick={() => { onOpenGeneratedCode(genModal.filename, genModal.code, genModal.language); setGenModal(null); }}>
-                    Open in Editor
+                    在编辑器打开
                   </button>
                 )}
                 <button className="btn btn-ghost btn-sm" onClick={() => setGenModal(null)}>✕</button>
               </div>
             </div>
-            <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-toolbar)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              <div className="segmented" style={{ flexWrap: 'wrap' }}>
+            <div style={{ padding: '7px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-toolbar)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div className="segmented">
                 {CODE_TARGETS.map((t) => (
-                  <button
-                    key={t.id}
-                    data-testid={`db-gen-target-${t.id}`}
-                    className={`seg-btn ${genModal.target === t.id ? 'active' : ''}`}
-                    onClick={() => openEntityGenerator(genModal.schema, genModal.table, t.id, genModal.packageName)}
-                  >
+                  <button key={t.id} data-testid={`db-gen-target-${t.id}`} className={`seg-btn ${genModal.target === t.id ? 'active' : ''}`} onClick={() => openEntityGenerator(genModal.schema, genModal.table, t.id, genModal.packageName)}>
                     {t.label}
                   </button>
                 ))}
@@ -1770,8 +1918,8 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
               {(genModal.target.startsWith('java') || genModal.target === 'mybatis-xml' || genModal.target === 'go-struct') && (
                 <input
                   className="input mono"
-                  style={{ width: 170, marginLeft: 'auto', padding: '3px 8px' }}
-                  placeholder="Package name"
+                  style={{ width: 170, marginLeft: 'auto', height: 26 }}
+                  placeholder="Package"
                   value={genModal.packageName}
                   onChange={(e) => setGenModal({ ...genModal, packageName: e.target.value })}
                   onBlur={() => openEntityGenerator(genModal.schema, genModal.table, genModal.target, genModal.packageName)}
@@ -1794,11 +1942,11 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
               <div style={{ display: 'flex', gap: 6 }}>
                 {ddlModal && onSendToCompare && (
                   <button className="btn btn-sm" onClick={() => { onSendToCompare(ddlModal.ddl, ddlModal.title); setDdlModal(null); }}>
-                    <GitCompare size={12} color="var(--cyan)" /> Compare DDL
+                    <GitCompare size={12} color="var(--cyan)" /> 对比
                   </button>
                 )}
-                <button className="btn btn-sm" onClick={() => navigator.clipboard.writeText(ddlModal?.ddl || exportModal?.content || '')}>Copy</button>
-                <button className="btn btn-ghost btn-sm" onClick={() => { setDdlModal(null); setExportModal(null); }}>Close</button>
+                <button className="btn btn-sm" onClick={() => navigator.clipboard.writeText(ddlModal?.ddl || exportModal?.content || '')}>复制</button>
+                <button className="btn btn-ghost btn-sm" onClick={() => { setDdlModal(null); setExportModal(null); }}>关闭</button>
               </div>
             </div>
             <pre className="mono selectable" style={{ padding: 14, overflow: 'auto', maxHeight: '65vh', fontSize: 12, margin: 0, background: 'var(--bg-editor)' }}>

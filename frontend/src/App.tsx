@@ -2817,18 +2817,18 @@ export const App: React.FC = () => {
               style={{ top: 205, left: 56, width: 215 }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div style={{ padding: '7px 10px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', fontFamily: 'var(--font-mono)', letterSpacing: '0.06em' }}>
-                AUXILIARY // 辅助视图
+              <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--border)', fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                辅助视图
               </div>
               <div style={{ padding: 5, display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('scratches'); loadScratches(); }}>
-                  <StickyNote size={13} color="var(--orange)" /> 临时草稿 (Scratches SQL/HTTP)
+                  <StickyNote size={13} color="var(--orange)" /> 临时草稿
                 </button>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('bookmarks'); }}>
-                  <Bookmark size={13} color="var(--yellow)" /> 代码书签 (Bookmarks · F11)
+                  <Bookmark size={13} color="var(--yellow)" /> 代码书签 (F11)
                 </button>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setLeftTool('structure'); }}>
-                  <ListTree size={13} color="var(--accent-text)" /> 文件符号大纲 (Structure)
+                  <ListTree size={13} color="var(--accent-text)" /> 文件大纲
                 </button>
               </div>
             </div>
@@ -2868,21 +2868,21 @@ export const App: React.FC = () => {
               style={{ bottom: 10, left: 56, width: 225 }}
               onClick={(e) => e.stopPropagation()}
             >
-              <div style={{ padding: '7px 10px', borderBottom: '1px solid var(--border)', fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', fontFamily: 'var(--font-mono)', letterSpacing: '0.06em' }}>
-                RUNTIME // 运行与端口
+              <div style={{ padding: '6px 10px', borderBottom: '1px solid var(--border)', fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                运行与诊断
               </div>
               <div style={{ padding: 5, display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('run'); }}>
-                  <Play size={13} color="var(--green-bright)" /> 运行控制台 (Run Output)
+                  <Play size={13} color="var(--green-bright)" /> 运行输出
                 </button>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('ports'); loadPorts(); }}>
-                  <Radio size={13} color="var(--cyan)" /> 本机端口管理 (Local Ports)
+                  <Radio size={13} color="var(--cyan)" /> 监听端口
                 </button>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('todo'); scanTodos(); }}>
-                  <ListChecks size={13} color="var(--orange)" /> TODO / FIXME 列表
+                  <ListChecks size={13} color="var(--orange)" /> TODO / FIXME
                 </button>
                 <button className="btn btn-ghost btn-sm" style={{ justifyContent: 'flex-start' }} onClick={() => { setOpenPopover(null); setBottomTool('usages'); }}>
-                  <Crosshair size={13} color="var(--accent-text)" /> 全局引用结果 (Find Usages)
+                  <Crosshair size={13} color="var(--accent-text)" /> 引用结果
                 </button>
               </div>
             </div>
@@ -3080,7 +3080,7 @@ export const App: React.FC = () => {
                         <span style={{ color: 'var(--text-muted)', fontSize: 11, marginLeft: 'auto' }}>:{s.line}</span>
                       </div>
                     ))}
-                    {symbols.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>Open a source file to browse its classes and methods.</div>}
+                    {symbols.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>打开文件以查看符号大纲</div>}
                   </div>
                 </div>
               )}
@@ -3100,7 +3100,7 @@ export const App: React.FC = () => {
                         }}><X size={11} /></button>
                       </div>
                     ))}
-                    {bookmarks.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>Press F11 on any code line to add a bookmark.</div>}
+                    {bookmarks.length === 0 && <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>暂无书签 (F11 添加)</div>}
                   </div>
                 </div>
               )}
@@ -3136,8 +3136,8 @@ export const App: React.FC = () => {
                       </div>
                     ))}
                     {scratches.length === 0 && (
-                      <div style={{ padding: 14, color: 'var(--text-secondary)', fontSize: 12, lineHeight: 1.55 }}>
-                        Scratch files live outside Git (<code className="mono">~/.jetlite/scratches</code>) — great for SQL queries, API requests, JSON payloads &amp; quick prototypes.
+                      <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>
+                        暂无草稿文件
                       </div>
                     )}
                   </div>
@@ -3447,19 +3447,14 @@ export const App: React.FC = () => {
             <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
               {!activeTab && (
                 <div className="welcome-canvas">
-                  {/* Mature Architectural Workstation Header */}
+                  {/* Minimal Architectural Workstation Header */}
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, textAlign: 'center', maxWidth: 560 }}>
-                    <BrandLogo size={50} />
-                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 }}>
-                      <div style={{ fontSize: 21, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-bright)' }}>
+                    <BrandLogo size={48} />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 21, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-bright)' }}>
                         MASTERBRAIN
-                      </div>
-                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                        轻量级 AI 原生全栈工作站 · IntelliJ · PyCharm · DataGrip · Beyond Compare
-                      </div>
-                      <span className="cyber-tag" style={{ marginTop: 2 }}>
-                        Native Go Core · &lt;100MB RAM · MIT License
                       </span>
+                      <span className="pill pill-blue" style={{ fontSize: 10, height: 18 }}>v2.0</span>
                     </div>
                   </div>
 
@@ -3472,7 +3467,7 @@ export const App: React.FC = () => {
                   >
                     <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
                       <Search size={14} color="var(--text-secondary)" />
-                      <span>搜索任意文件、类、方法或输入功能指令...</span>
+                      <span>搜索文件、类、符号或操作...</span>
                     </span>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <span className="kbd">{fmtShortcut('⇧⇧')}</span>
@@ -3485,49 +3480,31 @@ export const App: React.FC = () => {
                       <div className="welcome-icon-well">
                         <Rocket size={15} color="var(--accent-text)" />
                       </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>新建项目</span>
-                        </div>
-                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>Java · Spring Boot · Python · Go · Web</div>
-                      </div>
+                      <span style={{ fontWeight: 600, fontSize: 12.5 }}>新建项目</span>
                     </button>
 
                     <button className="welcome-tile" onClick={() => openWorkspaceFolder()}>
                       <div className="welcome-icon-well">
                         <FolderOpen size={15} color="var(--yellow)" />
                       </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>打开本地工程</span>
-                          <span className="kbd">{fmtShortcut('⌘O')}</span>
-                        </div>
-                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>.idea · .vscode · Eclipse · pom.xml</div>
-                      </div>
+                      <span style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <span style={{ fontWeight: 600, fontSize: 12.5 }}>打开工程</span>
+                        <span className="kbd">{fmtShortcut('⌘O')}</span>
+                      </span>
                     </button>
 
                     <button className="welcome-tile" data-testid="welcome-git-clone-btn" onClick={() => setShowGitClone(true)}>
                       <div className="welcome-icon-well">
                         <DownloadCloud size={15} color="var(--green-bright)" />
                       </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>从 Git 克隆 / 拉取</span>
-                        </div>
-                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>HTTPS / SSH / Token 一键拉取工程</div>
-                      </div>
+                      <span style={{ fontWeight: 600, fontSize: 12.5 }}>从 Git 克隆</span>
                     </button>
 
                     <button className="welcome-tile" onClick={() => openMigrate('auto')}>
                       <div className="welcome-icon-well">
                         <Layers size={15} color="var(--orange)" />
                       </div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                          <span style={{ fontWeight: 600, fontSize: 12.5 }}>一键导入现有 IDE</span>
-                        </div>
-                        <div style={{ fontSize: 11.2, color: 'var(--text-secondary)', marginTop: 2 }}>IntelliJ / PyCharm / VS Code / Eclipse</div>
-                      </div>
+                      <span style={{ fontWeight: 600, fontSize: 12.5 }}>导入 IDE 配置</span>
                     </button>
                   </div>
 
@@ -3535,23 +3512,23 @@ export const App: React.FC = () => {
                   <div className="cyber-suite-strip">
                     <button className="cyber-suite-btn" onClick={() => openSingletonTab('database', 'Database')}>
                       <Database size={13} color="var(--orange)" />
-                      <span>数据库 (MySQL / PG)</span>
+                      <span>数据库</span>
                     </button>
                     <button className="cyber-suite-btn" onClick={() => openSingletonTab('compare', 'Beyond Compare')}>
                       <GitCompare size={13} color="var(--cyan)" />
-                      <span>Beyond Compare 对比</span>
+                      <span>对比工具</span>
                     </button>
                     <button className="cyber-suite-btn" onClick={() => { setSettingsSection('maven'); setShowSettings(true); }}>
                       <Settings size={13} color="var(--accent-text)" />
-                      <span>设置 &amp; Maven 配置</span>
+                      <span>设置与 Maven</span>
                     </button>
                     <button className="cyber-suite-btn" onClick={() => setRunConfigModal({ open: true, createNew: true })}>
                       <Play size={13} color="var(--green-bright)" />
-                      <span>新建运行配置 (Run)</span>
+                      <span>运行配置</span>
                     </button>
                     <button className="cyber-suite-btn" onClick={() => setBottomTool('terminal')}>
                       <TermIcon size={13} color="var(--green-bright)" />
-                      <span>内置终端 (Terminal)</span>
+                      <span>终端</span>
                     </button>
                     <button
                       className="cyber-suite-btn"
@@ -3559,7 +3536,7 @@ export const App: React.FC = () => {
                       onClick={() => setShowFeatureMatrix(true)}
                     >
                       <LayoutGrid size={13} color="var(--accent-text)" />
-                      <span>全部 30+ 功能矩阵</span>
+                      <span>全部功能</span>
                     </button>
                   </div>
 
@@ -3586,15 +3563,12 @@ export const App: React.FC = () => {
                       >
                         <span
                           style={{
-                            fontSize: 10,
-                            fontWeight: 700,
-                            fontFamily: 'var(--font-mono)',
+                            fontSize: 11,
+                            fontWeight: 600,
                             color: 'var(--text-muted)',
-                            textTransform: 'uppercase',
-                            letterSpacing: '0.08em',
                           }}
                         >
-                          RECENT WORKSPACES // 最近工程
+                          最近工程
                         </span>
                         <button
                           type="button"
@@ -4005,7 +3979,7 @@ export const App: React.FC = () => {
                         ))}
                         {usages.items.length === 0 && (
                           <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>
-                            Place your cursor on any class, method, variable, or table name and press <b>Alt+F7</b> (or right-click → Find Usages).
+                            光标置于符号上按 <b>Alt+F7</b> 查找引用
                           </div>
                         )}
                       </div>
@@ -4121,8 +4095,8 @@ export const App: React.FC = () => {
                   {bottomTool === 'ports' && (
                     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
                       <div style={{ padding: '4px 10px', background: 'var(--bg-panel-alt)', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
-                        <span>Local Listening TCP Ports ({ports.length}) — diagnose &amp; free busy dev ports (:8080, :3000, :5432)</span>
-                        <button className="btn btn-ghost btn-sm" onClick={loadPorts}><RefreshCw size={11.5} /> Refresh</button>
+                        <span>监听端口 ({ports.length})</span>
+                        <button className="btn btn-ghost btn-sm" onClick={loadPorts}><RefreshCw size={11.5} /> 刷新</button>
                       </div>
                       <div style={{ flex: 1, overflow: 'auto' }}>
                         <table className="data-table">
@@ -4176,7 +4150,7 @@ export const App: React.FC = () => {
                         </table>
                         {ports.length === 0 && (
                           <div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>
-                            No listening TCP ports reported. Click Refresh to rescan.
+                            暂无监听端口
                           </div>
                         )}
                       </div>
@@ -4199,7 +4173,7 @@ export const App: React.FC = () => {
                       <div className="mono selectable" style={{ flex: 1, overflow: 'auto', padding: 10, fontSize: 12, lineHeight: 1.5, background: 'var(--bg-editor)' }}>
                         {runLog.text
                           ? runLog.text.split('\n').map(renderRunOutputLine)
-                          : <span style={{ color: 'var(--text-muted)' }}>Run Maven/Gradle goals, Python scripts, Pytest, HTTP requests, or Run Configurations to stream output here. Stack-trace file:line links are clickable.</span>}
+                          : <span style={{ color: 'var(--text-muted)' }}>暂无运行输出</span>}
                       </div>
                     </div>
                   )}

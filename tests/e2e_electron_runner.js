@@ -234,8 +234,8 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
     // TC-088: Database Connection Modal — MySQL #1 + 1-Click JDBC URL Auto-Parser
     await step('TC-088', 'Database New Connection Defaults to MySQL (#1) & Auto-Parses Pasted MySQL JDBC URL', async () => {
       await evalInPage(`document.querySelector('[title*="Database Client"]').click()`);
-      await waitForSelector('[title="New Connection"]', 8000);
-      await evalInPage(`document.querySelector('[title="New Connection"]').click()`);
+      await waitForSelector('[data-testid="db-new-conn-btn"]', 8000);
+      await evalInPage(`document.querySelector('[data-testid="db-new-conn-btn"]').click()`);
       await waitForSelector('[data-testid="db-driver-select"]');
 
       const drvState = await evalInPage(`(() => {
@@ -1716,6 +1716,34 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await waitForSelector('[data-testid="db-row-form-modal"]', 4000);
       await evalInPage(`document.querySelector('[data-testid="db-row-form-modal"] .panel-header button')?.click()`);
     });
+
+    // TC-108..TC-164: 57-Test Micro-Feature, Usability, MySQL v10 Wire-Protocol Pro & Geometric Alignment Suite
+    {
+      const apiCall = (urlPath, method = 'GET', body = undefined) =>
+        evalInPage(`(async () => {
+          const opts = { method: ${JSON.stringify(method)}, headers: { 'X-JetLite-Token': window.jetlite?.token || '' } };
+          if (${JSON.stringify(body !== undefined)}) {
+            opts.headers['Content-Type'] = 'application/json';
+            opts.body = ${JSON.stringify(body !== undefined ? JSON.stringify(body) : '')};
+          }
+          const r = await fetch(${JSON.stringify(urlPath)}, opts);
+          const txt = await r.text();
+          try { return txt ? JSON.parse(txt) : null; } catch { return txt; }
+        })()`);
+      const { runMicroSuite } = require('./e2e_micro_feature_suite');
+      await runMicroSuite({
+        app,
+        mainWindow,
+        corePort,
+        sessionToken,
+        tmpRoot,
+        step,
+        evalInPage,
+        waitForSelector,
+        apiCall,
+        sleep,
+      });
+    }
 
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors
     await step('TC-091', 'Post-Workflow Memory Trim & Zero Uncaught Renderer Errors', async () => {

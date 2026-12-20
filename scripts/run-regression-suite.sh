@@ -9,12 +9,24 @@ echo "  MASTERBRAIN Automated Regression Test Suite (4-Layer Gate)"
 echo "=================================================================="
 
 echo ""
-echo "[1/5] Static Gate: Checking zero native window.prompt / confirm / alert..."
+echo "[1/5] Static Gates: Dialogs (TC-001), UI Declutter (TC-005), Secret Hygiene (TC-006)..."
 if rg -n "\b(window\.)?(prompt|confirm|alert)\s*\(" frontend/src/; then
   echo "FAIL: Forbidden browser dialog calls found in frontend/src/!"
   exit 1
 fi
 echo "  [PASS] TC-001: 0 forbidden native browser dialog calls."
+
+if rg -n "(RECENT WORKSPACES //|AUXILIARY //|RUNTIME //|LOCAL BUILD //|REMOTE LATEST //|OUTLINE //|MERMAID DIAGRAM //|OPENAPI SWAGGER //|PREVIEW CONSOLE //|零外部依赖|diagnose & free busy dev ports)" frontend/src/; then
+  echo "FAIL: Removed UI clutter / noisy prefix text reappeared in frontend/src/!"
+  exit 1
+fi
+echo "  [PASS] TC-005: 0 clutter banners or noisy // prefixes in frontend/src/."
+
+if rg -n --glob '!.git' --glob '!scripts/run-regression-suite.sh' --glob '!tests/REGRESSION_CATALOG.md' "vcp_[A-Za-z0-9]{10,}" .; then
+  echo "FAIL: Potential Vercel token secret (vcp_*) detected in repository!"
+  exit 1
+fi
+echo "  [PASS] TC-006: 0 hardcoded Vercel tokens in repository."
 
 echo ""
 echo "[2/5] Frontend Gate: TypeScript & Vite Lazy Code-Splitting Build..."
@@ -47,8 +59,8 @@ echo "  [PASS] TC-004: All 4 OS targets verified and Linux native core compiled.
 
 echo ""
 echo "[4/5] Go Native Core API & Race-Detector Regression Suite..."
-(cd backend && go test -race -v ./internal/server -run "TestMasterbrainFullRegressionSuite|TestServerEndToEnd")
-echo "  [PASS] Layer 2: Go -race API & PTY regression tests passed."
+(cd backend && go test -race -v ./internal/server -run "TestMasterbrainFullRegressionSuite|TestMasterbrainMicroFeatureMatrix|TestServerEndToEnd")
+echo "  [PASS] Layer 2: Go -race API, MySQL wire-protocol & micro-feature tests passed."
 
 echo ""
 echo "[5/5] Real Desktop Electron E2E & <100MB Private Memory Suite..."

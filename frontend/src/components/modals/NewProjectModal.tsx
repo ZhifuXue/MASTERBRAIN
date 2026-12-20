@@ -182,9 +182,9 @@ export const NewProjectModal: React.FC<NewProjectModalProps> = ({
         style={{ width: 820, maxWidth: '95vw', height: 560, maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="panel-header" style={{ padding: '10px 14px' }}>
-          <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}>
-            <Sparkles size={14} color="var(--accent-text)" /> 新建项目 · New Project (IntelliJ / PyCharm 标准脚手架)
+        <div className="panel-header" style={{ padding: '0 14px' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600 }}>
+            <Sparkles size={13.5} color="var(--accent-text)" /> 新建项目
           </span>
           <button className="btn btn-ghost btn-sm" onClick={onClose}>✕</button>
         </div>

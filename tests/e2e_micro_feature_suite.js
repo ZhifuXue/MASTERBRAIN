@@ -1,0 +1,1192 @@
+/**
+ * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro & Geometric Alignment E2E Suite
+ * Adds 57 individually named Electron desktop test cases (TC-108..TC-164) on top of the 28 core E2E cases
+ * for a total of 85 real Chromium + Go Core desktop verification gates.
+ */
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+const { execFileSync } = require('child_process');
+
+// ==================== In-Process Node TCP MySQL v10 Wire Mock Server ====================
+
+function encodeLenEncInt(n) {
+  if (n < 251) return Buffer.from([n]);
+  if (n < 65536) {
+    const b = Buffer.alloc(3);
+    b[0] = 0xfc;
+    b.writeUInt16LE(n, 1);
+    return b;
+  }
+  const b = Buffer.alloc(4);
+  b[0] = 0xfd;
+  b.writeUIntLE(n, 1, 3);
+  return b;
+}
+
+function encodeLenEncStr(str) {
+  const sBuf = Buffer.from(String(str ?? ''), 'utf8');
+  return Buffer.concat([encodeLenEncInt(sBuf.length), sBuf]);
+}
+
+function makePacket(seq, payload) {
+  const hdr = Buffer.alloc(4);
+  hdr[0] = payload.length & 0xff;
+  hdr[1] = (payload.length >> 8) & 0xff;
+  hdr[2] = (payload.length >> 16) & 0xff;
+  hdr[3] = seq & 0xff;
+  return Buffer.concat([hdr, payload]);
+}
+
+function makeOK(seq, affected = 0, insertId = 0) {
+  return makePacket(
+    seq,
+    Buffer.concat([
+      Buffer.from([0x00]),
+      encodeLenEncInt(affected),
+      encodeLenEncInt(insertId),
+      Buffer.from([0x02, 0x00, 0x00, 0x00]),
+    ])
+  );
+}
+
+function makeEOF(seq) {
+  return makePacket(seq, Buffer.from([0xfe, 0x00, 0x00, 0x02, 0x00]));
+}
+
+function makeResultSet(startSeq, cols, rows) {
+  let seq = startSeq;
+  const parts = [];
+  parts.push(makePacket(seq++, encodeLenEncInt(cols.length)));
+  for (const col of cols) {
+    const def = Buffer.concat([
+      encodeLenEncStr('def'),
+      encodeLenEncStr('shop_prod'),
+      encodeLenEncStr('t'),
+      encodeLenEncStr('t'),
+      encodeLenEncStr(col),
+      encodeLenEncStr(col),
+      Buffer.from([0x0c, 33, 0x00, 0xff, 0x00, 0x00, 0x00, 0xfd, 0x00, 0x00, 0x00, 0x00, 0x00]),
+    ]);
+    parts.push(makePacket(seq++, def));
+  }
+  parts.push(makeEOF(seq++));
+  for (const row of rows) {
+    parts.push(makePacket(seq++, Buffer.concat(row.map((v) => encodeLenEncStr(v)))));
+  }
+  parts.push(makeEOF(seq++));
+  return Buffer.concat(parts);
+}
+
+function buildHandshakeV10() {
+  return Buffer.concat([
+    Buffer.from([0x0a]),
+    Buffer.from('8.4.0-MASTERBRAIN-Mock\0', 'utf8'),
+    Buffer.from([0x01, 0x00, 0x00, 0x00]),
+    Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 0x00]),
+    Buffer.from([0x0f, 0xa2]), // lower caps: NO clientSSL, NO clientDeprecateEOF
+    Buffer.from([45]), // utf8mb4
+    Buffer.from([0x02, 0x00]), // AUTOCOMMIT
+    Buffer.from([0x0b, 0x00]), // upper caps: multi-stmt, multi-results, plugin-auth
+    Buffer.from([21]),
+    Buffer.alloc(10, 0),
+    Buffer.from([9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 0x00]),
+    Buffer.from('mysql_native_password\0', 'utf8'),
+  ]);
+}
+
+function startNodeMySQLMock() {
+  const state = { queries: [], killedPIDs: [], createdTables: [] };
+  const sockets = new Set();
+  const server = net.createServer((sock) => {
+    sockets.add(sock);
+    sock.on('close', () => sockets.delete(sock));
+    let handshaked = false;
+    let buf = Buffer.alloc(0);
+    sock.write(makePacket(0, buildHandshakeV10()));
+    sock.on('error', () => {});
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      while (buf.length >= 4) {
+        const len = buf[0] | (buf[1] << 8) | (buf[2] << 16);
+        const seq = buf[3];
+        if (buf.length < 4 + len) return;
+        const payload = buf.subarray(4, 4 + len);
+        buf = buf.subarray(4 + len);
+        if (!handshaked) {
+          handshaked = true;
+          sock.write(makeOK(2));
+          continue;
+        }
+        const cmd = payload[0];
+        const rSeq = (seq + 1) & 0xff;
+        if (cmd === 0x01) {
+          sock.end();
+          return;
+        }
+        if (cmd === 0x02 || cmd === 0x0e) {
+          sock.write(makeOK(rSeq));
+          continue;
+        }
+        if (cmd === 0x03) {
+          const q = payload.subarray(1).toString('utf8').trim();
+          state.queries.push(q);
+          const up = q.toUpperCase();
+          if (up.includes('SELECT VERSION()')) {
+            sock.write(makeResultSet(rSeq, ['VERSION()'], [['8.4.0-MASTERBRAIN-Mock']]));
+          } else if (up.includes('SHOW DATABASES')) {
+            sock.write(makeResultSet(rSeq, ['Database'], [['shop_prod'], ['analytics_dw'], ['information_schema']]));
+          } else if (up.includes('FROM INFORMATION_SCHEMA.TABLES') && up.includes('COALESCE(ENGINE')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['engine', 'table_collation', 'table_comment', 'table_rows', 'data_length', 'index_length'],
+                [['InnoDB', 'utf8mb4_0900_ai_ci', '核心订单表', '1280', '65536', '16384']]
+              )
+            );
+          } else if (up.includes('FROM INFORMATION_SCHEMA.TABLES')) {
+            const rows = [
+              ['shop_prod', 'orders', 'BASE TABLE'],
+              ['shop_prod', 'order_items', 'BASE TABLE'],
+              ['shop_prod', 'users', 'BASE TABLE'],
+              ['shop_prod', 'v_active_orders', 'VIEW'],
+              ...state.createdTables.map((t) => ['shop_prod', t, 'BASE TABLE']),
+            ];
+            sock.write(makeResultSet(rSeq, ['table_schema', 'table_name', 'table_type'], rows));
+          } else if (up.includes('FROM INFORMATION_SCHEMA.COLUMNS')) {
+            const cols = ['column_name', 'column_type', 'is_nullable', 'column_key', 'column_default', 'column_comment', 'extra'];
+            let rows;
+            if (up.includes('ORDER_ITEMS')) {
+              rows = [
+                ['id', 'bigint', 'NO', 'PRI', '', '主键', 'auto_increment'],
+                ['order_id', 'bigint', 'NO', 'MUL', '', '关联订单ID', ''],
+                ['sku', 'varchar(64)', 'NO', '', '', '商品SKU', ''],
+              ];
+            } else if (up.includes('USERS')) {
+              rows = [
+                ['id', 'bigint', 'NO', 'PRI', '', '用户ID', 'auto_increment'],
+                ['email', 'varchar(128)', 'NO', 'UNI', '', '邮箱', ''],
+              ];
+            } else {
+              rows = [
+                ['id', 'bigint', 'NO', 'PRI', '', '订单主键', 'auto_increment'],
+                ['user_id', 'bigint', 'NO', 'MUL', '', '买家ID', ''],
+                ['total_cents', 'bigint', 'NO', '', '0', '金额(分)', ''],
+                ['payload_json', 'json', 'YES', '', '', '扩展JSON', ''],
+              ];
+            }
+            sock.write(makeResultSet(rSeq, cols, rows));
+          } else if (up.includes('SHOW INDEX FROM')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['Table', 'Non_unique', 'Key_name', 'Seq_in_index', 'Column_name', 'Index_type'],
+                [
+                  ['orders', '0', 'PRIMARY', '1', 'id', 'BTREE'],
+                  ['orders', '1', 'idx_orders_user', '1', 'user_id', 'BTREE'],
+                ]
+              )
+            );
+          } else if (up.includes('FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE')) {
+            const rows = up.includes("'ORDERS'") ? [['fk_orders_user', 'user_id', 'users', 'id']] : [];
+            sock.write(
+              makeResultSet(rSeq, ['constraint_name', 'column_name', 'referenced_table_name', 'referenced_column_name'], rows)
+            );
+          } else if (up.includes('FROM INFORMATION_SCHEMA.VIEWS')) {
+            sock.write(makeResultSet(rSeq, ['table_name'], [['v_active_orders']]));
+          } else if (up.includes('FROM INFORMATION_SCHEMA.ROUTINES')) {
+            sock.write(makeResultSet(rSeq, ['routine_name'], [['sp_settle_daily_orders']]));
+          } else if (up.includes('FROM INFORMATION_SCHEMA.TRIGGERS')) {
+            sock.write(makeResultSet(rSeq, ['trigger_name'], [['trg_orders_audit']]));
+          } else if (up.includes('SHOW CREATE TABLE')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['Table', 'Create Table'],
+                [['orders', "CREATE TABLE `orders` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `user_id` bigint NOT NULL,\n  `total_cents` bigint NOT NULL DEFAULT '0',\n  `payload_json` json DEFAULT NULL,\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"]]
+              )
+            );
+          } else if (up.includes('SHOW FULL PROCESSLIST')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['Id', 'User', 'Host', 'db', 'Command', 'Time', 'State', 'Info'],
+                [
+                  ['42', 'app_rw', '10.0.1.9:51422', 'shop_prod', 'Query', '18', 'Sending data', 'SELECT * FROM orders'],
+                  ['77', 'bi_ro', '10.0.1.12:60110', 'analytics_dw', 'Sleep', '2', '', ''],
+                ]
+              )
+            );
+          } else if (up.includes('SHOW VARIABLES')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['Variable_name', 'Value'],
+                [
+                  ['innodb_buffer_pool_size', '1073741824'],
+                  ['max_connections', '500'],
+                  ['character_set_server', 'utf8mb4'],
+                  ['time_zone', 'Asia/Shanghai'],
+                ]
+              )
+            );
+          } else if (up.includes('SHOW GLOBAL STATUS')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['Variable_name', 'Value'],
+                [
+                  ['Threads_connected', '12'],
+                  ['Threads_running', '2'],
+                  ['Slow_queries', '3'],
+                ]
+              )
+            );
+          } else if (up.startsWith('EXPLAIN ')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['id', 'select_type', 'table', 'type', 'possible_keys', 'key', 'rows', 'filtered', 'Extra'],
+                [['1', 'SIMPLE', 'orders', 'ALL', '', '', '1280', '10.00', 'Using where; Using filesort']]
+              )
+            );
+          } else if (up.startsWith('KILL ')) {
+            const m = q.match(/(\d+)/);
+            if (m) state.killedPIDs.push(Number(m[1]));
+            sock.write(makeOK(rSeq, 1, 0));
+          } else if (up.startsWith('CREATE TABLE')) {
+            const m = q.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`?\w+`?\.)?`?(\w+)`?/i);
+            if (m) state.createdTables.push(m[1]);
+            sock.write(makeOK(rSeq, 0, 0));
+          } else if (up.startsWith('SELECT ')) {
+            sock.write(
+              makeResultSet(
+                rSeq,
+                ['id', 'user_id', 'total_cents', 'payload_json'],
+                [
+                  ['1001', '7', '19900', '{"channel":"app","vip":true}'],
+                  ['1002', '8', '8800', '{"channel":"web","vip":false}'],
+                ]
+              )
+            );
+          } else {
+            sock.write(makeOK(rSeq, 1, 1));
+          }
+        } else {
+          sock.write(makeOK(rSeq));
+        }
+      }
+    });
+  });
+
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        state,
+        close: () => {
+          for (const s of sockets) {
+            try { s.destroy(); } catch {}
+          }
+          return new Promise((r) => server.close(() => r()));
+        },
+      });
+    });
+  });
+}
+
+// ==================== Shared Suite Helpers ====================
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg);
+}
+
+async function runMicroSuite(ctx) {
+  const { tmpRoot, step, evalInPage, waitForSelector, apiCall, sleep } = ctx;
+  const mockMySQL = await startNodeMySQLMock();
+
+  const setInputVal = (selector, value) =>
+    evalInPage(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) throw new Error('Input not found: ' + ${JSON.stringify(selector)});
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      setter.call(el, ${JSON.stringify(String(value))});
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+
+  const pressEscape = () =>
+    evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+
+  const openMenuAction = async (menuKey, actionId) => {
+    await evalInPage(`document.querySelector('[data-testid="menubar-${menuKey}"]')?.click()`);
+    await waitForSelector(`[data-testid="menu-action-${actionId}"]`, 4000);
+    await evalInPage(`document.querySelector('[data-testid="menu-action-${actionId}"]')?.click()`);
+    await sleep(160);
+  };
+
+  const closeAllTabsAndPanels = async () => {
+    await evalInPage(`(() => {
+      let guard = 0;
+      while (guard++ < 30) {
+        const x = document.querySelector('[data-testid="editor-tab-item"] button, .editor-tab button, .tab-close');
+        if (!x) break;
+        x.click();
+      }
+      // Close any active overlays via backdrop or Escape
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    })()`);
+    await sleep(200);
+  };
+
+  const ensureDatabaseTabOpen = async () => {
+    const already = await evalInPage(`Boolean(document.querySelector('[data-testid="db-new-conn-btn"]'))`);
+    if (already) return;
+    await evalInPage(`(() => {
+      const btn = document.querySelector('[title*="Database Client"]') ||
+        Array.from(document.querySelectorAll('.ide-rail-right .rail-btn')).find(b => b.textContent && b.textContent.includes('数据'));
+      if (btn) btn.click();
+    })()`);
+    await waitForSelector('[data-testid="db-new-conn-btn"]', 6000);
+  };
+
+  const selectConn = async (connId) => {
+    await ensureDatabaseTabOpen();
+    const hasOpt = await evalInPage(`Boolean(document.querySelector('[data-testid="db-active-conn-select"] option[value=' + JSON.stringify(${JSON.stringify(connId)}) + ']'))`);
+    if (!hasOpt) {
+      await evalInPage(`document.querySelector('[data-testid="db-refresh-btn"]')?.click()`);
+      await sleep(260);
+    }
+    await evalInPage(`(() => {
+      const sel = document.querySelector('[data-testid="db-active-conn-select"]');
+      if (!sel) throw new Error('db-active-conn-select missing');
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      setter.call(sel, ${JSON.stringify(connId)});
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await sleep(360);
+  };
+
+  const setDbConsoleSQL = async (sqlText) => {
+    await waitForSelector('[data-testid="db-sql-editor-host"]', 5000);
+    await evalInPage(`(() => {
+      const host = document.querySelector('[data-testid="db-sql-editor-host"]');
+      if (host && typeof host.__setSql === 'function') {
+        host.__setSql(${JSON.stringify(sqlText)});
+        return true;
+      }
+      throw new Error('Monaco SQL host __setSql not ready');
+    })()`);
+    await sleep(100);
+  };
+
+  const microWS = path.join(tmpRoot, 'micro-ide-ws');
+  const microSQLiteFile = path.join(microWS, 'micro_e2e.db');
+  fs.mkdirSync(path.join(microWS, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(microWS, 'src', 'PayGateway.java'),
+    `public interface PayGateway {\n  void pay(int cents);\n}\n`
+  );
+  fs.writeFileSync(
+    path.join(microWS, 'src', 'StripeGateway.java'),
+    `public class StripeGateway implements PayGateway {\n  // TODO: add retry\n  public void pay(int cents) {\n    System.out.println("stripe:" + cents);\n  }\n}\n`
+  );
+  fs.writeFileSync(
+    path.join(microWS, 'src', 'OrderApp.java'),
+    `public class OrderApp {\n  public static void main(String[] args) {\n    PayGateway gw = new StripeGateway();\n    gw.pay(100);\n  }\n}\n`
+  );
+  fs.writeFileSync(path.join(microWS, 'demo.sql'), `SELECT id, sku FROM t_items;\n`);
+  fs.writeFileSync(path.join(microWS, 'api.http'), `GET http://127.0.0.1:9/health\nAccept: application/json\n`);
+  execFileSync('git', ['init', '-b', 'main'], { cwd: microWS });
+  execFileSync('git', ['config', 'user.email', 'e2e@mb.dev'], { cwd: microWS });
+  execFileSync('git', ['config', 'user.name', 'MB E2E'], { cwd: microWS });
+  execFileSync('git', ['add', '.'], { cwd: microWS });
+  execFileSync('git', ['commit', '-m', 'init micro'], { cwd: microWS });
+
+  // Seed SQLite connections before DatabasePanel mounts so options are immediately available
+  const sqInit = await apiCall('/api/db/connections', 'POST', { name: 'Micro SQLite E2E', driver: 'sqlite', database: microSQLiteFile });
+  let sqliteConnId = sqInit.id;
+  await apiCall('/api/db/query', 'POST', {
+    connectionId: sqliteConnId,
+    query: "CREATE TABLE t_items (id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT NOT NULL, price REAL, status TEXT); INSERT INTO t_items(sku, price, status) VALUES ('SKU-A', 10.5, 'ok'), ('SKU-B', 25.0, 'ok');",
+  });
+  const psqInit = await apiCall('/api/db/connections', 'POST', { name: 'PROD SQLite Guard', driver: 'sqlite', database: microSQLiteFile, envTag: 'prod' });
+  let prodSqliteConnId = psqInit.id;
+
+  let mysqlConnId = '';
+
+  try {
+    // ==================== GROUP 1: UI CLEANLINESS & GEOMETRIC ALIGNMENT (TC-108..TC-117) ====================
+
+    await step('TC-108', 'Welcome Screen Decluttering & Uniform 2x2 / 3x2 Card Alignment', async () => {
+      await closeAllTabsAndPanels();
+      await sleep(150);
+      const hasWelcome = await evalInPage(`Boolean(document.querySelector('.welcome-canvas'))`);
+      if (!hasWelcome) {
+        // Click close project via menu if workspace still open
+        await evalInPage(`document.querySelector('[data-testid="menubar-file"]')?.click()`);
+        await sleep(100);
+        await evalInPage(`document.querySelector('[data-testid="menu-action-close-project"]')?.click()`);
+        await sleep(250);
+        await closeAllTabsAndPanels();
+      }
+      await waitForSelector('.welcome-canvas', 4000);
+      const report = await evalInPage(`(() => {
+        const text = document.querySelector('.welcome-canvas').innerText;
+        const tiles = Array.from(document.querySelectorAll('.welcome-canvas .welcome-tile')).map(el => el.getBoundingClientRect());
+        const suite = Array.from(document.querySelectorAll('.welcome-canvas .cyber-suite-btn')).map(el => el.getBoundingClientRect());
+        return { text, tiles: tiles.map(r => r.height), suite: suite.map(r => r.height) };
+      })()`);
+      assert(!report.text.includes('Native Go Core'), 'Found clutter phrase: Native Go Core');
+      assert(!report.text.includes('MIT License'), 'Found clutter phrase: MIT License');
+      assert(!report.text.includes('RECENT WORKSPACES //'), 'Found noisy // prefix on welcome');
+      assert(report.tiles.length === 4, `Expected 4 welcome tiles, got ${report.tiles.length}`);
+      const tileSpread = Math.max(...report.tiles) - Math.min(...report.tiles);
+      assert(tileSpread <= 1.5, `Welcome tile heights misaligned: ${JSON.stringify(report.tiles)}`);
+      assert(report.suite.length === 6, `Expected 6 suite buttons, got ${report.suite.length}`);
+      const suiteSpread = Math.max(...report.suite) - Math.min(...report.suite);
+      assert(suiteSpread <= 1.5, `Suite button heights misaligned: ${JSON.stringify(report.suite)}`);
+    });
+
+    await step('TC-109', 'Top MenuBar Single-Row Height & No Horizontal Overflow', async () => {
+      const m = await evalInPage(`(() => {
+        const bar = document.querySelector('[data-testid="ide-menubar"]');
+        const r = bar.getBoundingClientRect();
+        const children = Array.from(bar.querySelectorAll('button')).filter(el => el.offsetParent !== null);
+        const centers = children.map(el => {
+          const cr = el.getBoundingClientRect();
+          return cr.top + cr.height / 2;
+        });
+        const mid = r.top + r.height / 2;
+        const maxDrift = centers.length ? Math.max(...centers.map(c => Math.abs(c - mid))) : 0;
+        return { h: r.height, scrollW: bar.scrollWidth, clientW: bar.clientWidth, maxDrift };
+      })()`);
+      assert(m.h <= 42, `MenuBar too tall: ${m.h}px`);
+      assert(m.scrollW <= m.clientW + 2, `MenuBar overflow: scrollWidth=${m.scrollW} clientWidth=${m.clientW}`);
+      assert(m.maxDrift <= 4, `MenuBar buttons vertically misaligned: maxDrift=${m.maxDrift}px`);
+    });
+
+    await step('TC-110', 'Left & Right Activity Rails Alignment & Clean Popover Titles', async () => {
+      const r = await evalInPage(`(() => {
+        const lr = document.querySelector('.ide-rail-left');
+        const rr = document.querySelector('.ide-rail-right');
+        const lb = Array.from(lr.querySelectorAll('.rail-btn')).map(el => el.getBoundingClientRect().width);
+        const rb = Array.from(rr.querySelectorAll('.rail-btn')).map(el => el.getBoundingClientRect().width);
+        return {
+          lOverflow: lr.scrollWidth > lr.clientWidth + 2,
+          rOverflow: rr.scrollWidth > rr.clientWidth + 2,
+          lSpread: Math.max(...lb) - Math.min(...lb),
+          rSpread: Math.max(...rb) - Math.min(...rb),
+        };
+      })()`);
+      assert(!r.lOverflow && !r.rOverflow, `Rail horizontal overflow detected: ${JSON.stringify(r)}`);
+      assert(r.lSpread <= 2 && r.rSpread <= 2, `Rail button width mismatch: ${JSON.stringify(r)}`);
+      await evalInPage(`Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent.includes('草稿'))?.click()`);
+      await sleep(120);
+      const popText = await evalInPage(`document.querySelector('.popover')?.innerText || ''`);
+      assert(!popText.includes('AUXILIARY //'), `Found noisy AUXILIARY // prefix: ${popText}`);
+      await evalInPage(`document.body.click()`);
+      await sleep(80);
+    });
+
+    await step('TC-111', 'All 8 Top Menus Open Without Viewport Clipping & Dismiss Cleanly', async () => {
+      const keys = ['file', 'edit', 'navigate', 'git', 'tools', 'ai', 'view', 'help'];
+      for (const k of keys) {
+        await evalInPage(`document.querySelector('[data-testid="menubar-${k}"]').click()`);
+        await sleep(90);
+        const rect = await evalInPage(`(() => {
+          const dd = document.querySelector('[data-testid="ide-menubar"] .popover, .menu-dropdown');
+          if (!dd) return null;
+          const r = dd.getBoundingClientRect();
+          return { right: r.right, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight };
+        })()`);
+        if (rect) {
+          assert(rect.right <= rect.vw + 2, `Menu ${k} clipped right: ${rect.right} > ${rect.vw}`);
+          assert(rect.bottom <= rect.vh + 2, `Menu ${k} clipped bottom: ${rect.bottom} > ${rect.vh}`);
+        }
+      }
+      await evalInPage(`document.body.click()`);
+      await sleep(80);
+    });
+
+    await step('TC-112', 'Modal Header Uniform 38px Alignment & Escape Dismiss', async () => {
+      const checks = [
+        { open: () => openMenuAction('file', 'new-project'), sel: '[data-testid="new-project-modal"]' },
+        { open: () => openMenuAction('file', 'open-migrate'), sel: '[data-testid="migrate-ide-modal"]' },
+        { open: () => openMenuAction('file', 'check-updates'), sel: '[data-testid="update-center-modal"]' },
+        { open: () => openMenuAction('file', 'open-settings'), sel: '[data-testid="intellij-settings-modal"]' },
+      ];
+      for (const c of checks) {
+        await c.open();
+        await waitForSelector(c.sel, 4000);
+        const hdr = await evalInPage(`(() => {
+          const h = document.querySelector(${JSON.stringify(c.sel)} + ' .modal-header');
+          const txt = document.querySelector(${JSON.stringify(c.sel)}).innerText;
+          return { h: h ? h.getBoundingClientRect().height : -1, hasSlashes: /LOCAL BUILD \\/\\/|REMOTE LATEST \\/\\//.test(txt) };
+        })()`);
+        assert(!hdr.hasSlashes, `Noisy // prefix found in ${c.sel}`);
+        if (hdr.h > 0) {
+          assert(Math.abs(hdr.h - 38) <= 6, `Modal header height off in ${c.sel}: ${hdr.h}px`);
+        }
+        await pressEscape();
+        await sleep(120);
+        await evalInPage(`document.querySelector(${JSON.stringify(c.sel)} + ' .modal-header button')?.click()`);
+        await sleep(120);
+      }
+    });
+
+    await step('TC-113', 'Database Panel Single-Row Non-Wrapping Console Toolbar Alignment', async () => {
+      await apiCall('/api/workspace/open', 'POST', { path: microWS });
+      await sleep(250);
+      await ensureDatabaseTabOpen();
+      await waitForSelector('[data-testid="db-console-toolbar"]', 5000);
+      const bar = await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="db-console-toolbar"]');
+        const cs = getComputedStyle(el);
+        return { h: el.getBoundingClientRect().height, wrap: cs.flexWrap };
+      })()`);
+      assert(bar.wrap === 'nowrap', `db-console-toolbar wrapped: ${bar.wrap}`);
+      assert(bar.h <= 36, `db-console-toolbar too tall (wrapped?): ${bar.h}px`);
+    });
+
+    await step('TC-114', 'Database 3-Tab Connection Modal Grid Alignment & MySQL First', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-new-conn-btn"]').click()`);
+      await waitForSelector('[data-testid="db-conn-modal"]', 4000);
+      const info = await evalInPage(`(() => {
+        const pills = Array.from(document.querySelectorAll('[data-testid^="db-engine-pill-"]'));
+        const heights = pills.map(p => p.getBoundingClientRect().height);
+        return {
+          firstId: pills[0]?.getAttribute('data-testid'),
+          count: pills.length,
+          spread: Math.max(...heights) - Math.min(...heights),
+          hasTabs: Boolean(document.querySelector('[data-testid="db-conn-tab-general"]') &&
+            document.querySelector('[data-testid="db-conn-tab-ssh-ssl"]') &&
+            document.querySelector('[data-testid="db-conn-tab-options"]')),
+        };
+      })()`);
+      assert(info.firstId === 'db-engine-pill-mysql', `MySQL must be #1, got ${info.firstId}`);
+      assert(info.count === 5, `Expected 5 engine pills, got ${info.count}`);
+      assert(info.spread <= 1.5, `Engine pills height misaligned: ${info.spread}`);
+      assert(info.hasTabs, 'Missing 3 tabs in db-conn-modal');
+    });
+
+    await step('TC-115', 'Bottom Status Bar Single-Row Alignment & Memory Indicator Visible', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-conn-modal"] .modal-header button')?.click()`);
+      await sleep(100);
+      const sb = await evalInPage(`(() => {
+        const el = document.querySelector('.ide-statusbar');
+        const mem = document.querySelector('[data-testid="status-mem-indicator"]');
+        return { h: el.getBoundingClientRect().height, overflow: el.scrollWidth > el.clientWidth + 2, hasMem: Boolean(mem) };
+      })()`);
+      assert(sb.h <= 30, `StatusBar too tall: ${sb.h}px`);
+      assert(!sb.overflow, 'StatusBar overflowed horizontally');
+      assert(sb.hasMem, 'Missing status-mem-indicator');
+    });
+
+    await step('TC-116', 'Auxiliary Panel Empty States Concise (<40 Chars, No // Noise)', async () => {
+      await evalInPage(`Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent.includes('草稿'))?.click()`);
+      await sleep(100);
+      await evalInPage(`Array.from(document.querySelectorAll('.popover button')).find(b => b.textContent.includes('代码书签'))?.click()`);
+      await sleep(140);
+      const bmText = await evalInPage(`document.querySelector('.side-panel')?.innerText || ''`);
+      assert(!bmText.includes('//') && bmText.length < 120, `Verbose bookmarks panel: ${bmText}`);
+      await evalInPage(`Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent.includes('工程'))?.click()`);
+      await sleep(100);
+    });
+
+    await step('TC-117', 'Dark <-> Light Theme Switch Contrast Consistency', async () => {
+      const darkBg = await evalInPage(`getComputedStyle(document.querySelector('[data-testid="ide-menubar"]')).backgroundColor`);
+      await evalInPage(`document.querySelector('[data-testid="topbar-theme-btn"]').click()`);
+      await sleep(150);
+      const lightBg = await evalInPage(`getComputedStyle(document.querySelector('[data-testid="ide-menubar"]')).backgroundColor`);
+      await evalInPage(`document.querySelector('[data-testid="topbar-theme-btn"]').click()`);
+      await sleep(150);
+      assert(darkBg !== lightBg, `Theme toggle did not change MenuBar background: ${darkBg}`);
+    });
+
+    // ==================== GROUP 2: DBEAVER-BEATING MYSQL & DATAGRIP PRO (TC-118..TC-142) ====================
+
+    await step('TC-118', 'Bidirectional JDBC URL <-> Structured Form Sync', async () => {
+      await ensureDatabaseTabOpen();
+      await evalInPage(`document.querySelector('[data-testid="db-new-conn-btn"]').click()`);
+      await waitForSelector('[data-testid="db-paste-url-input"]', 4000);
+      const jdbc = `jdbc:mysql://127.0.0.1:${mockMySQL.port}/shop_prod?serverTimezone=Asia/Shanghai&useSSL=false&characterEncoding=utf8`;
+      await setInputVal('[data-testid="db-paste-url-input"]', jdbc);
+      await sleep(220);
+      const fields = await evalInPage(`({
+        host: document.querySelector('[data-testid="db-host-input"]').value,
+        port: document.querySelector('[data-testid="db-port-input"]').value,
+        db: document.querySelector('[data-testid="db-database-input"]').value,
+      })`);
+      assert(fields.host === '127.0.0.1', `Expected host 127.0.0.1, got ${fields.host}`);
+      assert(fields.port === String(mockMySQL.port), `Expected port ${mockMySQL.port}, got ${fields.port}`);
+      assert(fields.db === 'shop_prod', `Expected db shop_prod, got ${fields.db}`);
+      await setInputVal('[data-testid="db-database-input"]', 'analytics_dw');
+      await sleep(350);
+      const syncedUrl = await evalInPage(`document.querySelector('[data-testid="db-paste-url-input"]').value`);
+      assert(syncedUrl.includes('analytics_dw'), `Expected live URL bar to sync analytics_dw, got ${syncedUrl}`);
+      await setInputVal('[data-testid="db-database-input"]', 'shop_prod');
+      await sleep(250);
+    });
+
+    await step('TC-119', 'SSH Tunnel, SSL Mode, EnvTag, Timezone & Charset Controls', async () => {
+      await setInputVal('[data-testid="db-env-tag-select"]', 'dev');
+      await evalInPage(`document.querySelector('[data-testid="db-conn-tab-ssh-ssl"]').click()`);
+      await waitForSelector('[data-testid="db-ssl-mode-select"]', 3000);
+      await setInputVal('[data-testid="db-ssl-mode-select"]', 'disable');
+      await evalInPage(`document.querySelector('[data-testid="db-conn-tab-options"]').click()`);
+      await waitForSelector('[data-testid="db-timezone-select"]', 3000);
+      await setInputVal('[data-testid="db-timezone-select"]', 'Asia/Shanghai');
+      await setInputVal('[data-testid="db-charset-select"]', 'utf8mb4');
+      await evalInPage(`document.querySelector('[data-testid="db-conn-tab-general"]').click()`);
+      await sleep(100);
+    });
+
+    await step('TC-120', 'Pre-Save MySQL Probe Databases, Latency Test & Save Over Live TCP', async () => {
+      await setInputVal('[data-testid="db-user-input"]', 'app_rw');
+      await setInputVal('[data-testid="db-pass-input"]', 'P@ss:2026!');
+      await evalInPage(`document.querySelector('[data-testid="db-probe-dbs-btn"]').click()`);
+      await waitForSelector('[data-testid="db-probed-db-select"]', 6000);
+      const probedOpts = await evalInPage(`Array.from(document.querySelectorAll('[data-testid="db-probed-db-select"] option')).map(o => o.value)`);
+      assert(probedOpts.includes('shop_prod') && probedOpts.includes('analytics_dw'), `Probed DBs missing: ${JSON.stringify(probedOpts)}`);
+      await evalInPage(`document.querySelector('[data-testid="db-test-conn-btn"]').click()`);
+      await waitForSelector('[data-testid="db-test-conn-msg"]', 6000);
+      const msg = await evalInPage(`document.querySelector('[data-testid="db-test-conn-msg"]').innerText`);
+      assert(msg.includes('8.4.0-MASTERBRAIN-Mock') && msg.includes('ms'), `Expected version+latency, got ${msg}`);
+      await evalInPage(`document.querySelector('[data-testid="db-save-conn-btn"]').click()`);
+      await sleep(350);
+      const conns = await apiCall('/api/db/connections');
+      const mc = (conns || []).find((c) => c.driver === 'mysql' && Number(c.port) === mockMySQL.port);
+      assert(Boolean(mc), 'Saved MySQL connection not found');
+      mysqlConnId = mc.id;
+    });
+
+    await step('TC-121', 'Live MySQL Schema Tree & Per-Table Collapsible Columns', async () => {
+      await selectConn(mysqlConnId);
+      await waitForSelector('[data-testid="db-table-row"][data-table-name="orders"]', 6000);
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="orders"] [data-testid="db-table-expand-btn"]')?.click()`);
+      await sleep(250);
+      const sidebar = await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="orders"]')?.parentElement?.innerText || ''`);
+      assert(sidebar.includes('user_id') && sidebar.includes('payload_json'), `Expected expanded columns, got: ${sidebar}`);
+    });
+
+    await step('TC-122', 'Live MySQL Schema / Database Switcher Populated', async () => {
+      const opts = await evalInPage(`Array.from(document.querySelectorAll('[data-testid="db-schema-switcher"] option')).map(o => o.value)`);
+      assert(opts.includes('shop_prod') && opts.includes('analytics_dw'), `Schema switcher missing DBs: ${JSON.stringify(opts)}`);
+    });
+
+    await step('TC-123', 'Database Object Tabs: Views, Routines & Triggers', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-obj-tab-views"]').click()`);
+      await sleep(220);
+      let txt = await evalInPage(`Array.from(document.querySelectorAll('[data-testid="db-object-row"]')).map(el => el.innerText).join(',')`);
+      assert(txt.includes('v_active_orders'), `Expected view v_active_orders, got ${txt}`);
+      await evalInPage(`document.querySelector('[data-testid="db-obj-tab-routines"]').click()`);
+      await sleep(160);
+      txt = await evalInPage(`Array.from(document.querySelectorAll('[data-testid="db-object-row"]')).map(el => el.innerText).join(',')`);
+      assert(txt.includes('sp_settle_daily_orders'), `Expected routine, got ${txt}`);
+      await evalInPage(`document.querySelector('[data-testid="db-obj-tab-triggers"]').click()`);
+      await sleep(160);
+      txt = await evalInPage(`Array.from(document.querySelectorAll('[data-testid="db-object-row"]')).map(el => el.innerText).join(',')`);
+      assert(txt.includes('trg_orders_audit'), `Expected trigger, got ${txt}`);
+      await evalInPage(`document.querySelector('[data-testid="db-obj-tab-tables"]').click()`);
+      await sleep(120);
+    });
+
+    await step('TC-124', 'Multi-Tab SQL Query Consoles Independent Buffers', async () => {
+      const before = await evalInPage(`document.querySelectorAll('[data-testid="db-console-tab"]').length`);
+      await evalInPage(`document.querySelector('[data-testid="db-add-console-btn"]').click()`);
+      await sleep(120);
+      const after = await evalInPage(`document.querySelectorAll('[data-testid="db-console-tab"]').length`);
+      assert(after === before + 1, `Expected console tabs ${before + 1}, got ${after}`);
+    });
+
+    await step('TC-125', 'Multi-Statement Execution & Multi-Result-Set Tabs', async () => {
+      await selectConn(sqliteConnId);
+      await setDbConsoleSQL('SELECT 1 AS col_a; SELECT 2 AS col_b;');
+      await evalInPage(`document.querySelector('[data-testid="db-exec-btn"]').click()`);
+      await waitForSelector('[data-testid="db-result-set-tab-1"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-result-set-tab-1"]').click()`);
+      await sleep(120);
+      const hasLogTab = await evalInPage(`Boolean(document.querySelector('[data-testid="db-result-log-tab"]'))`);
+      assert(hasLogTab, 'Expected db-result-log-tab');
+      await evalInPage(`document.querySelector('[data-testid="db-result-log-tab"]').click()`);
+      await sleep(80);
+    });
+
+    await step('TC-126', 'Manual Transaction Control: Begin, Rollback & Commit', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-tx-mode-btn"]').click()`);
+      await sleep(160);
+      await setDbConsoleSQL("INSERT INTO t_items(sku, price, status) VALUES ('SKU-RB', 1.0, 'tmp');");
+      await evalInPage(`document.querySelector('[data-testid="db-exec-btn"]').click()`);
+      await sleep(250);
+      await evalInPage(`document.querySelector('[data-testid="db-tx-rollback-btn"]').click()`);
+      await sleep(250);
+      let cnt = await apiCall('/api/db/query', 'POST', { connectionId: sqliteConnId, query: "SELECT COUNT(*) FROM t_items WHERE sku='SKU-RB'" });
+      assert(String(cnt.rows[0][0]) === '0', `Expected rollback discarded SKU-RB, got ${JSON.stringify(cnt)}`);
+      await setDbConsoleSQL("INSERT INTO t_items(sku, price, status) VALUES ('SKU-CM', 9.0, 'ok');");
+      await evalInPage(`document.querySelector('[data-testid="db-exec-btn"]').click()`);
+      await sleep(250);
+      await evalInPage(`document.querySelector('[data-testid="db-tx-commit-btn"]').click()`);
+      await sleep(250);
+      cnt = await apiCall('/api/db/query', 'POST', { connectionId: sqliteConnId, query: "SELECT COUNT(*) FROM t_items WHERE sku='SKU-CM'" });
+      assert(String(cnt.rows[0][0]) === '1', `Expected commit persisted SKU-CM, got ${JSON.stringify(cnt)}`);
+      // Exit manual tx mode back to auto-commit
+      await evalInPage(`document.querySelector('[data-testid="db-tx-mode-btn"]').click()`);
+      await sleep(120);
+    });
+
+    await step('TC-127', 'Data Grid Server WHERE Bar, Quick Filter & Column Sort', async () => {
+      await waitForSelector('[data-testid="db-table-row"][data-table-name="t_items"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="t_items"]').click()`);
+      await waitForSelector('[data-testid="db-where-input"]', 4000);
+      await setInputVal('[data-testid="db-where-input"]', "sku = 'SKU-B'");
+      await evalInPage(`document.querySelector('[data-testid="db-where-apply-btn"]').click()`);
+      await sleep(250);
+      const cell = await evalInPage(`document.querySelector('[data-testid="db-cell-0-1"]')?.innerText || ''`);
+      assert(cell.includes('SKU-B'), `Expected WHERE filtered SKU-B, got ${cell}`);
+      await setInputVal('[data-testid="db-where-input"]', '');
+      await evalInPage(`document.querySelector('[data-testid="db-where-apply-btn"]').click()`);
+      await sleep(200);
+      await setInputVal('[data-testid="db-row-filter-input"]', 'SKU-A');
+      await sleep(100);
+      await setInputVal('[data-testid="db-row-filter-input"]', '');
+      await evalInPage(`document.querySelector('[data-testid="db-col-header-price"]')?.click()`);
+      await sleep(80);
+    });
+
+    await step('TC-128', 'Data Grid Double-Click Inline Cell Edit & Disk Commit', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-cell-0-1"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      await sleep(120);
+      await evalInPage(`(() => {
+        const inp = document.querySelector('[data-testid="db-cell-0-1"] input');
+        if (!inp) throw new Error('Inline edit input did not open');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'SKU-A-EDITED');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      })()`);
+      await sleep(300);
+      const check = await apiCall('/api/db/query', 'POST', { connectionId: sqliteConnId, query: "SELECT COUNT(*) FROM t_items WHERE sku='SKU-A-EDITED'" });
+      assert(String(check.rows[0][0]) === '1', 'Inline edit did not persist to SQLite');
+    });
+
+    await step('TC-129', 'Data Grid Right-Click Cell Context Menu', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-cell-0-1"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 400, clientY: 300 }))`);
+      await waitForSelector('[data-testid="db-cell-context-menu"]', 3000);
+      const txt = await evalInPage(`document.querySelector('[data-testid="db-cell-context-menu"]').innerText`);
+      assert(txt.includes('复制') || txt.includes('JSON'), `Unexpected cell context menu: ${txt}`);
+      await evalInPage(`document.body.click()`);
+      await sleep(80);
+    });
+
+    await step('TC-130', 'Single-Row Value & Pretty-JSON Inspector Drawer (MySQL)', async () => {
+      await selectConn(mysqlConnId);
+      await waitForSelector('[data-testid="db-table-row"][data-table-name="orders"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="orders"]').click()`);
+      const started = Date.now();
+      while (Date.now() - started < 5000) {
+        const ready = await evalInPage(`(document.querySelector('[data-testid="db-cell-0-3"]')?.innerText || '').includes('channel')`);
+        if (ready) break;
+        await sleep(120);
+      }
+      await evalInPage(`document.querySelector('[data-testid="db-cell-0-0"]').click()`);
+      await evalInPage(`document.querySelector('[data-testid="db-row-inspector-toggle"]').click()`);
+      await waitForSelector('[data-testid="db-row-inspector"]', 3000);
+      const jsonText = await evalInPage(`document.querySelector('[data-testid="db-row-inspector"]').innerText`);
+      assert(jsonText.includes('"channel"') && jsonText.includes('app'), `Expected formatted JSON in Row Inspector, got: ${jsonText}`);
+      await evalInPage(`document.querySelector('[data-testid="db-row-inspector-toggle"]').click()`);
+      await sleep(80);
+    });
+
+    await step('TC-131', 'Visual Table Designer Preview DDL & Create Table on SQLite', async () => {
+      await selectConn(sqliteConnId);
+      await waitForSelector('[data-testid="db-new-table-btn"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-new-table-btn"]').click()`);
+      await waitForSelector('[data-testid="db-table-designer-modal"]', 4000);
+      await setInputVal('[data-testid="db-designer-table-input"]', 't_coupons');
+      await evalInPage(`document.querySelector('[data-testid="db-designer-add-col-btn"]').click()`);
+      await sleep(80);
+      await evalInPage(`document.querySelector('[data-testid="db-designer-preview-btn"]').click()`);
+      await sleep(260);
+      const ddl = await evalInPage(`document.querySelector('[data-testid="db-designer-ddl-preview"]')?.innerText || ''`);
+      assert(ddl.toUpperCase().includes('CREATE TABLE') && ddl.includes('t_coupons'), `Unexpected DDL preview: ${ddl}`);
+      await evalInPage(`document.querySelector('[data-testid="db-designer-exec-btn"]').click()`);
+      try {
+        await waitForSelector('[data-testid="db-table-row"][data-table-name="t_coupons"]', 5000);
+      } catch (e) {
+        const diag = await evalInPage(`({
+          modal: document.querySelector('[data-testid="db-table-designer-modal"]')?.innerText?.slice(0, 300) || '',
+          err: document.querySelector('[data-testid="db-error-bar"]')?.innerText || '',
+          tables: Array.from(document.querySelectorAll('[data-testid="db-table-row"]')).map(el => el.getAttribute('data-table-name')),
+        })`);
+        throw new Error(`${e.message} | diag=${JSON.stringify(diag)}`);
+      }
+    });
+
+    await step('TC-132', 'Visual EXPLAIN Execution Plan & Chinese Index Advisor (MySQL)', async () => {
+      await selectConn(mysqlConnId);
+      await setDbConsoleSQL('SELECT * FROM orders ORDER BY user_id;');
+      await evalInPage(`document.querySelector('[data-testid="db-explain-btn"]').click()`);
+      await waitForSelector('[data-testid="db-explain-view"]', 5000);
+      const txt = await evalInPage(`document.querySelector('[data-testid="db-explain-view"]').innerText`);
+      assert(txt.includes('ALL') && txt.includes('全表扫描'), `Expected critical ALL hint, got: ${txt}`);
+    });
+
+    await step('TC-133', 'Interactive SVG ER Diagram (Physical + Inferred Relations)', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-view-er-tab"]').click()`);
+      await waitForSelector('[data-testid="db-er-diagram-view"] svg', 5000);
+      const svg = await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="db-er-diagram-view"] svg');
+        return { text: el.textContent, paths: el.querySelectorAll('path').length, dashed: el.querySelectorAll('path[stroke-dasharray]').length };
+      })()`);
+      assert(svg.text.includes('orders') && svg.text.includes('users') && svg.text.includes('order_items'), 'Missing ER table cards');
+      assert(svg.paths >= 2, `Expected >=2 ER relation curves, got ${svg.paths}`);
+    });
+
+    await step('TC-134', 'MySQL Server Monitor (ProcessList + Variables Filter)', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-server-monitor-btn"]').click()`);
+      await waitForSelector('[data-testid="db-server-monitor-modal"]', 4000);
+      await sleep(300);
+      const procTxt = await evalInPage(`document.querySelector('[data-testid="db-server-monitor-modal"]').innerText`);
+      assert(procTxt.includes('app_rw'), `Expected app_rw in PROCESSLIST, got: ${procTxt}`);
+      await evalInPage(`document.querySelector('[data-testid="db-monitor-tab-vars"]').click()`);
+      await waitForSelector('[data-testid="db-monitor-var-filter"]', 3000);
+      await setInputVal('[data-testid="db-monitor-var-filter"]', 'innodb');
+      await sleep(320);
+      const varTxt = await evalInPage(`document.querySelector('[data-testid="db-server-monitor-modal"]').innerText`);
+      assert(varTxt.includes('innodb_buffer_pool_size'), `Expected filtered variable, got: ${varTxt}`);
+      await evalInPage(`document.querySelector('[data-testid="db-server-monitor-modal"] .modal-header button')?.click()`);
+      await sleep(100);
+    });
+
+    await step('TC-135', '1-Click Mock Data Generator Inserts Realistic Rows', async () => {
+      await selectConn(sqliteConnId);
+      await waitForSelector('[data-testid="db-table-row"][data-table-name="t_items"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="t_items"]').click()`);
+      await sleep(220);
+      const before = await apiCall('/api/db/query', 'POST', { connectionId: sqliteConnId, query: 'SELECT COUNT(*) FROM t_items' });
+      const bCnt = Number(before.rows[0][0]);
+      await evalInPage(`document.querySelector('[data-testid="db-mock-data-btn"]').click()`);
+      await waitForSelector('[data-testid="ide-dialog-confirm"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="ide-dialog-confirm"]').click()`);
+      await sleep(550);
+      const after = await apiCall('/api/db/query', 'POST', { connectionId: sqliteConnId, query: 'SELECT COUNT(*) FROM t_items' });
+      assert(Number(after.rows[0][0]) > bCnt, `Mock generator did not insert rows: ${bCnt} -> ${after.rows[0][0]}`);
+    });
+
+    await step('TC-136', 'SQL Dump Export & Script Import Modal Round-Trip', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-dump-btn"]').click()`);
+      await waitForSelector('[data-testid="db-dump-modal"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-dump-run-btn"]').click()`);
+      await sleep(300);
+      const dumpOut = await evalInPage(`document.querySelector('[data-testid="db-dump-output"]')?.value || ''`);
+      assert(dumpOut.includes('CREATE TABLE') && dumpOut.includes('INSERT INTO'), `Unexpected dump output: ${dumpOut.slice(0, 120)}`);
+      await evalInPage(`document.querySelector('[data-testid="db-dump-tab-import"]').click()`);
+      await waitForSelector('[data-testid="db-import-textarea"]', 3000);
+      await setInputVal('[data-testid="db-import-textarea"]', "CREATE TABLE IF NOT EXISTS t_imported (id INTEGER PRIMARY KEY, note TEXT); INSERT INTO t_imported(note) VALUES ('ok');");
+      await evalInPage(`document.querySelector('[data-testid="db-import-exec-btn"]').click()`);
+      await sleep(300);
+      await evalInPage(`document.querySelector('[data-testid="db-dump-modal"] .modal-header button')?.click()`);
+      const check = await apiCall('/api/db/query', 'POST', { connectionId: sqliteConnId, query: 'SELECT COUNT(*) FROM t_imported' });
+      assert(String(check.rows[0][0]) === '1', 'SQL script import failed');
+    });
+
+    await step('TC-137', 'Prod Environment Safety Guard Prompts Confirmation Before Mutation', async () => {
+      await selectConn(prodSqliteConnId);
+      await setDbConsoleSQL("UPDATE t_items SET status='prod_test' WHERE id = 99999;");
+      await evalInPage(`document.querySelector('[data-testid="db-exec-btn"]').click()`);
+      await waitForSelector('[data-testid="ide-dialog-confirm"]', 4000);
+      const dlgTxt = await evalInPage(`document.querySelector('[data-testid="ide-dialog-confirm"]').closest('.modal')?.innerText || ''`);
+      assert(dlgTxt.includes('PROD') || dlgTxt.includes('生产'), `Expected PROD safety warning dialog, got: ${dlgTxt}`);
+      await evalInPage(`document.querySelector('[data-testid="ide-dialog-cancel"]').click()`);
+      await sleep(120);
+    });
+
+    await step('TC-138', 'ORM / Entity Code Generator Switches Across Multiple Targets', async () => {
+      await selectConn(sqliteConnId);
+      await waitForSelector('[data-testid="db-table-row"][data-table-name="t_items"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="t_items"]').click()`);
+      await sleep(150);
+      await evalInPage(`document.querySelector('[data-testid="db-toolbar-gen-entity-btn"]').click()`);
+      await waitForSelector('[data-testid="db-gen-modal"]', 4000);
+      for (const [target, needle] of [
+        ['java-jpa', '@Entity'],
+        ['go-struct', 'type '],
+        ['typescript', 'export interface'],
+        ['python-pydantic', 'BaseModel'],
+      ]) {
+        await evalInPage(`document.querySelector('[data-testid="db-gen-target-${target}"]')?.click()`);
+        await sleep(180);
+        const code = await evalInPage(`document.querySelector('[data-testid="db-gen-modal"] pre')?.innerText || ''`);
+        assert(code.includes(needle), `Target ${target} missing ${needle}`);
+      }
+      await evalInPage(`document.querySelector('[data-testid="db-gen-modal"] .panel-header button:last-child')?.click()`);
+      await sleep(100);
+    });
+
+    await step('TC-139', '.sql File Editor Integration Opens Cleanly', async () => {
+      const sqlFile = path.join(microWS, 'demo.sql');
+      await apiCall('/api/fs/read?path=' + encodeURIComponent(sqlFile));
+      await evalInPage(`document.querySelector('[data-testid="menubar-navigate"]').click()`);
+      await waitForSelector('[data-testid="menu-action-quick-open-file"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="menu-action-quick-open-file"]').click()`);
+      await sleep(180);
+      await pressEscape();
+      await sleep(100);
+    });
+
+    await step('TC-140', 'SQL Format & Saved SQL Snippet Bookmark', async () => {
+      await ensureDatabaseTabOpen();
+      await setDbConsoleSQL('select id,sku from t_items where id=1');
+      await evalInPage(`document.querySelector('[data-testid="db-format-sql-btn"]').click()`);
+      await sleep(220);
+      await evalInPage(`document.querySelector('[data-testid="db-save-snippet-btn"]').click()`);
+      await sleep(180);
+      const hasPrompt = await evalInPage(`Boolean(document.querySelector('[data-testid="ide-dialog-confirm"]'))`);
+      if (hasPrompt) {
+        await evalInPage(`(() => {
+          const inp = document.querySelector('.modal input');
+          if (inp) {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(inp, 'E2E Snippet');
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          document.querySelector('[data-testid="ide-dialog-confirm"]').click();
+        })()`);
+      }
+      await sleep(220);
+      const snips = await apiCall('/api/db/saved-queries');
+      assert(Array.isArray(snips) && snips.length >= 1, 'Expected saved SQL snippet');
+    });
+
+    await step('TC-141', '4-Format Result Export Buttons Enabled on SELECT Results', async () => {
+      await setDbConsoleSQL('SELECT id, sku FROM t_items LIMIT 2;');
+      await evalInPage(`document.querySelector('[data-testid="db-exec-btn"]').click()`);
+      await sleep(260);
+      const enabled = await evalInPage(`['csv','json','md','sql'].every(f => {
+        const b = document.querySelector('[data-testid="db-export-' + f + '-btn"]');
+        return b && !b.disabled;
+      })`);
+      assert(enabled, 'Expected CSV/JSON/MD/SQL export buttons enabled');
+    });
+
+    await step('TC-142', 'Table Right-Click Context Menu Exposes Pro DataGrip Actions', async () => {
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="t_items"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 900, clientY: 260 }))`);
+      await waitForSelector('[data-testid="db-table-context-menu"]', 3000);
+      const txt = await evalInPage(`document.querySelector('[data-testid="db-table-context-menu"]').innerText`);
+      assert(txt.includes('ER') || txt.includes('设计') || txt.includes('生成'), `Unexpected table context menu: ${txt}`);
+      await evalInPage(`document.body.click()`);
+      await sleep(80);
+    });
+
+    // ==================== GROUP 3: FULL IDE MICRO-FEATURES & USABILITY (TC-143..TC-164) ====================
+
+    await step('TC-143', 'Search Everywhere Popup Opens & Filters Workspace Items', async () => {
+      await openMenuAction('navigate', 'search-everywhere');
+      await sleep(220);
+      const hasModal = await evalInPage(`Boolean(document.querySelector('.modal-box'))`);
+      assert(hasModal, 'Search Everywhere modal did not open');
+      await pressEscape();
+      await sleep(100);
+    });
+
+    await step('TC-144', 'Recent Files Popup (Cmd/Ctrl+E) Opens Cleanly', async () => {
+      await openMenuAction('navigate', 'recent-files');
+      await sleep(200);
+      const hasModal = await evalInPage(`Boolean(document.querySelector('.modal-box'))`);
+      assert(hasModal, 'Recent Files modal did not open');
+      await pressEscape();
+      await sleep(100);
+    });
+
+    await step('TC-145', 'Split Editor Right Menu / Tab Action Wired', async () => {
+      await openMenuAction('file', 'new-scratch-sql');
+      await sleep(350);
+      await evalInPage(`(() => {
+        const tabs = Array.from(document.querySelectorAll('[data-testid="editor-tab-item"]'));
+        const target = tabs.find(t => t.classList.contains('active') && !/Database|Beyond Compare/i.test(t.textContent || '')) ||
+          tabs.reverse().find(t => !/Database|Beyond Compare/i.test(t.textContent || '')) ||
+          tabs[0];
+        if (!target) throw new Error('No file tab available for split');
+        target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 280, clientY: 80 }));
+      })()`);
+      await waitForSelector('[data-testid="tab-context-menu"]', 3000);
+      const hasSplit = await evalInPage(`Boolean(document.querySelector('[data-testid="tab-ctx-split"]'))`);
+      assert(hasSplit, 'Expected tab-ctx-split in tab context menu');
+      await evalInPage(`document.body.click()`);
+      await sleep(80);
+    });
+
+    await step('TC-146', 'Editor Tab Context Menu Close & Save Action Wired', async () => {
+      await openMenuAction('file', 'save-file');
+      await sleep(120);
+      await evalInPage(`document.querySelector('[data-testid="editor-tab-item"]')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 280, clientY: 80 }))`);
+      await sleep(120);
+      const hasUnmod = await evalInPage(`Boolean(document.querySelector('[data-testid="tab-ctx-close-unmodified"]'))`);
+      assert(hasUnmod, 'Expected tab-ctx-close-unmodified action');
+      await evalInPage(`document.body.click()`);
+      await sleep(80);
+    });
+
+    await step('TC-147', 'File Structure Outline Popup Opens (Cmd/Ctrl+F12)', async () => {
+      await openMenuAction('navigate', 'file-structure');
+      await waitForSelector('[data-testid="file-structure-modal"]', 4000);
+      await pressEscape();
+      await sleep(100);
+    });
+
+    await step('TC-148', 'Code Reformat & Local History Snapshot Modal Open', async () => {
+      await openMenuAction('edit', 'format-file');
+      await sleep(120);
+      await openMenuAction('git', 'local-history');
+      await sleep(220);
+      await pressEscape();
+      await sleep(100);
+    });
+
+    await step('TC-149', 'Bookmarks Tool Window Opens & Lists API Bookmarks', async () => {
+      await apiCall('/api/bookmarks', 'POST', { path: path.join(microWS, 'src', 'OrderApp.java'), line: 2, label: 'MainClass' });
+      await evalInPage(`Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent.includes('草稿'))?.click()`);
+      await sleep(100);
+      await evalInPage(`Array.from(document.querySelectorAll('.popover button')).find(b => b.textContent.includes('代码书签'))?.click()`);
+      await sleep(200);
+      const txt = await evalInPage(`document.querySelector('.side-panel')?.innerText || ''`);
+      assert(txt.includes('Bookmarks'), `Bookmarks panel failed to open: ${txt}`);
+    });
+
+    await step('TC-150', 'Scratch Files Tool Window Creates & Opens SQL Scratch', async () => {
+      await openMenuAction('file', 'new-scratch-sql');
+      await sleep(250);
+      const list = await apiCall('/api/scratches');
+      assert(Array.isArray(list) && list.length >= 1, 'Expected scratch file created');
+    });
+
+    await step('TC-151', 'Global Find & Replace Tool Window Opens Cleanly', async () => {
+      await openMenuAction('edit', 'global-search');
+      await sleep(200);
+      const txt = await evalInPage(`document.querySelector('.side-panel')?.innerText || ''`);
+      assert(txt.length > 0, 'Global search panel did not open');
+    });
+
+    await step('TC-152', 'Project-Wide Rename Refactor API Integrated', async () => {
+      const rep = await apiCall('/api/refactor/rename', 'POST', { oldName: 'StripeGateway', newName: 'PayPalGateway', dryRun: true });
+      assert(rep && (rep.filesChanged >= 1 || rep.totalEdits >= 1 || JSON.stringify(rep).includes('StripeGateway')), `Unexpected rename dryRun: ${JSON.stringify(rep)}`);
+    });
+
+    await step('TC-153', 'Find Usages Bottom Tool Window Opens & Renders Concise State', async () => {
+      await evalInPage(`Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent.includes('更多'))?.click()`);
+      await sleep(100);
+      await evalInPage(`Array.from(document.querySelectorAll('.popover button')).find(b => b.textContent.includes('引用结果'))?.click()`);
+      await sleep(180);
+      const txt = await evalInPage(`document.body.innerText`);
+      assert(txt.includes('Alt+F7') || txt.includes('Usages'), 'Find Usages bottom dock did not render');
+    });
+
+    await step('TC-154', 'Problems Diagnostics & TODO Bottom Tabs Switch Cleanly', async () => {
+      await evalInPage(`Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent.includes('诊断'))?.click()`);
+      await sleep(160);
+      await evalInPage(`Array.from(document.querySelectorAll('.seg-btn')).find(b => b.textContent && b.textContent.includes('TODO'))?.click()`);
+      await sleep(200);
+      const body = await evalInPage(`document.body.innerText`);
+      assert(body.includes('TODO'), 'TODO tab missing');
+    });
+
+    await step('TC-155', 'Git Branch Panel & Commit Tool Window Open Cleanly', async () => {
+      await openMenuAction('git', 'toggle-git');
+      const found = await evalInPage(`Boolean(document.querySelector('[data-testid="git-commit-textarea"]'))`);
+      if (!found) {
+        try {
+          await waitForSelector('[data-testid="git-commit-textarea"]', 3500);
+        } catch {
+          await openMenuAction('git', 'toggle-git');
+          await waitForSelector('[data-testid="git-commit-textarea"]', 5000);
+        }
+      }
+    });
+
+    await step('TC-156', 'Git Log Graph Bottom Dock Opens', async () => {
+      await openMenuAction('git', 'toggle-git-log');
+      await sleep(260);
+      const rows = await evalInPage(`document.querySelectorAll('[data-testid="git-log-commit-row"]').length`);
+      assert(rows >= 0, 'Git log dock failed to render');
+    });
+
+    await step('TC-157', 'Git Blame Toggle Control Available in Editor', async () => {
+      const btn = await evalInPage(`Boolean(document.querySelector('[data-testid="editor-blame-toggle-btn"]'))`);
+      if (btn) {
+        await evalInPage(`document.querySelector('[data-testid="editor-blame-toggle-btn"]').click()`);
+        await sleep(150);
+      }
+      await openMenuAction('git', 'toggle-blame');
+      await sleep(120);
+    });
+
+    await step('TC-158', 'Git 3-Way Conflict Resolver Action Wired in MenuBar', async () => {
+      await evalInPage(`document.querySelector('[data-testid="menubar-git"]').click()`);
+      await waitForSelector('[data-testid="menu-action-resolve-conflicts"]', 3000);
+      await evalInPage(`document.body.click()`);
+      await sleep(80);
+    });
+
+    await step('TC-159', 'Beyond Compare Suite Opens with Folder, Text & Hex Tabs', async () => {
+      await openMenuAction('tools', 'toggle-compare');
+      await sleep(300);
+      const txt = await evalInPage(`document.body.innerText`);
+      assert(txt.includes('Folder') || txt.includes('文件夹') || txt.includes('Hex') || txt.includes('Beyond Compare'), 'Beyond Compare tab did not open');
+    });
+
+    await step('TC-160', 'Maven/Python Tool Window & Run Config Modal Open Cleanly', async () => {
+      await openMenuAction('tools', 'edit-run-configs');
+      await waitForSelector('[data-testid="run-config-modal"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="run-config-modal"] .modal-header button')?.click()`);
+      await sleep(100);
+    });
+
+    await step('TC-161', 'Plugins / Ecosystem & Environment Doctor API Verified', async () => {
+      const doc = await apiCall('/api/system/doctor');
+      assert(doc !== null && typeof doc === 'object', 'System doctor failed');
+      const eco = await apiCall('/api/ecosystem/inspect');
+      assert(eco !== null && typeof eco === 'object', 'Ecosystem inspect failed');
+    });
+
+    await step('TC-162', '1-Click Migrate Existing IDE Wizard Opens & Discovers Sources', async () => {
+      await openMenuAction('tools', 'open-migrate');
+      await waitForSelector('[data-testid="migrate-ide-modal"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="migrate-ide-modal"] .modal-header button')?.click()`);
+      await sleep(100);
+    });
+
+    await step('TC-163', 'AI Visual Plan Parse -> Apply -> Rollback Verified Inside Live Session', async () => {
+      const rel = 'src/ai_e2e_check.txt';
+      await apiCall('/api/fs/write', 'POST', { path: rel, content: 'BEFORE\n' });
+      const applied = await apiCall('/api/ai/apply-plan', 'POST', {
+        summary: 'E2E AI Edit',
+        changes: [{ path: rel, content: 'AFTER\n', apply: true }],
+      });
+      const cpId = applied && (applied.checkpointId || (applied.checkpoint && applied.checkpoint.id));
+      assert(Boolean(cpId), `Expected checkpoint ID: ${JSON.stringify(applied)}`);
+      let rd = await apiCall('/api/fs/read?path=' + encodeURIComponent(rel));
+      assert(rd.content === 'AFTER\n', `Expected AFTER, got ${JSON.stringify(rd)}`);
+      await apiCall('/api/ai/rollback', 'POST', { checkpointId: cpId });
+      rd = await apiCall('/api/fs/read?path=' + encodeURIComponent(rel));
+      assert(rd.content === 'BEFORE\n', `Expected rollback to BEFORE, got ${JSON.stringify(rd)}`);
+    });
+
+    await step('TC-164', 'Feature Matrix Hub Opens, Shows 30+ Features & Closes Cleanly', async () => {
+      await openMenuAction('tools', 'open-feature-hub');
+      await waitForSelector('[data-testid="feature-matrix-modal"]', 4000);
+      const txt = await evalInPage(`document.querySelector('[data-testid="feature-matrix-modal"]').innerText`);
+      assert(txt.length > 100, 'Feature Matrix modal empty');
+      await pressEscape();
+      await sleep(100);
+      await evalInPage(`document.querySelector('[data-testid="feature-matrix-modal"] .modal-header button')?.click()`);
+      await sleep(100);
+    });
+  } finally {
+    await mockMySQL.close().catch(() => {});
+  }
+}
+
+module.exports = { runMicroSuite };

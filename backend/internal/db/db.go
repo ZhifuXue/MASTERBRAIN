@@ -24,18 +24,32 @@ import (
 )
 
 type ConnectionConfig struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Driver   string `json:"driver"` // "sqlite", "postgres", "mysql", "redis", "elasticsearch"
-	Host     string `json:"host,omitempty"`
-	Port     int    `json:"port,omitempty"`
-	Database string `json:"database"` // file path for sqlite, db name for pg/mysql, db index for redis
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
-	SSLMode  string `json:"sslMode,omitempty"`
-	ReadOnly bool   `json:"readOnly,omitempty"`
-	Color    string `json:"color,omitempty"`
-	Source   string `json:"source,omitempty"` // config file or IDE source where discovered
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Driver      string `json:"driver"` // "sqlite", "postgres", "mysql", "redis", "elasticsearch"
+	Host        string `json:"host,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	Database    string `json:"database"` // file path for sqlite, db name for pg/mysql, db index for redis
+	Username    string `json:"username,omitempty"`
+	Password    string `json:"password,omitempty"`
+	SSLMode     string `json:"sslMode,omitempty"`
+	SSLCAPath   string `json:"sslCaPath,omitempty"`
+	SSLCertPath string `json:"sslCertPath,omitempty"`
+	SSLKeyPath  string `json:"sslKeyPath,omitempty"`
+	Timezone    string `json:"timezone,omitempty"`
+	Charset     string `json:"charset,omitempty"`
+	TimeoutSec  int    `json:"timeoutSec,omitempty"`
+	Params      string `json:"params,omitempty"`
+	EnvTag      string `json:"envTag,omitempty"` // "", "dev", "test", "stage", "prod"
+	AutoCommit  *bool  `json:"autoCommit,omitempty"`
+	SSHEnabled  bool   `json:"sshEnabled,omitempty"`
+	SSHHost     string `json:"sshHost,omitempty"`
+	SSHPort     int    `json:"sshPort,omitempty"`
+	SSHUser     string `json:"sshUser,omitempty"`
+	SSHKeyPath  string `json:"sshKeyPath,omitempty"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
+	Color       string `json:"color,omitempty"`
+	Source      string `json:"source,omitempty"` // config file or IDE source where discovered
 }
 
 type TableInfo struct {
@@ -92,15 +106,18 @@ type SchemaTree struct {
 }
 
 type QueryResult struct {
-	Columns      []string        `json:"columns"`
-	ColumnTypes  []string        `json:"columnTypes"`
-	Rows         [][]interface{} `json:"rows"`
-	RowCount     int             `json:"rowCount"`
-	AffectedRows int64           `json:"affectedRows"`
-	DurationMs   int64           `json:"durationMs"`
-	IsSelect     bool            `json:"isSelect"`
-	Truncated    bool            `json:"truncated"`
-	Message      string          `json:"message,omitempty"`
+	StatementSQL  string          `json:"statementSql,omitempty"`
+	Columns       []string        `json:"columns"`
+	ColumnTypes   []string        `json:"columnTypes"`
+	Rows          [][]interface{} `json:"rows"`
+	RowCount      int             `json:"rowCount"`
+	AffectedRows  int64           `json:"affectedRows"`
+	DurationMs    int64           `json:"durationMs"`
+	IsSelect      bool            `json:"isSelect"`
+	Truncated     bool            `json:"truncated"`
+	Message       string          `json:"message,omitempty"`
+	Results       []QueryResult   `json:"results,omitempty"`
+	InTransaction bool            `json:"inTransaction,omitempty"`
 }
 
 type RowEditRequest struct {
@@ -113,16 +130,21 @@ type RowEditRequest struct {
 }
 
 type Manager struct {
-	mu         sync.RWMutex
-	configPath string
-	configs    []ConnectionConfig
-	pools      map[string]*sql.DB
+	mu            sync.RWMutex
+	configPath    string
+	configs       []ConnectionConfig
+	pools         map[string]*sql.DB
+	tunnels       map[string]*managedTunnel
+	txs           map[string]*sql.Tx
+	tunnelFactory TunnelFactory
 }
 
 func NewManager(configDir string) *Manager {
 	m := &Manager{
 		configPath: filepath.Join(configDir, "datasources.json"),
 		pools:      make(map[string]*sql.DB),
+		tunnels:    make(map[string]*managedTunnel),
+		txs:        make(map[string]*sql.Tx),
 	}
 	m.load()
 	return m
@@ -225,11 +247,16 @@ func (m *Manager) SaveConnection(cfg ConnectionConfig) (ConnectionConfig, error)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Close existing cached pool if reconfigured
+	// Close existing cached pool, transaction, and SSH tunnel if reconfigured
+	if oldTx, ok := m.txs[cfg.ID]; ok {
+		_ = oldTx.Rollback()
+		delete(m.txs, cfg.ID)
+	}
 	if old, ok := m.pools[cfg.ID]; ok {
 		_ = old.Close()
 		delete(m.pools, cfg.ID)
 	}
+	m.closeTunnelLocked(cfg.ID)
 
 	found := false
 	for i := range m.configs {
@@ -305,6 +332,14 @@ func (m *Manager) UpsertImportedConnection(cfg ConnectionConfig) (ConnectionConf
 			cur.SSLMode = cfg.SSLMode
 			changed = true
 		}
+		if cur.Timezone == "" && cfg.Timezone != "" {
+			cur.Timezone = cfg.Timezone
+			changed = true
+		}
+		if cur.Charset == "" && cfg.Charset != "" {
+			cur.Charset = cfg.Charset
+			changed = true
+		}
 		if !cur.ReadOnly && cfg.ReadOnly {
 			cur.ReadOnly = true
 			changed = true
@@ -334,10 +369,15 @@ func (m *Manager) UpsertImportedConnection(cfg ConnectionConfig) (ConnectionConf
 func (m *Manager) DeleteConnection(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if oldTx, ok := m.txs[id]; ok {
+		_ = oldTx.Rollback()
+		delete(m.txs, id)
+	}
 	if old, ok := m.pools[id]; ok {
 		_ = old.Close()
 		delete(m.pools, id)
 	}
+	m.closeTunnelLocked(id)
 	var kept []ConnectionConfig
 	for _, c := range m.configs {
 		if c.ID != id {
@@ -349,7 +389,7 @@ func (m *Manager) DeleteConnection(id string) error {
 	return nil
 }
 
-func buildDSN(cfg ConnectionConfig) (string, string, error) {
+func buildDSNWithEndpoint(cfg ConnectionConfig, effectiveHost string, effectivePort int) (string, string, error) {
 	switch strings.ToLower(cfg.Driver) {
 	case "sqlite", "sqlite3":
 		if cfg.Database == "" {
@@ -357,11 +397,11 @@ func buildDSN(cfg ConnectionConfig) (string, string, error) {
 		}
 		return "sqlite", cfg.Database, nil
 	case "postgres", "postgresql", "pgx":
-		port := cfg.Port
+		port := effectivePort
 		if port == 0 {
 			port = 5432
 		}
-		host := cfg.Host
+		host := effectiveHost
 		if host == "" {
 			host = "127.0.0.1"
 		}
@@ -386,20 +426,18 @@ func buildDSN(cfg ConnectionConfig) (string, string, error) {
 		u.RawQuery = q.Encode()
 		return "pgx", u.String(), nil
 	case "mysql", "mariadb":
-		port := cfg.Port
-		if port == 0 {
-			port = 3306
+		dsn, err := buildMySQLDSN(cfg, effectiveHost, effectivePort)
+		if err != nil {
+			return "", "", err
 		}
-		host := cfg.Host
-		if host == "" {
-			host = "127.0.0.1"
-		}
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true&multiStatements=true&timeout=10s",
-			cfg.Username, cfg.Password, host, port, cfg.Database)
 		return "mysql", dsn, nil
 	default:
 		return "", "", fmt.Errorf("unsupported driver: %s", cfg.Driver)
 	}
+}
+
+func buildDSN(cfg ConnectionConfig) (string, string, error) {
+	return buildDSNWithEndpoint(cfg, cfg.Host, cfg.Port)
 }
 
 func (m *Manager) getConfig(id string) (ConnectionConfig, error) {
@@ -425,7 +463,11 @@ func (m *Manager) getPool(id string) (*sql.DB, ConnectionConfig, error) {
 		return pool, cfg, nil
 	}
 
-	drv, dsn, err := buildDSN(cfg)
+	effHost, effPort, _, err := m.resolveEndpoint(cfg, true)
+	if err != nil {
+		return nil, cfg, err
+	}
+	drv, dsn, err := buildDSNWithEndpoint(cfg, effHost, effPort)
 	if err != nil {
 		return nil, cfg, err
 	}
@@ -451,13 +493,23 @@ func (m *Manager) getPool(id string) (*sql.DB, ConnectionConfig, error) {
 }
 
 func (m *Manager) TestConnection(cfg ConnectionConfig) (string, error) {
+	effHost, effPort, cleanup, err := m.resolveEndpoint(cfg, false)
+	if err != nil {
+		return "", err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	effCfg := cfg
+	effCfg.Host = effHost
+	effCfg.Port = effPort
 	switch normalizeDriver(cfg.Driver) {
 	case "redis":
-		return testRedisConnection(cfg)
+		return testRedisConnection(effCfg)
 	case "elasticsearch":
-		return testElasticsearchConnection(cfg)
+		return testElasticsearchConnection(effCfg)
 	}
-	drv, dsn, err := buildDSN(cfg)
+	drv, dsn, err := buildDSNWithEndpoint(effCfg, effHost, effPort)
 	if err != nil {
 		return "", err
 	}
@@ -466,7 +518,11 @@ func (m *Manager) TestConnection(cfg ConnectionConfig) (string, error) {
 		return "", err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	timeoutSec := cfg.TimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 8
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 	if err := db.PingContext(ctx); err != nil {
 		return "", err
@@ -1006,8 +1062,12 @@ func (m *Manager) GetDDL(id, schema, table string) (string, error) {
 		err := pool.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE name = ?`, table).Scan(&ddl)
 		return ddl.String, err
 	case "mysql", "mariadb":
+		tblRef := quoteIdent("mysql", table)
+		if strings.TrimSpace(schema) != "" {
+			tblRef = quoteIdent("mysql", schema) + "." + tblRef
+		}
 		var tbl, ddl string
-		err := pool.QueryRowContext(ctx, fmt.Sprintf("SHOW CREATE TABLE %s", quoteIdent("mysql", table))).Scan(&tbl, &ddl)
+		err := pool.QueryRowContext(ctx, fmt.Sprintf("SHOW CREATE TABLE %s", tblRef)).Scan(&tbl, &ddl)
 		return ddl, err
 	case "postgres", "postgresql", "pgx":
 		cols, err := m.GetColumns(id, schema, table)
@@ -1042,30 +1102,17 @@ func (m *Manager) GetDDL(id, schema, table string) (string, error) {
 	return "", errors.New("unsupported driver")
 }
 
-func (m *Manager) ExecuteQuery(id, query string, maxRows int) (*QueryResult, error) {
-	cfgRaw, err := m.getConfig(id)
-	if err != nil {
-		return nil, err
-	}
-	switch normalizeDriver(cfgRaw.Driver) {
-	case "redis":
-		return executeRedisCommand(cfgRaw, query, maxRows)
-	case "elasticsearch":
-		return executeElasticsearchQuery(cfgRaw, query, maxRows)
-	}
-	pool, cfg, err := m.getPool(id)
-	if err != nil {
-		return nil, err
-	}
-	q := strings.TrimSpace(query)
-	if q == "" {
-		return nil, errors.New("SQL query cannot be empty")
-	}
-	if maxRows <= 0 || maxRows > 5000 {
-		maxRows = 500
-	}
+type sqlRunner interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
 
-	upper := strings.ToUpper(strings.TrimLeft(q, "(\r\n\t "))
+func runSingleSQL(ctx context.Context, runner sqlRunner, stmt string, maxRows int, readOnly bool) (*QueryResult, error) {
+	cleaned := strings.TrimSpace(stmt)
+	// Strip leading comments when detecting SELECT vs DML
+	detect := regexp.MustCompile(`(?m)^\s*--[^\n]*\n`).ReplaceAllString(cleaned, "")
+	detect = regexp.MustCompile(`(?s)^\s*/\*.*?\*/\s*`).ReplaceAllString(detect, "")
+	upper := strings.ToUpper(strings.TrimLeft(detect, "(\r\n\t "))
 	isSelect := strings.HasPrefix(upper, "SELECT") ||
 		strings.HasPrefix(upper, "WITH") ||
 		strings.HasPrefix(upper, "SHOW") ||
@@ -1074,21 +1121,19 @@ func (m *Manager) ExecuteQuery(id, query string, maxRows int) (*QueryResult, err
 		strings.HasPrefix(upper, "EXPLAIN") ||
 		strings.HasPrefix(upper, "PRAGMA")
 
-	if cfg.ReadOnly && !isSelect {
+	if readOnly && !isSelect {
 		return nil, errors.New("connection is configured as read-only")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	start := time.Now()
-
 	if !isSelect {
-		res, err := pool.ExecContext(ctx, q)
+		res, err := runner.ExecContext(ctx, cleaned)
 		if err != nil {
 			return nil, err
 		}
 		aff, _ := res.RowsAffected()
 		return &QueryResult{
+			StatementSQL: cleaned,
 			IsSelect:     false,
 			AffectedRows: aff,
 			DurationMs:   time.Since(start).Milliseconds(),
@@ -1096,7 +1141,7 @@ func (m *Manager) ExecuteQuery(id, query string, maxRows int) (*QueryResult, err
 		}, nil
 	}
 
-	rows, err := pool.QueryContext(ctx, q)
+	rows, err := runner.QueryContext(ctx, cleaned)
 	if err != nil {
 		return nil, err
 	}
@@ -1142,14 +1187,96 @@ func (m *Manager) ExecuteQuery(id, query string, maxRows int) (*QueryResult, err
 	}
 
 	return &QueryResult{
-		Columns:     colNames,
-		ColumnTypes: colTypes,
-		Rows:        resultRows,
-		RowCount:    len(resultRows),
-		DurationMs:  time.Since(start).Milliseconds(),
-		IsSelect:    true,
-		Truncated:   truncated,
+		StatementSQL: cleaned,
+		Columns:      colNames,
+		ColumnTypes:  colTypes,
+		Rows:         resultRows,
+		RowCount:     len(resultRows),
+		DurationMs:   time.Since(start).Milliseconds(),
+		IsSelect:     true,
+		Truncated:    truncated,
 	}, nil
+}
+
+func (m *Manager) ExecuteQuery(id, query string, maxRows int) (*QueryResult, error) {
+	cfgRaw, err := m.getConfig(id)
+	if err != nil {
+		return nil, err
+	}
+	switch normalizeDriver(cfgRaw.Driver) {
+	case "redis":
+		return executeRedisCommand(cfgRaw, query, maxRows)
+	case "elasticsearch":
+		return executeElasticsearchQuery(cfgRaw, query, maxRows)
+	}
+	pool, cfg, err := m.getPool(id)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, errors.New("SQL query cannot be empty")
+	}
+	if maxRows <= 0 || maxRows > 5000 {
+		maxRows = 500
+	}
+
+	m.mu.RLock()
+	activeTx := m.txs[id]
+	m.mu.RUnlock()
+	var runner sqlRunner = pool
+	inTx := false
+	if activeTx != nil {
+		runner = activeTx
+		inTx = true
+	}
+
+	stmts := SplitSQLStatements(q)
+	if len(stmts) == 0 {
+		return nil, errors.New("SQL query cannot be empty")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if len(stmts) == 1 {
+		res, err := runSingleSQL(ctx, runner, stmts[0], maxRows, cfg.ReadOnly)
+		if err != nil {
+			return nil, err
+		}
+		res.InTransaction = inTx
+		return res, nil
+	}
+
+	results := make([]QueryResult, 0, len(stmts))
+	var totalMs int64
+	var totalAffected int64
+	primaryIdx := -1
+	for _, st := range stmts {
+		r, err := runSingleSQL(ctx, runner, st, maxRows, cfg.ReadOnly)
+		if err != nil {
+			return nil, err
+		}
+		r.InTransaction = inTx
+		totalMs += r.DurationMs
+		totalAffected += r.AffectedRows
+		if r.IsSelect {
+			primaryIdx = len(results)
+		}
+		results = append(results, *r)
+	}
+	if primaryIdx < 0 {
+		primaryIdx = len(results) - 1
+	}
+	primary := results[primaryIdx]
+	primary.DurationMs = totalMs
+	primary.AffectedRows = totalAffected
+	primary.Results = results
+	primary.InTransaction = inTx
+	if primary.Message == "" {
+		primary.Message = fmt.Sprintf("Executed %d statement(s)", len(results))
+	}
+	return &primary, nil
 }
 
 func (m *Manager) EditRow(req RowEditRequest) (int64, error) {
@@ -1162,7 +1289,7 @@ func (m *Manager) EditRow(req RowEditRequest) (int64, error) {
 	}
 	drv := strings.ToLower(cfg.Driver)
 	tblRef := quoteIdent(drv, req.Table)
-	if drv == "postgres" && req.Schema != "" {
+	if (drv == "postgres" || drv == "mysql" || drv == "mariadb") && strings.TrimSpace(req.Schema) != "" {
 		tblRef = quoteIdent(drv, req.Schema) + "." + tblRef
 	}
 	ph := func(idx int) string {
@@ -1228,7 +1355,15 @@ func (m *Manager) EditRow(req RowEditRequest) (int64, error) {
 		return 0, fmt.Errorf("unknown row op: %s", req.Op)
 	}
 
-	res, err := pool.ExecContext(ctx, query, args...)
+	m.mu.RLock()
+	activeTx := m.txs[req.ConnectionID]
+	m.mu.RUnlock()
+	var res sql.Result
+	if activeTx != nil {
+		res, err = activeTx.ExecContext(ctx, query, args...)
+	} else {
+		res, err = pool.ExecContext(ctx, query, args...)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -1826,9 +1961,23 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		}
 	}
 
-	sslMode := qMap["sslmode"]
+	sslMode := strings.ToLower(strings.TrimSpace(qMap["sslmode"]))
+	switch sslMode {
+	case "disabled", "disable", "false":
+		sslMode = "disable"
+	case "preferred":
+		sslMode = "preferred"
+	case "skip-verify":
+		sslMode = "skip-verify"
+	case "required", "require":
+		sslMode = "require"
+	case "verify_ca", "verify_identity", "verify-full":
+		sslMode = "verify-full"
+	}
 	if sslMode == "" {
-		if strings.EqualFold(qMap["usessl"], "true") {
+		if strings.EqualFold(qMap["tls"], "skip-verify") {
+			sslMode = "skip-verify"
+		} else if strings.EqualFold(qMap["usessl"], "true") {
 			sslMode = "require"
 		} else if strings.EqualFold(qMap["usessl"], "false") {
 			sslMode = "disable"
@@ -1836,6 +1985,21 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 			sslMode = defaultSSL
 		}
 	}
+	timezone := qMap["servertimezone"]
+	if timezone == "" {
+		timezone = qMap["timezone"]
+	}
+	charset := qMap["characterencoding"]
+	if charset == "" {
+		charset = qMap["charset"]
+	}
+	var extraParams []string
+	for k, v := range qMap {
+		if !jdbcOnlyParams[k] && k != "charset" && k != "timezone" && k != "db" {
+			extraParams = append(extraParams, k+"="+v)
+		}
+	}
+
 	labelDrv := "MySQL"
 	switch driver {
 	case "redis":
@@ -1861,5 +2025,8 @@ func ParseConnectionURL(rawInput string) (*ConnectionConfig, error) {
 		Username: user,
 		Password: pass,
 		SSLMode:  sslMode,
+		Timezone: timezone,
+		Charset:  charset,
+		Params:   strings.Join(extraParams, "&"),
 	}), nil
 }

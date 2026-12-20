@@ -1129,7 +1129,7 @@ export const LivePreviewPanel: React.FC<LivePreviewPanelProps> = ({
               }}
             >
               <div className="mono" style={{ fontSize: 10, fontWeight: 700, color: 'var(--accent-text)', padding: '2px 6px 6px', letterSpacing: '0.06em', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>OUTLINE // 目录</span>
+                <span>目录</span>
                 <span style={{ color: 'var(--text-muted)', cursor: 'pointer' }} onClick={() => setMdTocOpen(false)}>×</span>
               </div>
               {parsedMd.headings.map((h) => (
@@ -1214,7 +1214,7 @@ export const LivePreviewPanel: React.FC<LivePreviewPanelProps> = ({
                       }}
                     >
                       <div className="mono" style={{ fontSize: 10, color: 'var(--accent-text)', marginBottom: 8, letterSpacing: '0.06em' }}>
-                        MERMAID DIAGRAM // 架构流程图
+                        流程图
                       </div>
                       {svgMarkup ? (
                         <div dangerouslySetInnerHTML={{ __html: svgMarkup }} />
@@ -1661,7 +1661,7 @@ export const LivePreviewPanel: React.FC<LivePreviewPanelProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 11.5 }}>
             <Code2 size={13} color="var(--accent-text)" />
             <span className="mono" style={{ fontWeight: 600, color: 'var(--accent-text)' }}>
-              {openApi ? `OPENAPI SWAGGER // ${openApi.version}` : 'JSON STRUCTURED PREVIEW'}
+              {openApi ? `OpenAPI ${openApi.version}` : 'JSON 预览'}
             </span>
           </div>
           {openApi && <span className="pill pill-green">{openApi.endpoints.length} Endpoints</span>}
@@ -2020,7 +2020,7 @@ export const LivePreviewPanel: React.FC<LivePreviewPanelProps> = ({
         >
           <div style={{ height: 25, padding: '0 10px', borderBottom: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10.5 }}>
             <span className="mono" style={{ fontWeight: 700, color: 'var(--accent-text)' }}>
-              PREVIEW CONSOLE // JS 输出与异常 ({consoleLogs.length})
+              控制台输出 ({consoleLogs.length})
             </span>
             <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '1px 5px' }} onClick={() => setConsoleLogs([])}>
               <Trash2 size={11} /> 清空

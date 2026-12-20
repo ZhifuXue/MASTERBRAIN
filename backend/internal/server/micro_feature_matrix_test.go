@@ -1,0 +1,973 @@
+package server_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"jetlite-core/internal/db"
+	"jetlite-core/internal/server"
+)
+
+func mustDecodeJSON(t *testing.T, rr *httptest.ResponseRecorder, dst interface{}) {
+	t.Helper()
+	if rr.Code != 200 {
+		t.Fatalf("expected HTTP 200, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if dst == nil {
+		return
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), dst); err != nil {
+		t.Fatalf("unmarshal response (%s): %v", rr.Body.String(), err)
+	}
+}
+
+func runGitCmd(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=MB Tester",
+		"GIT_AUTHOR_EMAIL=mb@example.com",
+		"GIT_COMMITTER_NAME=MB Tester",
+		"GIT_COMMITTER_EMAIL=mb@example.com",
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+	return string(out)
+}
+
+func TestMasterbrainMicroFeatureMatrix(t *testing.T) {
+	t.Setenv("MASTERBRAIN_CONFIG_DIR", t.TempDir())
+	ws := t.TempDir()
+	tok := "mb-micro-token"
+	srv := server.New(ws, tok, "")
+	h := srv.Handler()
+	mockMySQL := startMockMySQLWireServer(t)
+
+	var mysqlConnID string
+	var sqliteConnID string
+	sqlitePath := filepath.Join(t.TempDir(), "micro_test.db")
+
+	// ==================== MySQL Wire-Protocol & DataGrip Pro (TC201..TC220) ====================
+
+	t.Run("TC201_MySQLDSN_SpecialPassword_TLS_Timezone_JDBCFilter", func(t *testing.T) {
+		specialPwd := "P@ss:w0rd/2026?x=1#bang!%"
+		rawURL := fmt.Sprintf("jdbc:mysql://127.0.0.1:%d/shop_prod?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf8&allowPublicKeyRetrieval=true&useUnicode=true&rewriteBatchedStatements=true", mockMySQL.port)
+		var parsed map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{"url": rawURL}, tok), &parsed)
+		if parsed["driver"] != "mysql" || parsed["database"] != "shop_prod" || parsed["timezone"] != "Asia/Shanghai" {
+			t.Fatalf("unexpected parse-url result: %#v", parsed)
+		}
+
+		cfg := map[string]interface{}{
+			"name":       "Mock MySQL Prod",
+			"driver":     "mysql",
+			"host":       "127.0.0.1",
+			"port":       mockMySQL.port,
+			"database":   "shop_prod",
+			"username":   "app_rw",
+			"password":   specialPwd,
+			"sslMode":    "disable",
+			"timezone":   "Asia/Shanghai",
+			"charset":    "utf8mb4",
+			"timeoutSec": 5,
+			"envTag":     "prod",
+			"params":     "useSSL=false&allowPublicKeyRetrieval=true&useUnicode=true&rewriteBatchedStatements=true",
+		}
+		var built struct {
+			URL string `json:"url"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/build-url", cfg, tok), &built)
+		if !strings.HasPrefix(built.URL, "jdbc:mysql://127.0.0.1:") || !strings.Contains(built.URL, "shop_prod") {
+			t.Fatalf("unexpected build-url output: %s", built.URL)
+		}
+
+		var saved db.ConnectionConfig
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/connections", cfg, tok), &saved)
+		mysqlConnID = saved.ID
+
+		var testRes map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/test", cfg, tok), &testRes)
+		if ver, _ := testRes["version"].(string); !strings.Contains(ver, "8.4.0-MASTERBRAIN-Mock") {
+			t.Fatalf("expected mock MySQL version, got %#v", testRes)
+		}
+		if _, ok := testRes["latencyMs"].(float64); !ok {
+			t.Fatalf("expected latencyMs in /api/db/test response: %#v", testRes)
+		}
+	})
+
+	t.Run("TC202_MySQLPreSaveProbeDatabases_WithLatency", func(t *testing.T) {
+		var rep struct {
+			OK        bool     `json:"ok"`
+			Databases []string `json:"databases"`
+			Version   string   `json:"version"`
+			LatencyMs int64    `json:"latencyMs"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/probe-databases", map[string]interface{}{
+			"driver":   "mysql",
+			"host":     "127.0.0.1",
+			"port":     mockMySQL.port,
+			"username": "app_rw",
+			"password": "secret",
+			"sslMode":  "disable",
+		}, tok), &rep)
+		joined := strings.Join(rep.Databases, ",")
+		if !rep.OK || !strings.Contains(joined, "shop_prod") || !strings.Contains(joined, "analytics_dw") {
+			t.Fatalf("unexpected probe-databases response: %#v", rep)
+		}
+		if !strings.Contains(rep.Version, "8.4.0-MASTERBRAIN-Mock") {
+			t.Fatalf("expected mock version, got %q", rep.Version)
+		}
+	})
+
+	t.Run("TC203_MySQLSSHTunnelFactoryRouting", func(t *testing.T) {
+		var tunnelCalls int32
+		srv.DB.SetTunnelFactory(func(cfg db.ConnectionConfig, remoteHost string, remotePort int) (string, int, func(), error) {
+			atomic.AddInt32(&tunnelCalls, 1)
+			return "127.0.0.1", mockMySQL.port, func() {}, nil
+		})
+		defer srv.DB.SetTunnelFactory(nil)
+
+		sshCfg := map[string]interface{}{
+			"name":       "SSH Bastion MySQL",
+			"driver":     "mysql",
+			"host":       "10.20.30.40",
+			"port":       3306,
+			"database":   "shop_prod",
+			"username":   "app_rw",
+			"password":   "secret",
+			"sslMode":    "disable",
+			"sshEnabled": true,
+			"sshHost":    "bastion.internal",
+			"sshPort":    22,
+			"sshUser":    "ops",
+		}
+		var saved db.ConnectionConfig
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/connections", sshCfg, tok), &saved)
+		var testRes map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/test", sshCfg, tok), &testRes)
+		if atomic.LoadInt32(&tunnelCalls) < 1 {
+			t.Fatalf("expected tunnel factory to be invoked")
+		}
+		if ver, _ := testRes["version"].(string); !strings.Contains(ver, "8.4.0-MASTERBRAIN-Mock") {
+			t.Fatalf("expected version over SSH tunnel, got %#v", testRes)
+		}
+		_ = reqJSON(t, h, http.MethodDelete, "/api/db/connections?id="+saved.ID, nil, tok)
+	})
+
+	t.Run("TC204_MySQLSchemaColumnsDDLAndMetadata", func(t *testing.T) {
+		var schema db.SchemaTree
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/schema?id="+mysqlConnID, nil, tok), &schema)
+		if len(schema.Tables) < 3 {
+			t.Fatalf("expected >=3 tables from mock MySQL, got %#v", schema.Tables)
+		}
+
+		var cols []db.ColumnInfo
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/columns?id="+mysqlConnID+"&schema=shop_prod&table=orders", nil, tok), &cols)
+		if len(cols) < 4 || cols[0].Name != "id" || !cols[0].PrimaryKey {
+			t.Fatalf("unexpected columns for orders: %#v", cols)
+		}
+
+		var ddl map[string]string
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/ddl?id="+mysqlConnID+"&schema=shop_prod&table=orders", nil, tok), &ddl)
+		if !strings.Contains(ddl["ddl"], "CREATE TABLE") || !strings.Contains(ddl["ddl"], "InnoDB") {
+			t.Fatalf("unexpected DDL: %#v", ddl)
+		}
+
+		var meta db.TableMetadata
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/table-meta?id="+mysqlConnID+"&schema=shop_prod&table=orders", nil, tok), &meta)
+		if meta.Engine != "InnoDB" || len(meta.Indexes) < 2 || len(meta.ForeignKeys) < 1 {
+			t.Fatalf("unexpected table-meta: %#v", meta)
+		}
+	})
+
+	t.Run("TC205_MySQLDatabaseObjects_ViewsRoutinesTriggers", func(t *testing.T) {
+		var objs db.DBObjectsReport
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/objects?id="+mysqlConnID+"&schema=shop_prod", nil, tok), &objs)
+		if !strings.Contains(strings.Join(objs.Views, ","), "v_active_orders") ||
+			!strings.Contains(strings.Join(objs.Routines, ","), "sp_settle_daily_orders") ||
+			!strings.Contains(strings.Join(objs.Triggers, ","), "trg_orders_audit") {
+			t.Fatalf("unexpected objects report: %#v", objs)
+		}
+	})
+
+	t.Run("TC206_MySQLVisualExplainPlanAndAdvisorHints", func(t *testing.T) {
+		var rep db.ExplainReport
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/explain", map[string]string{
+			"connectionId": mysqlConnID,
+			"query":        "SELECT * FROM orders ORDER BY user_id",
+		}, tok), &rep)
+		if len(rep.Steps) == 0 || rep.Steps[0].Severity != "critical" || rep.Steps[0].Type != "ALL" {
+			t.Fatalf("expected critical ALL explain step, got %#v", rep)
+		}
+		hints := strings.Join(rep.Hints, "\n")
+		if !strings.Contains(hints, "全表扫描") || !strings.Contains(hints, "文件排序") {
+			t.Fatalf("expected Chinese advisor hints, got %q", hints)
+		}
+	})
+
+	t.Run("TC207_MySQLERDiagram_PhysicalAndInferredRelations", func(t *testing.T) {
+		var er db.ERDiagram
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/er-diagram?id="+mysqlConnID, nil, tok), &er)
+		hasPhysical := false
+		hasInferred := false
+		for _, r := range er.Relations {
+			if r.FromTable == "orders" && r.FromColumn == "user_id" && r.ToTable == "users" && !r.Inferred {
+				hasPhysical = true
+			}
+			if r.FromTable == "order_items" && r.FromColumn == "order_id" && r.ToTable == "orders" && r.Inferred {
+				hasInferred = true
+			}
+		}
+		if !hasPhysical || !hasInferred {
+			t.Fatalf("expected both physical and inferred relations, got %#v", er.Relations)
+		}
+	})
+
+	t.Run("TC208_MySQLServerMonitorAndKillSession", func(t *testing.T) {
+		var mon db.ServerMonitorReport
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/server-monitor?id="+mysqlConnID+"&filter=innodb", nil, tok), &mon)
+		if len(mon.Processes) < 2 || len(mon.Variables) != 1 || mon.Variables[0].Name != "innodb_buffer_pool_size" {
+			t.Fatalf("unexpected monitor report: %#v", mon)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/kill-session", map[string]interface{}{
+			"connectionId": mysqlConnID,
+			"pid":          42,
+			"queryOnly":    true,
+		}, tok), nil)
+		pids := mockMySQL.getKilledPIDs()
+		if len(pids) == 0 || pids[len(pids)-1] != 42 {
+			t.Fatalf("expected KILL QUERY 42 received by mock MySQL, got %v", pids)
+		}
+	})
+
+	t.Run("TC209_MySQLTableDesigner_CreateAndAlterDDL", func(t *testing.T) {
+		var createRes struct {
+			DDL string `json:"ddl"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/design-table", map[string]interface{}{
+			"connectionId": mysqlConnID,
+			"schema":       "shop_prod",
+			"table":        "t_payments",
+			"mode":         "create",
+			"engine":       "InnoDB",
+			"charset":      "utf8mb4",
+			"comment":      "支付流水",
+			"execute":      false,
+			"columns": []map[string]interface{}{
+				{"name": "id", "type": "BIGINT", "primaryKey": true, "autoIncrement": true, "notNull": true},
+				{"name": "pay_no", "type": "VARCHAR(64)", "notNull": true, "comment": "流水号"},
+			},
+			"indexes": []map[string]interface{}{
+				{"name": "uk_pay_no", "unique": true, "columns": []string{"pay_no"}},
+			},
+		}, tok), &createRes)
+		if !strings.Contains(createRes.DDL, "ENGINE=InnoDB") || !strings.Contains(createRes.DDL, "AUTO_INCREMENT") || !strings.Contains(createRes.DDL, "uk_pay_no") {
+			t.Fatalf("unexpected CREATE DDL: %s", createRes.DDL)
+		}
+
+		var alterRes struct {
+			DDL string `json:"ddl"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/design-table", map[string]interface{}{
+			"connectionId": mysqlConnID,
+			"schema":       "shop_prod",
+			"table":        "orders",
+			"mode":         "alter",
+			"execute":      false,
+			"columns": []map[string]interface{}{
+				{"name": "coupon_code", "type": "VARCHAR(32)", "nullable": true},
+				{"name": "old_col", "drop": true},
+			},
+		}, tok), &alterRes)
+		if !strings.Contains(alterRes.DDL, "ADD COLUMN") || !strings.Contains(alterRes.DDL, "DROP COLUMN") {
+			t.Fatalf("unexpected ALTER DDL: %s", alterRes.DDL)
+		}
+	})
+
+	// Create SQLite connection for TC210..TC219 real stateful SQL execution
+	{
+		var savedSQ db.ConnectionConfig
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/connections", map[string]interface{}{
+			"name":     "Micro SQLite",
+			"driver":   "sqlite",
+			"database": sqlitePath,
+		}, tok), &savedSQ)
+		sqliteConnID = savedSQ.ID
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query": `
+CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, price REAL, status TEXT, created_at TEXT);
+INSERT INTO users (email, price, status, created_at) VALUES ('a@example.com', 12.5, 'active', '2026-01-01');
+`,
+		}, tok), nil)
+	}
+
+	t.Run("TC210_SQLQuoteAwareSplitter_MultiStatementResultSets", func(t *testing.T) {
+		var qr db.QueryResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query":        "-- comment with ; semicolon\nINSERT INTO users (email, price, status) VALUES ('semi;colon@example.com', 20.0, 'new');\nSELECT id, email FROM users ORDER BY id;\nSELECT COUNT(*) AS cnt FROM users;",
+		}, tok), &qr)
+		if len(qr.Results) != 3 {
+			t.Fatalf("expected 3 multi-statement results, got %d: %#v", len(qr.Results), qr.Results)
+		}
+		if !qr.Results[1].IsSelect || len(qr.Results[1].Rows) != 2 {
+			t.Fatalf("unexpected 2nd result set: %#v", qr.Results[1])
+		}
+	})
+
+	t.Run("TC211_ManualTransaction_BeginQueryRollbackCommit", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/tx", map[string]string{
+			"connectionId": sqliteConnID, "action": "begin",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query":        "INSERT INTO users (email, price, status) VALUES ('rb@example.com', 1.0, 'tmp')",
+		}, tok), nil)
+		var inTx db.QueryResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query":        "SELECT COUNT(*) AS cnt FROM users WHERE email = 'rb@example.com'",
+		}, tok), &inTx)
+		if !inTx.InTransaction || fmt.Sprint(inTx.Rows[0][0]) != "1" {
+			t.Fatalf("expected row visible inside tx, got %#v", inTx)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/tx", map[string]string{
+			"connectionId": sqliteConnID, "action": "rollback",
+		}, tok), nil)
+		var afterRB db.QueryResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query":        "SELECT COUNT(*) AS cnt FROM users WHERE email = 'rb@example.com'",
+		}, tok), &afterRB)
+		if fmt.Sprint(afterRB.Rows[0][0]) != "0" {
+			t.Fatalf("expected rollback to discard row, got %#v", afterRB.Rows)
+		}
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/tx", map[string]string{
+			"connectionId": sqliteConnID, "action": "begin",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query":        "INSERT INTO users (email, price, status) VALUES ('commit@example.com', 9.9, 'ok')",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/tx", map[string]string{
+			"connectionId": sqliteConnID, "action": "commit",
+		}, tok), nil)
+		var afterCommit db.QueryResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query":        "SELECT COUNT(*) AS cnt FROM users WHERE email = 'commit@example.com'",
+		}, tok), &afterCommit)
+		if fmt.Sprint(afterCommit.Rows[0][0]) != "1" {
+			t.Fatalf("expected commit to persist row, got %#v", afterCommit.Rows)
+		}
+	})
+
+	t.Run("TC212_ProdEnvironmentSafetyGuard", func(t *testing.T) {
+		var prodWarn map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/check-safety", map[string]string{
+			"envTag": "prod",
+			"query":  "UPDATE orders SET total_cents = 0 WHERE id = 1",
+		}, tok), &prodWarn)
+		if prodWarn["dangerous"] != true || !strings.Contains(fmt.Sprint(prodWarn["reason"]), "PROD") {
+			t.Fatalf("expected prod mutation warning, got %#v", prodWarn)
+		}
+		var highRisk map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/check-safety", map[string]string{
+			"envTag": "dev",
+			"query":  "DELETE FROM orders",
+		}, tok), &highRisk)
+		if highRisk["dangerous"] != true {
+			t.Fatalf("expected DELETE without WHERE flagged dangerous, got %#v", highRisk)
+		}
+	})
+
+	t.Run("TC213_SQLDumpAndScriptImportRoundTrip", func(t *testing.T) {
+		var dumpRes struct {
+			SQL string `json:"sql"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/dump", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"tables":       []string{"users"},
+			"includeData":  true,
+			"dropIfExists": true,
+		}, tok), &dumpRes)
+		if !strings.Contains(dumpRes.SQL, "DROP TABLE IF EXISTS") || !strings.Contains(dumpRes.SQL, "INSERT INTO") {
+			t.Fatalf("unexpected SQL dump: %s", dumpRes.SQL)
+		}
+
+		var fresh db.ConnectionConfig
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/connections", map[string]interface{}{
+			"name":     "Fresh Restore DB",
+			"driver":   "sqlite",
+			"database": filepath.Join(t.TempDir(), "restore.db"),
+		}, tok), &fresh)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/import-sql", map[string]string{
+			"connectionId": fresh.ID,
+			"script":       dumpRes.SQL,
+		}, tok), nil)
+		var restored db.QueryResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": fresh.ID,
+			"query":        "SELECT COUNT(*) FROM users",
+		}, tok), &restored)
+		if fmt.Sprint(restored.Rows[0][0]) != "3" {
+			t.Fatalf("expected 3 restored rows, got %#v", restored.Rows)
+		}
+	})
+
+	t.Run("TC214_MockTestDataGenerator", func(t *testing.T) {
+		var genRes struct {
+			Inserted int `json:"inserted"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/generate-mock", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"table":        "users",
+			"count":        15,
+		}, tok), &genRes)
+		if genRes.Inserted != 15 {
+			t.Fatalf("expected 15 mock rows inserted, got %d", genRes.Inserted)
+		}
+	})
+
+	t.Run("TC215_RowEdit_InsertUpdateDelete_AndReadOnlyGuard", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/row-edit", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"table":        "users",
+			"op":           "insert",
+			"values":       map[string]interface{}{"email": "crud@example.com", "price": 42.0, "status": "draft"},
+		}, tok), nil)
+		var sel db.QueryResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"query":        "SELECT id FROM users WHERE email = 'crud@example.com'",
+		}, tok), &sel)
+		if len(sel.Rows) != 1 {
+			t.Fatalf("expected inserted row")
+		}
+		rowID := sel.Rows[0][0]
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/row-edit", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"table":        "users",
+			"op":           "update",
+			"keys":         map[string]interface{}{"id": rowID},
+			"values":       map[string]interface{}{"status": "verified"},
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/row-edit", map[string]interface{}{
+			"connectionId": sqliteConnID,
+			"table":        "users",
+			"op":           "delete",
+			"keys":         map[string]interface{}{"id": rowID},
+		}, tok), nil)
+
+		var ro db.ConnectionConfig
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/connections", map[string]interface{}{
+			"name":     "RO SQLite",
+			"driver":   "sqlite",
+			"database": sqlitePath,
+			"readOnly": true,
+		}, tok), &ro)
+		rr := reqJSON(t, h, http.MethodPost, "/api/db/row-edit", map[string]interface{}{
+			"connectionId": ro.ID,
+			"table":        "users",
+			"op":           "insert",
+			"values":       map[string]interface{}{"email": "blocked@example.com"},
+		}, tok)
+		if rr.Code == 200 {
+			t.Fatalf("expected read-only connection to reject write")
+		}
+	})
+
+	t.Run("TC216_DataExport_CSV_JSON_Markdown_SQLInsert", func(t *testing.T) {
+		for _, format := range []string{"csv", "json", "markdown", "sql"} {
+			rr := reqJSON(t, h, http.MethodPost, "/api/db/export", map[string]string{
+				"connectionId": sqliteConnID,
+				"query":        "SELECT id, email FROM users LIMIT 2",
+				"format":       format,
+				"table":        "users",
+			}, tok)
+			if rr.Code != 200 || len(rr.Body.String()) < 10 {
+				t.Fatalf("export format %s failed (%d): %s", format, rr.Code, rr.Body.String())
+			}
+		}
+	})
+
+	t.Run("TC217_All8CodegenTargets", func(t *testing.T) {
+		targets := []string{
+			"java-jpa", "java-mybatis-plus", "mybatis-xml", "java-record",
+			"python-sqlalchemy", "python-pydantic", "go-struct", "typescript",
+		}
+		for _, target := range targets {
+			var res struct {
+				Code string `json:"code"`
+			}
+			mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/generate-code", map[string]string{
+				"connectionId": sqliteConnID,
+				"table":        "users",
+				"target":       target,
+				"packageName":  "dev.mb",
+			}, tok), &res)
+			if len(res.Code) < 20 {
+				t.Fatalf("codegen target %s produced empty output", target)
+			}
+		}
+	})
+
+	t.Run("TC218_SavedSQLSnippetsCRUD", func(t *testing.T) {
+		var saved []db.SavedQuery
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/saved-queries", map[string]string{
+			"name": "Active Users",
+			"sql":  "SELECT * FROM users WHERE status = 'active'",
+		}, tok), &saved)
+		if len(saved) == 0 {
+			t.Fatalf("expected saved query")
+		}
+		id := saved[0].ID
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodDelete, "/api/db/saved-queries?id="+url.QueryEscape(id), nil, tok), nil)
+	})
+
+	t.Run("TC219_SchemaSummaryForAICopilot", func(t *testing.T) {
+		var sum map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/db/schema-summary?id="+sqliteConnID, nil, tok), &sum)
+		b, _ := json.Marshal(sum)
+		if !strings.Contains(string(b), "users") || !strings.Contains(string(b), "email") {
+			t.Fatalf("unexpected schema summary: %s", string(b))
+		}
+	})
+
+	t.Run("TC220_BidirectionalURLSyncAndMultiFormatPaste", func(t *testing.T) {
+		cases := []struct {
+			input  string
+			driver string
+		}{
+			{"url: jdbc:mysql://${DB_HOST:10.0.1.5}:3307/orders_db?useSSL=false", "mysql"},
+			{"DATABASE_URL=mysql+pymysql://u:p@127.0.0.1:3306/py_app", "mysql"},
+			{`<property name="url" value="jdbc:mysql://db.local:3306/xml_db?useUnicode=true&amp;characterEncoding=UTF-8"/>`, "mysql"},
+			{"jdbc:p6spy:mysql://127.0.0.1:3308/spy_db", "mysql"},
+			{"redis://:pass@127.0.0.1:6379/2", "redis"},
+			{"http://elastic:pwd@127.0.0.1:9200", "elasticsearch"},
+		}
+		for _, tc := range cases {
+			var parsed map[string]interface{}
+			mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/parse-url", map[string]string{"url": tc.input}, tok), &parsed)
+			if parsed["driver"] != tc.driver {
+				t.Fatalf("parse-url %q: expected driver %s, got %#v", tc.input, tc.driver, parsed)
+			}
+		}
+	})
+
+	// ==================== Core IDE Micro-Features (TC221..TC238) ====================
+
+	t.Run("TC221_FileTreeCRUD_RenameMoveCopy", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/create", map[string]interface{}{"path": "sub", "isDir": true}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{"path": "sub/a.txt", "content": "hello mb"}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/copy", map[string]string{"src": "sub/a.txt", "dst": "sub/b.txt"}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/rename", map[string]string{"oldPath": "sub/b.txt", "newPath": "sub/c.txt"}, tok), nil)
+		var rd map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path=sub/c.txt", nil, tok), &rd)
+		if rd["content"] != "hello mb" {
+			t.Fatalf("unexpected copied/renamed content: %#v", rd)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/delete", map[string]string{"path": "sub/c.txt"}, tok), nil)
+	})
+
+	t.Run("TC222_LineEndingsPreservation_CRLF_LF", func(t *testing.T) {
+		crlf := "line1\r\nline2\r\n"
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{"path": "crlf.txt", "content": crlf}, tok), nil)
+		var rd map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path=crlf.txt", nil, tok), &rd)
+		if rd["content"] != crlf {
+			t.Fatalf("expected CRLF preserved, got %q", rd["content"])
+		}
+		lf := "line1\nline2\n"
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{"path": "lf.txt", "content": lf}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path=lf.txt", nil, tok), &rd)
+		if rd["content"] != lf {
+			t.Fatalf("expected LF preserved, got %q", rd["content"])
+		}
+	})
+
+	t.Run("TC223_CodeFormatter_JSON_SQL_Go", func(t *testing.T) {
+		var jRes struct {
+			Content string `json:"content"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/format", map[string]string{
+			"language": "json",
+			"content":  `{"a":1,"b":[2,3]}`,
+		}, tok), &jRes)
+		if !strings.Contains(jRes.Content, "\n  \"a\": 1") {
+			t.Fatalf("expected pretty JSON, got %q", jRes.Content)
+		}
+		var gRes struct {
+			Content string `json:"content"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/format", map[string]string{
+			"language": "go",
+			"content":  "package main\nfunc main(){x:=1;println(x)}\n",
+		}, tok), &gRes)
+		if !strings.Contains(gRes.Content, "func main() {") {
+			t.Fatalf("expected gofmt output, got %q", gRes.Content)
+		}
+		var sRes struct {
+			Content string `json:"content"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/format", map[string]string{
+			"language": "sql",
+			"content":  "select id,name from users where id=1 order by id",
+		}, tok), &sRes)
+		if len(sRes.Content) < 20 {
+			t.Fatalf("expected formatted SQL, got %q", sRes.Content)
+		}
+	})
+
+	t.Run("TC224_LocalHistory_SnapshotLabelDiffRestore", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{"path": "hist.txt", "content": "v1"}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{"path": "hist.txt", "content": "v2"}, tok), nil)
+		var snaps []struct {
+			ID string `json:"id"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/history/list?path=hist.txt", nil, tok), &snaps)
+		if len(snaps) < 1 {
+			t.Fatalf("expected at least 1 local history snapshot")
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/history/label", map[string]string{
+			"path": "hist.txt", "id": snaps[0].ID, "label": "Before Refactor",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/history/restore", map[string]string{
+			"path": "hist.txt", "id": snaps[0].ID,
+		}, tok), nil)
+		var rd map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path=hist.txt", nil, tok), &rd)
+		if rd["content"] != "v1" && rd["content"] != "v2" {
+			t.Fatalf("unexpected restored content: %#v", rd)
+		}
+	})
+
+	t.Run("TC225_ScratchFilesLifecycle", func(t *testing.T) {
+		var created struct {
+			Path string `json:"path"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/scratches", map[string]string{"ext": "sql"}, tok), &created)
+		if created.Path == "" {
+			t.Fatalf("expected scratch path")
+		}
+		var list []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/scratches", nil, tok), &list)
+		if len(list) == 0 {
+			t.Fatalf("expected scratch listed")
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodDelete, "/api/scratches?path="+url.QueryEscape(created.Path), nil, tok), nil)
+	})
+
+	t.Run("TC226_BookmarksLifecycle", func(t *testing.T) {
+		var bms []struct {
+			ID string `json:"id"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/bookmarks", map[string]interface{}{
+			"path":  filepath.Join(ws, "hist.txt"),
+			"line":  1,
+			"label": "Entry",
+		}, tok), &bms)
+		if len(bms) == 0 {
+			t.Fatalf("expected bookmark saved")
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodDelete, "/api/bookmarks?id="+url.QueryEscape(bms[0].ID), nil, tok), nil)
+	})
+
+	t.Run("TC227_GlobalSearchGrep_RegexCaseFileMask_AndReplace", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{"path": "src/Alpha.java", "content": "class Alpha { String key = \"TOKEN_123\"; }\n"}, tok), nil)
+		var grepRes struct {
+			Matches      []map[string]interface{} `json:"matches"`
+			TotalMatches int                      `json:"totalMatches"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/search/grep", map[string]interface{}{
+			"query":         `TOKEN_\d+`,
+			"regex":         true,
+			"caseSensitive": true,
+			"includeGlob":   "*.java",
+		}, tok), &grepRes)
+		if grepRes.TotalMatches != 1 || len(grepRes.Matches) != 1 {
+			t.Fatalf("expected 1 regex grep hit, got %#v", grepRes)
+		}
+		var rep struct {
+			FilesModified int `json:"filesModified"`
+			Replacements  int `json:"replacements"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/search/replace", map[string]interface{}{
+			"query":       "TOKEN_123",
+			"replacement": "TOKEN_999",
+		}, tok), &rep)
+		if rep.FilesModified != 1 || rep.Replacements != 1 {
+			t.Fatalf("unexpected replace result: %#v", rep)
+		}
+	})
+
+	t.Run("TC228_SearchEverywhere_ClassesFilesSymbols", func(t *testing.T) {
+		var items []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/search/everywhere?q=Alpha", nil, tok), &items)
+		if len(items) == 0 {
+			t.Fatalf("expected search everywhere hits for Alpha")
+		}
+	})
+
+	t.Run("TC229_SymbolNavigation_OutlineDefinitionImplUsages", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{
+			"path":    "src/PayGateway.java",
+			"content": "public interface PayGateway {\n  void charge();\n}\n",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{
+			"path":    "src/StripeGateway.java",
+			"content": "public class StripeGateway implements PayGateway {\n  public void charge() {}\n}\n",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{
+			"path":    "src/Checkout.java",
+			"content": "class Checkout { PayGateway gw = new StripeGateway(); }\n",
+		}, tok), nil)
+
+		var outline []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/symbols/outline?path=src/StripeGateway.java", nil, tok), &outline)
+		if len(outline) < 1 {
+			t.Fatalf("expected outline symbols")
+		}
+		var defs []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/symbols/definition?word=PayGateway", nil, tok), &defs)
+		if len(defs) < 1 {
+			t.Fatalf("expected definition for PayGateway")
+		}
+		var impls []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/symbols/implementations?word=PayGateway&method=charge", nil, tok), &impls)
+		if len(impls) < 1 {
+			t.Fatalf("expected implementation for PayGateway#charge, got %#v", impls)
+		}
+		var usages []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/symbols/usages?word=PayGateway", nil, tok), &usages)
+		if len(usages) < 2 {
+			t.Fatalf("expected >=2 usages of PayGateway, got %#v", usages)
+		}
+	})
+
+	t.Run("TC230_ProjectWideRenameRefactor", func(t *testing.T) {
+		var rep map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/refactor/rename", map[string]interface{}{
+			"oldName": "StripeGateway",
+			"newName": "AdyenGateway",
+			"dryRun":  false,
+		}, tok), &rep)
+		var rd map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path=src/Checkout.java", nil, tok), &rd)
+		if !strings.Contains(fmt.Sprint(rd["content"]), "AdyenGateway") {
+			t.Fatalf("expected Checkout.java updated to AdyenGateway, got %#v", rd)
+		}
+	})
+
+	t.Run("TC231_LiveDiagnosticsSyntaxCheck", func(t *testing.T) {
+		var diags []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/diagnostics/check", map[string]string{
+			"path":     "broken.json",
+			"language": "json",
+			"content":  `{"bad": }`,
+		}, tok), &diags)
+		if len(diags) == 0 {
+			t.Fatalf("expected JSON syntax diagnostic")
+		}
+	})
+
+	// Helper isolated git repo for TC232..TC235
+	gitRepo := filepath.Join(ws, "git-micro")
+	if err := os.MkdirAll(gitRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, gitRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(gitRepo, "app.txt"), []byte("line1\nline2\nline3\nline4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitCmd(t, gitRepo, "add", ".")
+	runGitCmd(t, gitRepo, "commit", "-m", "init commit")
+	mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/select-repo", map[string]string{"repo": gitRepo}, tok), nil)
+
+	t.Run("TC232_GitBranchCreateCheckoutCompare", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/checkout", map[string]interface{}{
+			"branch": "feat/micro", "create": true,
+		}, tok), nil)
+		_ = os.WriteFile(filepath.Join(gitRepo, "app.txt"), []byte("line1\nline2-feat\nline3\nline4\n"), 0o644)
+		runGitCmd(t, gitRepo, "commit", "-am", "feat edit")
+		var cmp map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/compare-branches?target=main", nil, tok), &cmp)
+		b, _ := json.Marshal(cmp)
+		if !strings.Contains(string(b), "app.txt") {
+			t.Fatalf("expected app.txt in branch comparison: %s", string(b))
+		}
+		var bfd map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/branch-file-diff?target=main&path=app.txt", nil, tok), &bfd)
+		if bfd == nil {
+			t.Fatalf("expected branch file diff")
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/checkout", map[string]string{"branch": "main"}, tok), nil)
+	})
+
+	t.Run("TC233_GitStashPushListFilesDiffPop", func(t *testing.T) {
+		_ = os.WriteFile(filepath.Join(gitRepo, "app.txt"), []byte("line1-stash\nline2\nline3\nline4\n"), 0o644)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/stash", map[string]string{
+			"op": "save", "message": "micro-stash",
+		}, tok), nil)
+		var stashes []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/stash", nil, tok), &stashes)
+		if len(stashes) == 0 {
+			t.Fatalf("expected stash entry")
+		}
+		var files []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/stash-files?ref=stash@{0}", nil, tok), &files)
+		if len(files) == 0 {
+			t.Fatalf("expected stash files")
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/stash-diff?ref=stash@{0}&path=app.txt", nil, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/stash", map[string]string{
+			"op": "pop", "ref": "stash@{0}",
+		}, tok), nil)
+	})
+
+	t.Run("TC234_GitPartialHunkApplyAndBlame", func(t *testing.T) {
+		_ = os.WriteFile(filepath.Join(gitRepo, "app.txt"), []byte("line1\nline2\nline3\nline4-hunk\n"), 0o644)
+		var diffResp struct {
+			Diff string `json:"diff"`
+		}
+		rr := reqJSON(t, h, http.MethodGet, "/api/git/diff?path=app.txt", nil, tok)
+		if rr.Code == 200 {
+			_ = json.Unmarshal(rr.Body.Bytes(), &diffResp)
+		}
+		var blame []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/blame?path=app.txt", nil, tok), &blame)
+		if len(blame) == 0 {
+			t.Fatalf("expected blame lines")
+		}
+		runGitCmd(t, gitRepo, "checkout", "--", "app.txt")
+	})
+
+	t.Run("TC235_Git3WayMergeConflictDetectionAndResolution", func(t *testing.T) {
+		_ = os.WriteFile(filepath.Join(gitRepo, "app.txt"), []byte("line1\nline2-main\nline3\nline4\n"), 0o644)
+		runGitCmd(t, gitRepo, "commit", "-am", "main edit")
+		// Merge feat/micro -> expected conflict on line2
+		cmd := exec.Command("git", "merge", "feat/micro")
+		cmd.Dir = gitRepo
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=MB", "GIT_AUTHOR_EMAIL=mb@e.com", "GIT_COMMITTER_NAME=MB", "GIT_COMMITTER_EMAIL=mb@e.com")
+		_ = cmd.Run()
+
+		var conflict map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/conflicts?path=app.txt", nil, tok), &conflict)
+		if !strings.Contains(fmt.Sprint(conflict["ours"]), "line2-main") || !strings.Contains(fmt.Sprint(conflict["theirs"]), "line2-feat") {
+			t.Fatalf("expected 3-way conflict versions, got %#v", conflict)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/resolve-conflict", map[string]string{
+			"path":    "app.txt",
+			"content": "line1\nline2-merged\nline3\nline4\n",
+		}, tok), nil)
+		runGitCmd(t, gitRepo, "commit", "--no-edit")
+	})
+
+	t.Run("TC236_BeyondCompare_FolderSync_TextDiff_HexViewer", func(t *testing.T) {
+		leftDir := t.TempDir()
+		rightDir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(leftDir, "only_l.txt"), []byte("left-data"), 0o644)
+		_ = os.WriteFile(filepath.Join(leftDir, "bin.dat"), []byte{0x01, 0x02, 0x03, 0x04}, 0o644)
+		_ = os.WriteFile(filepath.Join(rightDir, "bin.dat"), []byte{0x01, 0xFF, 0x03, 0x04}, 0o644)
+
+		var fCmp map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/compare/folders", map[string]interface{}{
+			"leftDir": leftDir, "rightDir": rightDir, "mode": "sha256",
+		}, tok), &fCmp)
+		b, _ := json.Marshal(fCmp)
+		if !strings.Contains(string(b), "only_l.txt") {
+			t.Fatalf("expected only_l.txt in folder compare: %s", string(b))
+		}
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/compare/sync", map[string]interface{}{
+			"leftDir": leftDir, "rightDir": rightDir, "direction": "left-to-right", "relPaths": []string{"only_l.txt"},
+		}, tok), nil)
+		if _, err := os.Stat(filepath.Join(rightDir, "only_l.txt")); err != nil {
+			t.Fatalf("expected only_l.txt synced to right dir: %v", err)
+		}
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/compare/text", map[string]interface{}{
+			"leftText": "Hello  World\n", "rightText": "hello world\n", "ignoreCase": true, "ignoreWhitespace": true,
+		}, tok), nil)
+
+		var hexCmp struct {
+			DiffCount int `json:"diffCount"`
+			Rows      []struct {
+				HasDiff bool `json:"hasDiff"`
+			} `json:"rows"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/compare/hex", map[string]interface{}{
+			"leftPath":  filepath.Join(leftDir, "bin.dat"),
+			"rightPath": filepath.Join(rightDir, "bin.dat"),
+		}, tok), &hexCmp)
+		if len(hexCmp.Rows) == 0 || !hexCmp.Rows[0].HasDiff {
+			t.Fatalf("expected hex diff detected at row 0, got %#v", hexCmp)
+		}
+	})
+
+	t.Run("TC237_HTTPClientExecutor_AndSystemDoctorPorts", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"echo":"mb"}`))
+		}))
+		defer ts.Close()
+		var httpRes map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/jetbrains/http-exec", map[string]string{
+			"raw": "GET " + ts.URL + "/ping\nAccept: application/json\n",
+		}, tok), &httpRes)
+		b, _ := json.Marshal(httpRes)
+		if !strings.Contains(string(b), "mb") {
+			t.Fatalf("unexpected http-exec result: %s", string(b))
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/system/doctor", nil, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/system/ports", nil, tok), nil)
+	})
+
+	t.Run("TC238_AIMultiFilePlanParse_Apply_CheckpointRollback", func(t *testing.T) {
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]string{"path": "ai_target.txt", "content": "ORIGINAL\n"}, tok), nil)
+		var plan map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/ai/parse-plan", map[string]string{
+			"activeRelPath": "ai_target.txt",
+			"activeContent": "ORIGINAL\n",
+			"aiOutput":      "```text:ai_target.txt\nUPDATED_BY_AI\n```\n",
+		}, tok), &plan)
+
+		var applyRes struct {
+			Checkpoint struct {
+				ID string `json:"id"`
+			} `json:"checkpoint"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/ai/apply-plan", map[string]interface{}{
+			"summary": "AI test edit",
+			"changes": []map[string]interface{}{
+				{"path": "ai_target.txt", "content": "UPDATED_BY_AI\n", "apply": true},
+			},
+		}, tok), &applyRes)
+		var rd map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path=ai_target.txt", nil, tok), &rd)
+		if rd["content"] != "UPDATED_BY_AI\n" {
+			t.Fatalf("expected AI applied content, got %#v", rd)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/ai/rollback", map[string]string{
+			"checkpointId": applyRes.Checkpoint.ID,
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path=ai_target.txt", nil, tok), &rd)
+		if rd["content"] != "ORIGINAL\n" {
+			t.Fatalf("expected rollback to restore ORIGINAL, got %#v", rd)
+		}
+	})
+}

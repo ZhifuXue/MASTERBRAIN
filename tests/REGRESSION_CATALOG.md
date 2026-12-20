@@ -73,9 +73,59 @@
 - **TC-079m** (Go `-race`): JD DevHelper / JoyCode Commit Plugin Bridge & Deep Multi-Format MySQL Config Discovery + DataGrip DB Tools — verifies detecting synthetic `DevHelper` and `JoyCode` plugin JARs + `options/devhelper.xml` gateway auto-sync into `jd-devhelper` provider, Chinese DevHelper commit drafting with automatic `[JD-2088]` branch ticket extraction, automatic workspace-open discovery of multi-module Druid `master`/`slave` YAML (with `${VAR:default}` + special-char quoted passwords), `pom.xml` + escaped `jdbc.properties`, XML `jdbc:mysql:replication://` multi-host with `&amp;`, and decomposed `.env.local` MySQL configs, multi-line YAML & `jdbc:p6spy:mysql://` URL parsing, SQLite `table-meta` (columns/indexes/FKs), `java-mybatis-plus` & `mybatis-xml` generators, and Markdown table export.
 - **TC-107** (Electron E2E): JD DevHelper / JoyCode Commit Popover UI, Deep MySQL Auto-Discovery & DataGrip DB Tools — verifies `[data-testid="git-commit-style-btn"]` (`[data-testid="git-devhelper-popover"]`) style switching + Commit Type quick-chips, `mall_core` MySQL auto-discovery from `application-dev.yml` on workspace open + `[data-testid="db-scan-modal"]` Radar listing config source paths, SQLite `结构与索引 (Structure)` tab (`[data-testid="db-structure-view"]`), `MyBatis-Plus` `@TableName` codegen modal, and Visual Form Insert Row modal (`[data-testid="db-row-form-modal"]`).
 
+---
 
+## Layer 1 Extra Static Gates (`scripts/run-regression-suite.sh`)
+- **TC-005**: UI Decluttering Static Gate — ensures removed verbose banners and noisy cyberpunk `//` prefixes (`RECENT WORKSPACES //`, `AUXILIARY //`, `RUNTIME //`, `LOCAL BUILD //`, `REMOTE LATEST //`, `OUTLINE //`, `MERMAID DIAGRAM //`, `OPENAPI SWAGGER //`, `PREVIEW CONSOLE //`, `零外部依赖`, `diagnose & free busy dev ports`) never reappear in `frontend/src/`.
+- **TC-006**: Secret Hygiene Gate — ensures no hardcoded `vcp_*` Vercel token secrets appear anywhere in the repository.
 
+---
 
+## Layer 2B — Go `-race` Micro-Feature & Real TCP MySQL v10 Wire-Protocol Matrix (`backend/internal/server/micro_feature_matrix_test.go`, `mysql_wire_mock_test.go`)
+- **TC-201..TC-220** (MySQL Pro & DataGrip Parity — 20 subtests):
+  - **TC-201**: MySQL `mysql.Config` DSN with special-char password (`P@ss:w0rd/2026?x=1#bang!%`), `Asia/Shanghai` timezone, `utf8mb4`, `sslMode`, JDBC-only param stripping, and `InterpolateParams=true` over real TCP MySQL v10 wire mock.
+  - **TC-202**: Pre-save `POST /api/db/probe-databases` returning `databases`, `version`, and `latencyMs`.
+  - **TC-203**: SSH jump-host `TunnelFactory` routing (`sshEnabled`, `sshHost`, `sshPort`, `sshUser`).
+  - **TC-204**: Live MySQL `/api/db/schema`, `/api/db/columns`, `/api/db/ddl`, and `/api/db/table-meta` (`InnoDB`, indexes, FKs).
+  - **TC-205**: `GET /api/db/objects` (`views`, `routines`, `triggers`).
+  - **TC-206**: `POST /api/db/explain` critical `ALL` + `Using filesort` detection with Chinese optimization hints.
+  - **TC-207**: `GET /api/db/er-diagram` returning both physical FKs (`inferred=false`) and inferred `*_id` relations (`inferred=true`).
+  - **TC-208**: `GET /api/db/server-monitor` (`PROCESSLIST` + `VARIABLES` filter + `GLOBAL STATUS`) & `POST /api/db/kill-session` (`KILL QUERY 42`).
+  - **TC-209**: `POST /api/db/design-table` (`create` with `ENGINE=InnoDB`/`AUTO_INCREMENT`/unique index, `alter` add/drop column).
+  - **TC-210**: Quote/comment-aware SQL splitter & multi-statement `Results[]` tabs (`-- ;`, `'semi;colon'`).
+  - **TC-211**: Manual transactions (`begin` -> `INSERT` -> visible inside tx -> `rollback` -> gone -> `begin` -> `INSERT` -> `commit` -> persisted).
+  - **TC-212**: `Prod` environment mutation warning & destructive `DELETE` without `WHERE` safety guard.
+  - **TC-213**: SQL Dump (`CREATE TABLE` + `DROP IF EXISTS` + `INSERT INTO`) & Script Import round-trip.
+  - **TC-214**: Realistic Mock Test Data Generator (`count: 15`).
+  - **TC-215**: Row CRUD (`insert`/`update`/`delete` via `keys`) + `readOnly: true` write guard.
+  - **TC-216**: 4-format Data Export (`csv`, `json`, `markdown`, `sql`).
+  - **TC-217**: All 8 ORM/Entity Codegen targets (`java-jpa`, `java-mybatis-plus`, `mybatis-xml`, `java-record`, `python-sqlalchemy`, `python-pydantic`, `go-struct`, `typescript`).
+  - **TC-218**: Saved SQL Snippets CRUD (`/api/db/saved-queries`).
+  - **TC-219**: Compact schema summary for AI Copilot (`/api/db/schema-summary`).
+  - **TC-220**: Bidirectional URL sync & multi-format paste (YAML `${ENV:default}`, `.env`, MyBatis XML `&amp;`, `jdbc:p6spy:mysql://`, `mysql+pymysql://`, Redis, ES).
+- **TC-221..TC-238** (Core IDE Micro-Features — 18 subtests):
+  - **TC-221**: FS CRUD (`/api/fs/create`, `write`, `copy`, `rename`, `read`, `delete`).
+  - **TC-222**: `CRLF` / `LF` line-ending preservation.
+  - **TC-223**: Code formatter (`json`, `go`, `sql`).
+  - **TC-224**: Local History snapshots, labels & restore.
+  - **TC-225**: Scratch files lifecycle outside workspace Git tree.
+  - **TC-226**: Bookmarks CRUD lifecycle.
+  - **TC-227**: Global regex/case/glob grep & replace.
+  - **TC-228**: Search Everywhere ranking.
+  - **TC-229**: Symbol Outline, Definition, Implementations (`PayGateway#charge`) & Usages.
+  - **TC-230**: Project-wide atomic Rename Symbol refactoring.
+  - **TC-231**: Live JSON syntax diagnostics.
+  - **TC-232**: Git branch create (`checkout create:true`), compare & branch file diff.
+  - **TC-233**: Git stash `save`, list, files, diff & `pop`.
+  - **TC-234**: Git diff & blame inspection.
+  - **TC-235**: Git 3-way merge conflict detection (`ours`/`theirs`/`base`) & resolution.
+  - **TC-236**: Beyond Compare folder compare, L2R sync, text diff & hex viewer.
+  - **TC-237**: `.http` REST request executor, System Doctor & listening ports.
+  - **TC-238**: AI multi-file plan parse -> apply -> checkpoint rollback round-trip.
 
+---
 
-
+## Layer 3B — Real Desktop Electron Micro-Feature, MySQL Pro & Geometric Alignment E2E Suite (`tests/e2e_micro_feature_suite.js`, **57** cases; total **85/85** Electron E2E)
+- **TC-108..TC-117** (UI Decluttering & Geometric Alignment — 10 tests): Welcome clutter removal & uniform 2×2/3×2 card heights (±1.5px), MenuBar single-row no-overflow vertical alignment, Left/Right rail width uniformity & clean popover labels, all 8 top menus viewport containment, uniform `38px` modal headers & `Escape` dismissal, single-row non-wrapping `db-console-toolbar`, 3-tab `db-conn-modal` with 5 aligned engine pills (`MySQL` #1), single-row status bar, concise auxiliary empty states, Dark ↔ Light theme contrast toggle.
+- **TC-118..TC-142** (DBeaver-Beating MySQL & DataGrip Pro with live in-process Node TCP MySQL v10 wire server — 25 tests): Bidirectional JDBC URL ↔ form sync, SSH/SSL/EnvTag/Timezone/Charset controls, pre-save `刷新库` probe + latency `测试连接` + save, live MySQL schema tree with collapsible inline columns, DB switcher, Views/Routines/Triggers tabs, multi-tab SQL consoles, multi-statement multi-result-set tabs + log tab, manual transaction `BEGIN/ROLLBACK/COMMIT`, server-side `WHERE` bar + quick filter + sort, double-click inline cell edit committed to disk, cell right-click context menu, single-row pretty-JSON inspector drawer, Visual Table Designer DDL preview & `CREATE TABLE`, Visual `EXPLAIN` plan & Chinese index advisor, interactive SVG ER Diagram (physical + inferred dashed curves), Server Monitor (`PROCESSLIST` + filterable `VARIABLES`), 1-click Mock Data Generator, SQL Dump & Script Import modal, `Prod` environment safety confirmation dialog, 8-target ORM/Entity generator switcher, `.sql` file editor integration, SQL format & saved snippet bookmark, 4-format export button enablement, and table right-click context menu.
+- **TC-143..TC-164** (Full IDE Micro-Feature & Usability Matrix — 22 tests): Search Everywhere, Recent Files (`⌘E`), Split Editor Right menu action, tab dirty/save/close-unmodified, File Structure popup (`⌘F12`), Code Reformat & Local History modal, Bookmarks panel, Scratch SQL creation, Global Find & Replace panel, Rename Symbol dry-run integration, Find Usages bottom dock, Problems & TODO bottom tabs, Git Commit panel, Git Log graph dock, Git Blame toggle, 3-Way Conflict Resolver menu wiring, Beyond Compare suite, Maven/Run Config modal, Plugins/Doctor/Ecosystem API, 1-click Migrate IDE wizard, AI Visual Plan apply + checkpoint rollback, and Feature Matrix Hub.

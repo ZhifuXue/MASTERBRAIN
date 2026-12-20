@@ -1606,6 +1606,10 @@ func (m *Manager) SchemaSummaryForAI(id string) (string, error) {
 }
 
 func CheckSQLSafety(query string) SQLSafetyReport {
+	return CheckSQLSafetyWithEnv(query, "")
+}
+
+func CheckSQLSafetyWithEnv(query, envTag string) SQLSafetyReport {
 	// Strip comments for inspection
 	cleaned := regexp.MustCompile(`(?m)--.*$`).ReplaceAllString(query, "")
 	cleaned = regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(cleaned, "")
@@ -1616,10 +1620,10 @@ func CheckSQLSafety(query string) SQLSafetyReport {
 	if regexp.MustCompile(`\bTRUNCATE\s+TABLE\b`).MatchString(upper) {
 		return SQLSafetyReport{Dangerous: true, Reason: "Destructive TRUNCATE TABLE statement detected"}
 	}
-	if regexp.MustCompile(`^\s*DELETE\s+FROM\b`).MatchString(upper) && !strings.Contains(upper, "WHERE") {
+	if regexp.MustCompile(`(?im)\bDELETE\s+FROM\b`).MatchString(upper) && !strings.Contains(upper, "WHERE") {
 		return SQLSafetyReport{Dangerous: true, Reason: "DELETE without WHERE clause will erase every row"}
 	}
-	if regexp.MustCompile(`^\s*UPDATE\b`).MatchString(upper) && !strings.Contains(upper, "WHERE") {
+	if regexp.MustCompile(`(?im)^\s*UPDATE\b`).MatchString(upper) && !strings.Contains(upper, "WHERE") {
 		return SQLSafetyReport{Dangerous: true, Reason: "UPDATE without WHERE clause will modify every row"}
 	}
 	if regexp.MustCompile(`\b(FLUSHALL|FLUSHDB)\b`).MatchString(upper) {
@@ -1627,6 +1631,11 @@ func CheckSQLSafety(query string) SQLSafetyReport {
 	}
 	if regexp.MustCompile(`(?m)^\s*DELETE\s+/[^\s]+`).MatchString(upper) {
 		return SQLSafetyReport{Dangerous: true, Reason: "Destructive Elasticsearch DELETE request detected"}
+	}
+	if strings.EqualFold(strings.TrimSpace(envTag), "prod") {
+		if regexp.MustCompile(`(?im)(?:^|;)\s*(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP|TRUNCATE|REPLACE)\b`).MatchString(upper) {
+			return SQLSafetyReport{Dangerous: true, Reason: "生产环境 (PROD) 写操作保护：请确认本次变更 SQL"}
+		}
 	}
 	return SQLSafetyReport{Dangerous: false}
 }

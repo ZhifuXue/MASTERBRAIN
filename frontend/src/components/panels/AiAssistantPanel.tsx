@@ -911,21 +911,21 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               }
             }}
           >
-            <optgroup label="本机 AI 桌面端 / CLI (Claude / Codex / Antigravity 免 Key)">
+            <optgroup label="桌面端 / CLI (Claude / Codex / Antigravity)">
               {cliProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.detected ? '● ' : '○ '}{p.name}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="云端旗舰大模型 (Anthropic / OpenAI / Gemini / DeepSeek / 豆包 / MiniMax / 千问 / Kimi / GLM / 硅基流动 / OpenRouter)">
+            <optgroup label="云端模型">
               {cloudProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.detected ? '● ' : '○ '}{p.name}
                 </option>
               ))}
             </optgroup>
-            <optgroup label="本机离线模型服务 (Ollama / LM Studio 免 Key)">
+            <optgroup label="本地离线模型">
               {localProviders.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.detected ? '● ' : '○ '}{p.name}
@@ -1680,84 +1680,65 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               </div>
             ) : (
               <div style={{
-                padding: 11, borderRadius: 10, border: '1px solid var(--border)',
-                background: 'linear-gradient(155deg, rgba(59,124,246,0.08) 0%, rgba(79,192,207,0.02) 100%)',
-                display: 'flex', flexDirection: 'column', gap: 6,
+                padding: '9px 11px', borderRadius: 8, border: '1px solid var(--border)',
+                background: 'var(--bg-panel-alt)',
+                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Sparkles size={13.5} color="var(--accent-text)" />
-                    <div style={{ fontSize: 12, fontWeight: 600 }}>{currentProvider.name}</div>
-                  </div>
-                  <span className={`pill ${currentProvider.detected ? 'pill-green' : 'pill-orange'}`}>
-                    {authBadgeLabel(currentProvider)}
-                  </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                  <Sparkles size={13} color="var(--accent-text)" style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: 12, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{currentProvider.name}</span>
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                  支持<b>多文件红绿 Diff 可视化审查</b>、一键应用与检查点回滚；在编辑器中按 <span className="kbd">{fmtShortcut('⌘I')}</span> 可呼出光标处内联改写条。
-                </div>
+                <span className={`pill ${currentProvider.detected ? 'pill-green' : 'pill-orange'}`} style={{ flexShrink: 0 }}>
+                  {authBadgeLabel(currentProvider)}
+                </span>
               </div>
             )}
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
               <button
-                className="welcome-tile"
-                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="cyber-suite-btn"
+                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
                 disabled={!activeFile}
                 onClick={() => onTriggerInlineEdit?.()}
               >
-                <Wand2 size={13.5} color="var(--accent-text)" style={{ flexShrink: 0 }} />
-                <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>内联改写 {fmtShortcut('⌘I')}</div>
-                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>光标处实时 Diff</div>
-                </div>
+                <Wand2 size={13} color="var(--accent-text)" />
+                <span>内联改写 {fmtShortcut('⌘I')}</span>
               </button>
               <button
-                className="welcome-tile"
-                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="cyber-suite-btn"
+                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
                 disabled={!activeFile}
                 onClick={() => sendPrompt('重构当前文件代码，提升清晰度与性能，并以完整文件代码块输出以便逐块可视化审查。', 'visual-edit')}
               >
-                <Layers size={13.5} color="var(--cyan)" style={{ flexShrink: 0 }} />
-                <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>可视化重构</div>
-                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>逐块采纳/拒绝</div>
-                </div>
+                <Layers size={13} color="var(--cyan)" />
+                <span>代码重构</span>
               </button>
               <button
-                className="welcome-tile"
-                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="cyber-suite-btn"
+                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
                 disabled={!activeFile}
                 onClick={() => sendPrompt('排查当前文件的潜在 Bug、空指针与边界问题，并给出可直接应用的可视化修复代码。', 'visual-edit')}
               >
-                <Bug size={13.5} color="var(--orange)" style={{ flexShrink: 0 }} />
-                <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>排查修复 Bug</div>
-                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>生成补丁预览</div>
-                </div>
+                <Bug size={13} color="var(--orange)" />
+                <span>排查 Bug</span>
               </button>
               <button
-                className="welcome-tile"
-                style={{ padding: '8px 9px', gap: 7, opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="cyber-suite-btn"
+                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
                 disabled={!activeFile}
                 onClick={() => sendPrompt('为当前文件编写完整的单元测试文件（使用准确的新建测试文件路径输出代码块）。', 'visual-edit')}
               >
-                <TestTube2 size={13.5} color="var(--green-bright)" style={{ flexShrink: 0 }} />
-                <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>生成单元测试</div>
-                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>一键新建并预览</div>
-                </div>
+                <TestTube2 size={13} color="var(--green-bright)" />
+                <span>生成单测</span>
               </button>
               <button
-                className="welcome-tile"
-                style={{ padding: '8px 9px', gap: 7, gridColumn: '1 / -1', opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="cyber-suite-btn"
+                style={{ gridColumn: '1 / -1', justifyContent: 'center', opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
                 disabled={!activeFile}
                 onClick={() => sendPrompt('清晰拆解这个文件的核心架构、数据流与关键函数逻辑。', 'explain')}
               >
-                <BookOpen size={13.5} color="var(--accent-text)" style={{ flexShrink: 0 }} />
-                <div>
-                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>解读当前文件架构与核心逻辑</div>
-                </div>
+                <BookOpen size={13} color="var(--accent-text)" />
+                <span>解释当前文件</span>
               </button>
             </div>
           </div>

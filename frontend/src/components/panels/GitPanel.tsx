@@ -988,10 +988,10 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
               </button>
             </div>
 
-            <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.45, background: 'var(--bg-editor)', padding: '5px 7px', borderRadius: 6, border: '1px solid var(--border)' }}>
+            <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.4, background: 'var(--bg-editor)', padding: '4px 7px', borderRadius: 5, border: '1px solid var(--border)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
               {commitBridge?.devHelperDetected || commitBridge?.joyCodeDetected
-                ? `✓ 已检测到 ${[commitBridge.devHelperDetected ? 'JD DevHelper' : '', commitBridge.joyCodeDetected ? 'JoyCode' : ''].filter(Boolean).join(' / ')} 插件，已原生接管提交规范${commitBridge.gatewayBaseUrl && commitBridge.gatewayHasKey ? '并自动同步网关' : ''}。`
-                : '● 已内置兼容京东 DevHelper / JoyCode 中文提交模板；安装或导入对应插件后可自动同步其 AI 网关与 Prompt。'}
+                ? `已接入 ${[commitBridge.devHelperDetected ? 'JD DevHelper' : '', commitBridge.joyCodeDetected ? 'JoyCode' : ''].filter(Boolean).join(' / ')}`
+                : 'DevHelper / JoyCode 提交规范已就绪'}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>

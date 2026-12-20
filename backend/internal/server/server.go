@@ -198,6 +198,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/db/databases", s.handleDBDatabases)
 	mux.HandleFunc("/api/db/switch-database", s.handleDBSwitchDatabase)
 	mux.HandleFunc("/api/db/table-meta", s.handleDBTableMeta)
+	mux.HandleFunc("/api/db/build-url", s.handleDBBuildURL)
+	mux.HandleFunc("/api/db/probe-databases", s.handleDBProbeDatabases)
+	mux.HandleFunc("/api/db/tx", s.handleDBTx)
+	mux.HandleFunc("/api/db/objects", s.handleDBObjects)
+	mux.HandleFunc("/api/db/design-table", s.handleDBDesignTable)
+	mux.HandleFunc("/api/db/explain", s.handleDBExplain)
+	mux.HandleFunc("/api/db/er-diagram", s.handleDBERDiagram)
+	mux.HandleFunc("/api/db/server-monitor", s.handleDBServerMonitor)
+	mux.HandleFunc("/api/db/kill-session", s.handleDBKillSession)
+	mux.HandleFunc("/api/db/dump", s.handleDBDump)
+	mux.HandleFunc("/api/db/import-sql", s.handleDBImportSQL)
+	mux.HandleFunc("/api/db/generate-mock", s.handleDBGenerateMock)
 	mux.HandleFunc("/api/db/generate-code", s.handleDBGenerateCode)
 	mux.HandleFunc("/api/db/saved-queries", s.handleDBSavedQueries)
 	mux.HandleFunc("/api/db/schema-summary", s.handleDBSchemaSummary)
@@ -1623,12 +1635,12 @@ func (s *Server) handleDBTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
-	info, err := s.DB.TestConnection(cfg)
+	info, latencyMs, err := s.DB.TestConnectionWithLatency(cfg)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, map[string]string{"version": info})
+	writeJSON(w, map[string]interface{}{"ok": true, "version": info, "latencyMs": latencyMs})
 }
 
 func (s *Server) handleDBSchema(w http.ResponseWriter, r *http.Request) {
@@ -2937,15 +2949,230 @@ func (s *Server) handleDBSchemaSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"summary": summary, "connectionId": id})
 }
 
-func (s *Server) handleDBCheckSafety(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDBBuildURL(w http.ResponseWriter, r *http.Request) {
+	var cfg db.ConnectionConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"url": db.BuildCanonicalURL(cfg)})
+}
+
+func (s *Server) handleDBProbeDatabases(w http.ResponseWriter, r *http.Request) {
+	var cfg db.ConnectionConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	dbs, ver, latencyMs, err := s.DB.ProbeDatabases(cfg)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{
+		"ok":        true,
+		"databases": dbs,
+		"version":   ver,
+		"latencyMs": latencyMs,
+	})
+}
+
+func (s *Server) handleDBTx(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Query string `json:"query"`
+		ConnectionID string `json:"connectionId"`
+		Action       string `json:"action"` // "status" | "begin" | "commit" | "rollback"
+	}
+	if r.Method == http.MethodGet {
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		writeJSON(w, map[string]interface{}{"inTransaction": s.DB.HasActiveTx(id)})
+		return
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, db.CheckSQLSafety(body.Query))
+	var err error
+	switch strings.ToLower(strings.TrimSpace(body.Action)) {
+	case "begin":
+		err = s.DB.BeginTx(body.ConnectionID)
+	case "commit":
+		err = s.DB.CommitTx(body.ConnectionID)
+	case "rollback":
+		err = s.DB.RollbackTx(body.ConnectionID)
+	case "status", "":
+	default:
+		writeError(w, 400, "unknown tx action: "+body.Action)
+		return
+	}
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "inTransaction": s.DB.HasActiveTx(body.ConnectionID)})
+}
+
+func (s *Server) handleDBObjects(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	schema := strings.TrimSpace(r.URL.Query().Get("schema"))
+	if id == "" {
+		writeError(w, 400, "connection id is required")
+		return
+	}
+	rep, err := s.DB.ListDBObjects(id, schema)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleDBDesignTable(w http.ResponseWriter, r *http.Request) {
+	var req db.TableDesignRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	ddl, err := s.DB.DesignTable(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "ddl": ddl, "executed": req.Execute})
+}
+
+func (s *Server) handleDBExplain(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		Query        string `json:"query"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	rep, err := s.DB.AnalyzeExplain(body.ConnectionID, body.Query)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleDBERDiagram(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeError(w, 400, "connection id is required")
+		return
+	}
+	diag, err := s.DB.BuildERDiagram(id)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, diag)
+}
+
+func (s *Server) handleDBServerMonitor(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	filter := strings.TrimSpace(r.URL.Query().Get("filter"))
+	if id == "" {
+		writeError(w, 400, "connection id is required")
+		return
+	}
+	rep, err := s.DB.GetServerMonitor(id, filter)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleDBKillSession(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		PID          int64  `json:"pid"`
+		QueryOnly    bool   `json:"queryOnly"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	if err := s.DB.KillSession(body.ConnectionID, body.PID, body.QueryOnly); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleDBDump(w http.ResponseWriter, r *http.Request) {
+	var req db.DumpRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	sqlText, err := s.DB.DumpSQL(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"sql": sqlText})
+}
+
+func (s *Server) handleDBImportSQL(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		Script       string `json:"script"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	execCount, aff, err := s.DB.ImportSQL(body.ConnectionID, body.Script)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "executed": execCount, "affectedRows": aff})
+}
+
+func (s *Server) handleDBGenerateMock(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		Schema       string `json:"schema"`
+		Table        string `json:"table"`
+		Count        int    `json:"count"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	inserted, err := s.DB.GenerateMockData(body.ConnectionID, body.Schema, body.Table, body.Count)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]interface{}{"ok": true, "inserted": inserted})
+}
+
+func (s *Server) handleDBCheckSafety(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query        string `json:"query"`
+		ConnectionID string `json:"connectionId"`
+		EnvTag       string `json:"envTag"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	envTag := strings.TrimSpace(body.EnvTag)
+	if envTag == "" && body.ConnectionID != "" {
+		for _, c := range s.DB.ListConnections() {
+			if c.ID == body.ConnectionID {
+				envTag = c.EnvTag
+				break
+			}
+		}
+	}
+	writeJSON(w, db.CheckSQLSafetyWithEnv(body.Query, envTag))
 }
 
 func (s *Server) handleSymbolsUsages(w http.ResponseWriter, r *http.Request) {

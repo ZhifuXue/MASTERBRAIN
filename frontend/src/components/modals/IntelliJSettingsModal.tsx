@@ -323,13 +323,8 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
             {/* ==================== MAVEN ==================== */}
             {activeNode === 'maven' && (
               <>
-                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
-                  <div>
-                    <div style={{ fontSize: 14, fontWeight: 700 }}>Build, Execution, Deployment › Build Tools › Maven</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
-                      配置 Maven 安装目录、<code className="mono">settings.xml</code> 配置文件与本地依赖仓库路径，运行 Maven 构建时自动注入 <code className="mono">-s</code> 与 <code className="mono">-Dmaven.repo.local</code>。
-                    </div>
-                  </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <div style={{ fontSize: 13.5, fontWeight: 600 }}>Build Tools › Maven</div>
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -856,14 +851,14 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>超轻量内存引擎 (&lt;100MB 架构优化已开启)</div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>内存管理</div>
                     <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-                      Go 原生内核软上限 48MB + Monaco/XTerm 按需懒加载 + 单进程 GPU 共享内存回收
+                      按需加载内核 · 目标常驻 &lt;100MB
                     </div>
                   </div>
                   {onTrimMemory && (
                     <button type="button" className="btn btn-sm" onClick={onTrimMemory}>
-                      <Cpu size={12} color="var(--green-bright)" /> 立即释放空闲内存 (GC)
+                      <Cpu size={12} color="var(--green-bright)" /> 释放内存
                     </button>
                   )}
                 </div>
