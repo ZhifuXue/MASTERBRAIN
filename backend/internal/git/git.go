@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -81,7 +82,7 @@ type StatusReport struct {
 	Upstream        string        `json:"upstream"`
 	Ahead           int           `json:"ahead"`
 	Behind          int           `json:"behind"`
-	InProgressState string        `json:"inProgressState"` // "", "MERGE", "REBASE", "CHERRY-PICK"
+	InProgressState string        `json:"inProgressState"` // "", "MERGE", "REBASE", "CHERRY-PICK", "REVERT"
 	MergeMessage    string        `json:"mergeMessage,omitempty"`
 	ConflictCount   int           `json:"conflictCount"`
 	Files           []FileStatus  `json:"files"`
@@ -420,36 +421,185 @@ func (e *Engine) Unstage(dir string, paths []string) error {
 	return nil
 }
 
+func safeJoinInsideRepo(root, rel string) (string, error) {
+	cleanRel := filepath.ToSlash(strings.TrimSpace(rel))
+	if cleanRel == "" || strings.HasPrefix(cleanRel, "/") || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("invalid repo-relative path: %s", rel)
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	if evalRoot, err := filepath.EvalSymlinks(absRoot); err == nil {
+		absRoot = evalRoot
+	}
+	joined := filepath.Clean(filepath.Join(absRoot, filepath.FromSlash(cleanRel)))
+	relCheck, err := filepath.Rel(absRoot, joined)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("path escapes repository root: %s", rel)
+	}
+	return joined, nil
+}
+
+func (e *Engine) hasValidHead(root string) bool {
+	_, _, err := e.run(nil, root, "", "rev-parse", "--verify", "--quiet", "HEAD")
+	return err == nil
+}
+
+func (e *Engine) pathExistsInHead(root, rel string) bool {
+	_, _, err := e.run(nil, root, "", "cat-file", "-e", "HEAD:"+filepath.ToSlash(rel))
+	return err == nil
+}
+
 func (e *Engine) Discard(dir string, paths []string) error {
-	for _, p := range paths {
-		// Check if untracked
-		out, _, _ := e.run(nil, dir, "", "ls-files", "--error-unmatch", "--", p)
-		if strings.TrimSpace(out) == "" {
-			_ = os.RemoveAll(filepath.Join(dir, p))
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return errors.New("not a git repository")
+	}
+	hasHead := e.hasValidHead(root)
+	statusByPath := map[string]FileStatus{}
+	if st, err := e.statusSingleRepo(root); err == nil && st != nil {
+		for _, f := range st.Files {
+			statusByPath[filepath.ToSlash(f.Path)] = f
+		}
+	}
+	for _, rawP := range paths {
+		p := filepath.ToSlash(strings.TrimSpace(rawP))
+		if p == "" {
 			continue
 		}
-		_, stderr, err := e.run(nil, dir, "", "checkout", "--", p)
+		absTarget, err := safeJoinInsideRepo(root, p)
 		if err != nil {
+			return err
+		}
+		f, hasStatus := statusByPath[p]
+		// 1. Untracked (??) -> remove from disk safely
+		if hasStatus && f.Status == "untracked" {
+			if err := os.RemoveAll(absTarget); err != nil {
+				return err
+			}
+			continue
+		}
+		// 2. Renamed (R / RM) -> unstage both sides, remove new path, restore orig path from HEAD
+		if hasStatus && f.OrigPath != "" {
+			orig := filepath.ToSlash(f.OrigPath)
+			if hasHead {
+				_, _, _ = e.run(nil, root, "", "reset", "HEAD", "--", orig, p)
+			} else {
+				_, _, _ = e.run(nil, root, "", "rm", "--cached", "-f", "--", p)
+			}
+			_ = os.RemoveAll(absTarget)
+			if hasHead && e.pathExistsInHead(root, orig) {
+				if _, stderr, err := e.run(nil, root, "", "checkout", "HEAD", "--", orig); err != nil {
+					return errors.New(strings.TrimSpace(stderr))
+				}
+			}
+			continue
+		}
+		// 3. Newly staged file not in HEAD (A / AM) -> unstage back to untracked WITHOUT deleting user's new code
+		if !hasHead || !e.pathExistsInHead(root, p) {
+			if _, stderr, err := e.run(nil, root, "", "rm", "--cached", "-f", "--", p); err != nil {
+				// Fallback if already unstaged/untracked
+				if hasStatus {
+					return errors.New(strings.TrimSpace(stderr))
+				}
+			}
+			continue
+		}
+		// 4. Tracked in HEAD (M, MM, D, AD, UU, etc.) -> restore BOTH index and working tree to HEAD
+		_, _, _ = e.run(nil, root, "", "reset", "HEAD", "--", p)
+		if _, stderr, err := e.run(nil, root, "", "checkout", "HEAD", "--", p); err != nil {
 			return errors.New(strings.TrimSpace(stderr))
 		}
 	}
 	return nil
 }
 
-func (e *Engine) Commit(dir, message string, amend bool, stageAll bool) (string, error) {
+func (e *Engine) Commit(dir, message string, amend bool, stageAll bool, paths []string) (string, error) {
 	if strings.TrimSpace(message) == "" {
 		return "", errors.New("commit message cannot be empty")
 	}
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return "", errors.New("not a git repository")
+	}
+	st, _ := e.statusSingleRepo(root)
+	inProg := ""
+	statusByPath := map[string]FileStatus{}
+	if st != nil {
+		inProg = st.InProgressState
+		for _, f := range st.Files {
+			statusByPath[filepath.ToSlash(f.Path)] = f
+		}
+	}
+
+	// Deduplicate requested commit paths and include OrigPath for renamed files
+	seen := map[string]bool{}
+	var commitPaths []string
+	addCommitPath := func(raw string) {
+		p := filepath.ToSlash(strings.TrimSpace(raw))
+		if p != "" && !seen[p] {
+			seen[p] = true
+			commitPaths = append(commitPaths, p)
+		}
+	}
+	for _, raw := range paths {
+		p := filepath.ToSlash(strings.TrimSpace(raw))
+		if p == "" {
+			continue
+		}
+		addCommitPath(p)
+		if f, exists := statusByPath[p]; exists && f.OrigPath != "" {
+			addCommitPath(f.OrigPath)
+		}
+	}
+
+	if len(commitPaths) > 0 {
+		stageArgs := append([]string{"add", "-A", "--"}, commitPaths...)
+		if _, stderr, err := e.run(nil, root, "", stageArgs...); err != nil {
+			return "", errors.New(strings.TrimSpace(stderr))
+		}
+		// Git forbids --only while concluding a MERGE or CHERRY-PICK commit
+		if inProg == "MERGE" || inProg == "CHERRY-PICK" || inProg == "REVERT" {
+			args := []string{"commit", "-m", message}
+			if amend {
+				args = append(args, "--amend")
+			}
+			out, stderr, err := e.run(nil, root, "", args...)
+			if err != nil {
+				return "", errors.New(strings.TrimSpace(stderr + "\n" + out))
+			}
+			return strings.TrimSpace(out), nil
+		}
+		args := []string{"commit", "-m", message}
+		if amend {
+			args = append(args, "--amend")
+		}
+		args = append(args, "--only", "--")
+		args = append(args, commitPaths...)
+		out, stderr, err := e.run(nil, root, "", args...)
+		if err != nil {
+			return "", errors.New(strings.TrimSpace(stderr + "\n" + out))
+		}
+		return strings.TrimSpace(out), nil
+	}
+
 	if stageAll {
-		if err := e.Stage(dir, nil); err != nil {
+		if err := e.Stage(root, nil); err != nil {
 			return "", err
+		}
+	}
+	if !amend && inProg == "" {
+		stagedOut, _, _ := e.run(nil, root, "", "diff", "--cached", "--name-only")
+		if strings.TrimSpace(stagedOut) == "" {
+			return "", errors.New("请至少勾选一个要提交的文件")
 		}
 	}
 	args := []string{"commit", "-m", message}
 	if amend {
 		args = append(args, "--amend")
 	}
-	out, stderr, err := e.run(nil, dir, "", args...)
+	out, stderr, err := e.run(nil, root, "", args...)
 	if err != nil {
 		return "", errors.New(strings.TrimSpace(stderr + "\n" + out))
 	}
@@ -457,15 +607,24 @@ func (e *Engine) Commit(dir, message string, amend bool, stageAll bool) (string,
 }
 
 func (e *Engine) ApplyHunkPatch(dir, patch string, reverse bool) error {
-	args := []string{"apply", "--cached", "--unidiff-zero", "-"}
+	if patch != "" && !strings.HasSuffix(patch, "\n") {
+		patch += "\n"
+	}
+	baseArgs := []string{"apply", "--cached", "--unidiff-zero", "--whitespace=nowarn"}
 	if reverse {
-		args = []string{"apply", "--cached", "--reverse", "--unidiff-zero", "-"}
+		baseArgs = append(baseArgs, "--reverse")
 	}
-	_, stderr, err := e.run(nil, dir, patch, args...)
-	if err != nil {
-		return errors.New(strings.TrimSpace(stderr))
+	_, stderr, err := e.run(nil, dir, patch, append(baseArgs, "-")...)
+	if err == nil {
+		return nil
 	}
-	return nil
+	// Fallback for Windows CRLF repos or context line-ending mismatch
+	normPatch := strings.ReplaceAll(patch, "\r\n", "\n")
+	if _, stderr2, err2 := e.run(nil, dir, normPatch, append(append([]string{}, baseArgs...), "--ignore-space-change", "--recount", "-")...); err2 == nil {
+		return nil
+	} else {
+		return errors.New(strings.TrimSpace(stderr + " " + stderr2))
+	}
 }
 
 func (e *Engine) ShowFileAtRef(dir, ref, relPath string) (string, error) {
@@ -653,8 +812,31 @@ func (e *Engine) FullWorkingDiff(dir string, stagedOnly bool) (string, error) {
 	return e.FullWorkingDiffForPaths(dir, stagedOnly, nil, false)
 }
 
+func isLowSignalDiffFile(p string) bool {
+	low := strings.ToLower(filepath.ToSlash(p))
+	base := filepath.Base(low)
+	switch base {
+	case "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "cargo.lock", "poetry.lock", "composer.lock", "gemfile.lock", "pipfile.lock":
+		return true
+	}
+	return strings.HasSuffix(low, ".min.js") || strings.HasSuffix(low, ".min.css") || strings.HasSuffix(low, ".map")
+}
+
+func truncateAtLineBoundary(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := strings.LastIndexByte(s[:maxBytes], '\n')
+	if cut <= 0 || cut < maxBytes/2 {
+		cut = maxBytes
+	}
+	return s[:cut] + "\n... [file diff truncated]\n"
+}
+
 // FullWorkingDiffForPaths builds a unified diff scoped to `paths` (if provided) and automatically
 // synthesizes unified new-file diffs for checked or unversioned (untracked) files.
+// Always prepends a full Changed Files Manifest and applies a fair per-file budget so large
+// lockfiles or generated files never starve remaining source files.
 func (e *Engine) FullWorkingDiffForPaths(dir string, stagedOnly bool, paths []string, includeUntracked bool) (string, error) {
 	root, ok := e.RepoRoot(dir)
 	if !ok {
@@ -662,93 +844,162 @@ func (e *Engine) FullWorkingDiffForPaths(dir string, stagedOnly bool, paths []st
 	}
 
 	const maxTotalBytes = 64 * 1024
+	statusByPath := map[string]FileStatus{}
+	var allStatusFiles []FileStatus
+	if st, err := e.statusSingleRepo(root); err == nil && st != nil {
+		allStatusFiles = st.Files
+		for _, f := range st.Files {
+			statusByPath[filepath.ToSlash(f.Path)] = f
+		}
+	}
+
+	// Build deduplicated target file list
+	var ordered []string
+	seen := map[string]bool{}
+	addTarget := func(raw string) {
+		p := filepath.ToSlash(strings.TrimSpace(raw))
+		if p != "" && !seen[p] {
+			seen[p] = true
+			ordered = append(ordered, p)
+		}
+	}
+	if len(paths) > 0 {
+		for _, p := range paths {
+			addTarget(p)
+		}
+	} else {
+		for _, f := range allStatusFiles {
+			if stagedOnly && !f.Staged {
+				continue
+			}
+			if !includeUntracked && f.Status == "untracked" {
+				continue
+			}
+			addTarget(f.Path)
+		}
+	}
+
+	// Partition primary source/doc/config files ahead of low-signal lock/minified files
+	var primary, lowSignal []string
+	for _, p := range ordered {
+		if isLowSignalDiffFile(p) {
+			lowSignal = append(lowSignal, p)
+		} else {
+			primary = append(primary, p)
+		}
+	}
+	prioritized := append(primary, lowSignal...)
+
 	var sb strings.Builder
-	appendSection := func(chunk string) {
+	if len(prioritized) > 0 {
+		sb.WriteString("=== Changed Files Manifest ===\n")
+		for _, p := range prioritized {
+			label := "modified"
+			if f, ok := statusByPath[p]; ok && f.Status != "" {
+				label = f.Status
+				if f.OrigPath != "" {
+					p = fmt.Sprintf("%s -> %s", f.OrigPath, f.Path)
+				}
+			}
+			sb.WriteString(fmt.Sprintf("%s\t%s\n", label, p))
+		}
+		sb.WriteString("\n")
+	}
+
+	primaryCount := len(primary)
+	if primaryCount == 0 {
+		primaryCount = len(prioritized)
+	}
+	if primaryCount == 0 {
+		primaryCount = 1
+	}
+	perFileCap := (maxTotalBytes - sb.Len()) / primaryCount
+	if perFileCap > 18000 {
+		perFileCap = 18000
+	}
+	if perFileCap < 4500 {
+		perFileCap = 4500
+	}
+
+	appendSection := func(chunk string, fileCap int) {
 		chunk = strings.TrimSpace(chunk)
 		if chunk == "" || sb.Len() >= maxTotalBytes {
 			return
 		}
+		if fileCap > 0 && len(chunk) > fileCap {
+			chunk = truncateAtLineBoundary(chunk, fileCap)
+		}
+		rem := maxTotalBytes - sb.Len() - 2
+		if rem <= 128 {
+			return
+		}
+		if len(chunk) > rem {
+			chunk = truncateAtLineBoundary(chunk, rem)
+		}
 		if sb.Len() > 0 {
 			sb.WriteString("\n")
-		}
-		rem := maxTotalBytes - sb.Len()
-		if len(chunk) > rem {
-			chunk = chunk[:rem] + "\n... (diff truncated)\n"
 		}
 		sb.WriteString(chunk)
 		sb.WriteString("\n")
 	}
 
-	// Case 1: Specific checked paths selected in IntelliJ Commit panel
-	if len(paths) > 0 {
-		seen := map[string]bool{}
-		for _, raw := range paths {
-			p := filepath.ToSlash(strings.TrimSpace(raw))
-			if p == "" || seen[p] {
-				continue
-			}
-			seen[p] = true
+	if len(prioritized) == 0 {
+		return "", nil
+	}
 
-			var gotAny bool
-			if stagedOut, _, err := e.run(nil, root, "", "diff", "--cached", "--", p); err == nil && strings.TrimSpace(stagedOut) != "" {
-				appendSection(stagedOut)
+	for _, p := range prioritized {
+		if sb.Len() >= maxTotalBytes-128 {
+			break
+		}
+		capForThis := perFileCap
+		if isLowSignalDiffFile(p) {
+			capForThis = 1800
+		}
+		var combinedFileDiff strings.Builder
+		var gotAny bool
+		if stagedOut, _, err := e.run(nil, root, "", "diff", "--cached", "--", p); err == nil && strings.TrimSpace(stagedOut) != "" {
+			combinedFileDiff.WriteString(strings.TrimSpace(stagedOut))
+			combinedFileDiff.WriteString("\n")
+			gotAny = true
+		}
+		if !stagedOnly {
+			if workOut, _, err := e.run(nil, root, "", "diff", "--", p); err == nil && strings.TrimSpace(workOut) != "" {
+				combinedFileDiff.WriteString(strings.TrimSpace(workOut))
+				combinedFileDiff.WriteString("\n")
 				gotAny = true
 			}
-			if !stagedOnly {
-				if workOut, _, err := e.run(nil, root, "", "diff", "--", p); err == nil && strings.TrimSpace(workOut) != "" {
-					appendSection(workOut)
-					gotAny = true
+		}
+		if !gotAny {
+			f, inStatus := statusByPath[p]
+			if (inStatus && f.Status == "untracked") || (!inStatus && len(paths) > 0 && !e.pathExistsInHead(root, p)) {
+				synCap := capForThis
+				if synCap > 20*1024 {
+					synCap = 20 * 1024
+				}
+				if syn := synthesizeUntrackedDiff(root, p, synCap); syn != "" {
+					combinedFileDiff.WriteString(syn)
 				}
 			}
-			if !gotAny {
-				// Untracked / unversioned file (or brand-new file not yet staged)
-				if syn := synthesizeUntrackedDiff(root, p, 20*1024); syn != "" {
-					appendSection(syn)
-				}
-			}
 		}
-		return sb.String(), nil
-	}
-
-	// Case 2: Whole working tree / index diff
-	if stagedOnly {
-		out, _, err := e.run(nil, root, "", "diff", "--cached")
-		if err != nil {
-			return "", err
-		}
-		appendSection(out)
-	} else {
-		if stagedOut, _, err := e.run(nil, root, "", "diff", "--cached"); err == nil && strings.TrimSpace(stagedOut) != "" {
-			appendSection(stagedOut)
-		}
-		if workOut, _, err := e.run(nil, root, "", "diff"); err == nil && strings.TrimSpace(workOut) != "" {
-			appendSection(workOut)
-		}
-	}
-
-	if includeUntracked && sb.Len() < maxTotalBytes {
-		if stOut, _, err := e.run(nil, root, "", "status", "--porcelain=v1", "-uall"); err == nil {
-			count := 0
-			for _, line := range strings.Split(stOut, "\n") {
-				if !strings.HasPrefix(line, "?? ") {
-					continue
-				}
-				rel := strings.Trim(strings.TrimSpace(line[3:]), `"`)
-				if rel == "" {
-					continue
-				}
-				if syn := synthesizeUntrackedDiff(root, rel, 16*1024); syn != "" {
-					appendSection(syn)
-					count++
-					if count >= 20 || sb.Len() >= maxTotalBytes {
-						break
-					}
-				}
-			}
+		if combinedFileDiff.Len() > 0 {
+			appendSection(combinedFileDiff.String(), capForThis)
 		}
 	}
 
 	return sb.String(), nil
+}
+
+var (
+	reDiffHunkFunc = regexp.MustCompile(`@@[^@]+@@\s*(?:func\s+(?:\([^)]+\)\s*)?|(?:export\s+)?(?:async\s+)?function\s+|def\s+|class\s+|interface\s+|type\s+|(?:public|private|protected)\s+(?:static\s+|final\s+|abstract\s+|synchronized\s+)*[\w<>\[\],?\s]+\s+)([A-Za-z_][A-Za-z0-9_]*)`)
+	reDiffAddedSym = regexp.MustCompile(`^\+\s*(?:func\s+(?:\([^)]+\)\s*)?|(?:export\s+)?(?:async\s+)?function\s+|def\s+|class\s+|interface\s+|struct\s+|(?:public|private|protected)\s+(?:static\s+|final\s+|abstract\s+|synchronized\s+)*(?:class|interface|enum|record|[\w<>\[\],?]+)\s+)([A-Za-z_][A-Za-z0-9_]*)\b`)
+)
+
+func isIgnoredCommitSymbol(name string) bool {
+	switch strings.ToLower(name) {
+	case "", "if", "for", "while", "switch", "return", "new", "var", "let", "const", "true", "false", "null", "nil", "void", "main", "init", "string", "int", "bool", "error", "err", "override", "class", "interface", "public", "private", "protected", "static", "final":
+		return true
+	}
+	return len(name) < 3
 }
 
 // DraftConventionalCommitMessage generates a high-signal Conventional Commit message directly from
@@ -770,8 +1021,60 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 	addedFiles := map[string]bool{}
 	deletedFiles := map[string]bool{}
 	headingsByFile := map[string]string{}
+	symbolsByFile := map[string][]string{}
+	seenSymGlobal := map[string]bool{}
+	var topSymbols []string
+	recordSym := func(file, sym string) {
+		if isIgnoredCommitSymbol(sym) {
+			return
+		}
+		if file != "" {
+			list := symbolsByFile[file]
+			dup := false
+			for _, x := range list {
+				if x == sym {
+					dup = true
+					break
+				}
+			}
+			if !dup && len(list) < 3 {
+				symbolsByFile[file] = append(list, sym)
+			}
+		}
+		if !seenSymGlobal[sym] && len(topSymbols) < 4 {
+			seenSymGlobal[sym] = true
+			topSymbols = append(topSymbols, sym)
+		}
+	}
+
 	curFile := ""
+	inManifest := false
 	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "=== Changed Files Manifest ===") {
+			inManifest = true
+			continue
+		}
+		if inManifest {
+			if strings.TrimSpace(line) == "" {
+				inManifest = false
+				continue
+			}
+			if parts := strings.SplitN(line, "\t", 2); len(parts) == 2 {
+				statusLabel := strings.TrimSpace(parts[0])
+				p := strings.TrimSpace(parts[1])
+				if strings.Contains(p, " -> ") {
+					sp := strings.SplitN(p, " -> ", 2)
+					p = strings.TrimSpace(sp[1])
+				}
+				addFile(p)
+				if statusLabel == "added" || statusLabel == "untracked" {
+					addedFiles[p] = true
+				} else if statusLabel == "deleted" {
+					deletedFiles[p] = true
+				}
+			}
+			continue
+		}
 		if strings.HasPrefix(line, "diff --git ") {
 			fields := strings.Fields(line)
 			if len(fields) >= 4 {
@@ -786,10 +1089,18 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 				addedFiles[curFile] = true
 			} else if strings.HasPrefix(line, "deleted file mode") {
 				deletedFiles[curFile] = true
+			} else if strings.HasPrefix(line, "@@ ") {
+				if m := reDiffHunkFunc.FindStringSubmatch(line); len(m) > 1 {
+					recordSym(curFile, m[1])
+				}
 			} else if headingsByFile[curFile] == "" && strings.HasPrefix(line, "+#") {
 				h := strings.TrimSpace(strings.TrimLeft(strings.TrimPrefix(line, "+"), "#"))
 				if h != "" && len(h) <= 72 {
 					headingsByFile[curFile] = h
+				}
+			} else if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+				if m := reDiffAddedSym.FindStringSubmatch(line); len(m) > 1 {
+					recordSym(curFile, m[1])
 				}
 			}
 		}
@@ -853,13 +1164,22 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 	}
 
 	var subject string
-	switch len(fileOrder) {
-	case 1:
-		subject = fmt.Sprintf("%s: %s %s", commitType, verb, shortBase(fileOrder[0]))
-	case 2:
-		subject = fmt.Sprintf("%s: %s %s and %s", commitType, verb, shortBase(fileOrder[0]), shortBase(fileOrder[1]))
-	default:
-		subject = fmt.Sprintf("%s: %s %s and %d more files", commitType, verb, shortBase(fileOrder[0]), len(fileOrder)-1)
+	if !allDocs && len(fileOrder) == 1 && len(topSymbols) > 0 {
+		symPart := strings.Join(topSymbols[:minInt(2, len(topSymbols))], ", ")
+		cand := fmt.Sprintf("%s: %s %s in %s", commitType, verb, symPart, shortBase(fileOrder[0]))
+		if len(cand) <= 72 {
+			subject = cand
+		}
+	}
+	if subject == "" {
+		switch len(fileOrder) {
+		case 1:
+			subject = fmt.Sprintf("%s: %s %s", commitType, verb, shortBase(fileOrder[0]))
+		case 2:
+			subject = fmt.Sprintf("%s: %s %s and %s", commitType, verb, shortBase(fileOrder[0]), shortBase(fileOrder[1]))
+		default:
+			subject = fmt.Sprintf("%s: %s %s and %d more files", commitType, verb, shortBase(fileOrder[0]), len(fileOrder)-1)
+		}
 	}
 	if len(subject) > 72 {
 		subject = fmt.Sprintf("%s: %s %d files", commitType, verb, len(fileOrder))
@@ -882,6 +1202,8 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 		}
 		if h := headingsByFile[f]; h != "" {
 			sb.WriteString(fmt.Sprintf("\n- %s %s (%s)", action, f, h))
+		} else if syms := symbolsByFile[f]; len(syms) > 0 {
+			sb.WriteString(fmt.Sprintf("\n- %s %s (%s)", action, f, strings.Join(syms, ", ")))
 		} else {
 			sb.WriteString(fmt.Sprintf("\n- %s %s", action, f))
 		}
@@ -890,6 +1212,13 @@ func DraftConventionalCommitMessage(diff string, paths []string) string {
 		sb.WriteString(fmt.Sprintf("\n- ... and %d more files", len(fileOrder)-limit))
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func (e *Engine) Branches(dir string) ([]BranchInfo, error) {

@@ -35,7 +35,7 @@ var (
 	reJavaClass    = regexp.MustCompile(`^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp|open|data|internal|value)\s+)*(class|interface|enum|record|@interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
 	reKotlinType   = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|inner|enum|annotation|value|final)\s+)*(class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	reKotlinFun    = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|open|override|abstract|suspend|inline|operator|infix|tailrec|external|actual|expect|final)\s+)*fun\s+(?:<[^>]*>\s+)?(?:[A-Za-z0-9_$.<>?]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)`)
-	reJavaField    = regexp.MustCompile(`^\s*(?:public|protected|private)\s+(?:static\s+)?(?:final\s+)?([\w<>\[\],\?.]+)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:=|;)`)
+	reJavaField    = regexp.MustCompile(`^\s*(?:(?:public|protected|private|static|final|volatile|transient)\s+)*([A-Za-z_$][A-Za-z0-9_$<>\[\],\?\s\.]*?)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:=|;)`)
 	reJavaPkgLine  = regexp.MustCompile(`^\s*package\s+([A-Za-z0-9_.]+)\s*;?`)
 	reJavaImpLine  = regexp.MustCompile(`^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;?`)
 	rePyClass      = regexp.MustCompile(`^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)`)
@@ -1204,31 +1204,48 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 				})
 			}
 		}
-		// Also extract fields for Java Outline/Navigation
+		// Also extract fields (public, protected, private, package-private, and @Resource/@Autowired) at class-member depth
 		lines := strings.Split(content, "\n")
 		inBlock := false
+		braceDepth := 0
 		for i, rawLine := range lines {
+			lineNum := i + 1
 			codeLine := stripCommentsFromLine(rawLine, &inBlock)
-			if m := reJavaField.FindStringSubmatch(codeLine); m != nil {
-				container := ""
+			opens, closes := countOpenCloseBraces(codeLine)
+			trimmed, _ := stripLeadingAnnotations(codeLine)
+			trimmed = strings.TrimSpace(trimmed)
+			if trimmed != "" && !strings.Contains(trimmed, "(") && (strings.HasSuffix(trimmed, ";") || strings.Contains(trimmed, "=")) {
+				// Match direct class member (not inside a method body)
+				var owner *typeDecl
 				for _, td := range types {
-					if i+1 >= td.Line && (td.EndLine == 0 || i+1 <= td.EndLine) {
-						container = td.Name
+					if lineNum > td.Line && (td.EndLine == 0 || lineNum < td.EndLine) && td.Kind != "enum" {
+						owner = td
 					}
 				}
-				if container != "" {
-					syms = append(syms, Symbol{
-						Name:      m[2],
-						Kind:      "field",
-						Detail:    m[1],
-						Preview:   trimPreview(rawLine),
-						Container: container,
-						Path:      absPath,
-						RelPath:   relPath,
-						Line:      i + 1,
-						Column:    1,
-					})
+				if owner != nil && braceDepth == 1 {
+					if m := reJavaField.FindStringSubmatch(trimmed); m != nil {
+						typePart := strings.TrimSpace(m[1])
+						namePart := strings.TrimSpace(m[2])
+						firstTok := strings.Fields(typePart)[0]
+						if !javaStatementKeywords[firstTok] && !javaStatementKeywords[namePart] && reIdentToken.MatchString(namePart) {
+							syms = append(syms, Symbol{
+								Name:      namePart,
+								Kind:      "field",
+								Detail:    typePart,
+								Preview:   trimPreview(rawLine),
+								Container: owner.Name,
+								Path:      absPath,
+								RelPath:   relPath,
+								Line:      lineNum,
+								Column:    findTokenColumn(rawLine, namePart),
+							})
+						}
+					}
 				}
+			}
+			braceDepth += opens - closes
+			if braceDepth < 0 {
+				braceDepth = 0
 			}
 		}
 		sort.Slice(syms, func(i, j int) bool {
@@ -1554,6 +1571,551 @@ func extractFileImports(content string) (pkg string, imports map[string]string, 
 	return pkg, imports, wild
 }
 
+func findTokenColumn(line, token string) int {
+	if token == "" {
+		return 1
+	}
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(token) + `\b`)
+	if loc := re.FindStringIndex(line); loc != nil {
+		return loc[0] + 1
+	}
+	if idx := strings.Index(line, token); idx >= 0 {
+		return idx + 1
+	}
+	return 1
+}
+
+var (
+	reTSImportFrom = regexp.MustCompile(`(?:from\s+|require\s*\(\s*)["']([^"']+)["']`)
+	rePyImportFrom = regexp.MustCompile(`^\s*from\s+([A-Za-z0-9_.]+)\s+import\s+(.+)`)
+	rePyImportMod  = regexp.MustCompile(`^\s*import\s+([A-Za-z0-9_.]+)`)
+	reGoImportLine = regexp.MustCompile(`"([^"]+)"`)
+	reLocalGoShort = regexp.MustCompile(`^\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*,\s*)*([A-Za-z_][A-Za-z0-9_]*)\s*(?:,\s*[A-Za-z_][A-Za-z0-9_]*\s*)*:=`)
+	reLocalGoVar   = regexp.MustCompile(`^\s*var\s+([A-Za-z_][A-Za-z0-9_]*)\b`)
+	reLocalGoRange = regexp.MustCompile(`^\s*for\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*,\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*:=\s*range\b`)
+	reLocalTSDecl  = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let|var)\s+`)
+	reLocalJavaVar = regexp.MustCompile(`^\s*(?:final\s+)?(?:var|val|[A-Za-z_$][A-Za-z0-9_$<>\[\],\?\s\.]*?)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:=|;|:\s)`)
+	reLocalPyAsgn  = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=`)
+	reLocalPyFor   = regexp.MustCompile(`^\s*(?:async\s+)?for\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*,\s*)*([A-Za-z_][A-Za-z0-9_]*)\s+in\b`)
+	reLocalPyAs    = regexp.MustCompile(`\bas\s+([A-Za-z_][A-Za-z0-9_]*)\b`)
+	reCatchParam   = regexp.MustCompile(`\bcatch\s*\((?:[^)]*\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\)`)
+)
+
+func (m *Manager) resolveImportTargetAtLine(root, fromAbs, content, lang, word string, line int) []Symbol {
+	if fromAbs == "" || line <= 0 {
+		return nil
+	}
+	lines := strings.Split(content, "\n")
+	if line > len(lines) {
+		return nil
+	}
+	rawLine := lines[line-1]
+	trimmed := strings.TrimSpace(rawLine)
+	fromDir := filepath.Dir(fromAbs)
+
+	jumpToFileOrSymbol := func(targetAbs, symName string) []Symbol {
+		if targetAbs == "" {
+			return nil
+		}
+		st, err := os.Stat(targetAbs)
+		if err != nil || st.IsDir() {
+			return nil
+		}
+		rel := m.RelPath(targetAbs)
+		if symName != "" {
+			if c, ok := readFastSmallFile(targetAbs, 1024*1024); ok {
+				syms := ExtractSymbolsFromContent(targetAbs, rel, c)
+				for _, s := range syms {
+					if s.Name == symName {
+						if s.Column <= 0 {
+							s.Column = 1
+						}
+						return []Symbol{s}
+					}
+				}
+			}
+		}
+		return []Symbol{{
+			Name:    filepath.Base(targetAbs),
+			Kind:    "file",
+			Detail:  "import target",
+			Preview: trimPreview(trimmed),
+			Path:    targetAbs,
+			RelPath: rel,
+			Line:    1,
+			Column:  1,
+		}}
+	}
+
+	switch lang {
+	case "typescript", "javascript":
+		if mImp := reTSImportFrom.FindStringSubmatch(rawLine); mImp != nil {
+			spec := mImp[1]
+			if strings.HasPrefix(spec, ".") {
+				base := filepath.Clean(filepath.Join(fromDir, filepath.FromSlash(spec)))
+				cands := []string{
+					base,
+					base + ".ts", base + ".tsx", base + ".js", base + ".jsx", base + ".mjs", base + ".css",
+					filepath.Join(base, "index.ts"), filepath.Join(base, "index.tsx"), filepath.Join(base, "index.js"),
+				}
+				for _, c := range cands {
+					if st, err := os.Stat(c); err == nil && !st.IsDir() {
+						sym := word
+						if strings.Contains(spec, word) || word == "import" || word == "from" || word == "require" {
+							sym = ""
+						}
+						return jumpToFileOrSymbol(c, sym)
+					}
+				}
+			}
+		}
+	case "java", "kotlin", "groovy":
+		if mImp := reJavaImpLine.FindStringSubmatch(rawLine); mImp != nil {
+			fqn := strings.TrimSuffix(mImp[1], ".*")
+			suffixes := []string{
+				strings.ReplaceAll(fqn, ".", "/") + ".java",
+				strings.ReplaceAll(fqn, ".", "/") + ".kt",
+				strings.ReplaceAll(fqn, ".", "/") + ".groovy",
+			}
+			var found string
+			_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+				if err != nil {
+					return nil
+				}
+				if d.IsDir() {
+					if DefaultIgnoredDirs[d.Name()] {
+						return filepath.SkipDir
+					}
+					return nil
+				}
+				norm := filepath.ToSlash(p)
+				for _, suf := range suffixes {
+					if strings.HasSuffix(norm, "/"+suf) {
+						found = p
+						return filepath.SkipAll
+					}
+				}
+				return nil
+			})
+			if found != "" {
+				sym := simpleTypeName(fqn)
+				if word != "" && word != "import" && word != "static" && word != sym {
+					// Static member import or package segment
+					if strings.HasSuffix(fqn, "."+word) {
+						sym = word
+					}
+				}
+				return jumpToFileOrSymbol(found, sym)
+			}
+		}
+	case "python":
+		if mFrom := rePyImportFrom.FindStringSubmatch(rawLine); mFrom != nil {
+			modPath := strings.ReplaceAll(strings.TrimLeft(mFrom[1], "."), ".", "/")
+			if modPath != "" {
+				cands := []string{
+					filepath.Join(fromDir, filepath.FromSlash(modPath)+".py"),
+					filepath.Join(fromDir, filepath.FromSlash(modPath), "__init__.py"),
+					filepath.Join(root, filepath.FromSlash(modPath)+".py"),
+					filepath.Join(root, filepath.FromSlash(modPath), "__init__.py"),
+				}
+				for _, c := range cands {
+					if st, err := os.Stat(c); err == nil && !st.IsDir() {
+						sym := word
+						if word == "from" || word == "import" || strings.Contains(mFrom[1], word) {
+							sym = ""
+						}
+						return jumpToFileOrSymbol(c, sym)
+					}
+				}
+			}
+		} else if mMod := rePyImportMod.FindStringSubmatch(rawLine); mMod != nil {
+			modPath := strings.ReplaceAll(mMod[1], ".", "/")
+			for _, c := range []string{
+				filepath.Join(root, filepath.FromSlash(modPath)+".py"),
+				filepath.Join(root, filepath.FromSlash(modPath), "__init__.py"),
+			} {
+				if st, err := os.Stat(c); err == nil && !st.IsDir() {
+					return jumpToFileOrSymbol(c, "")
+				}
+			}
+		}
+	case "go":
+		if strings.Contains(rawLine, `"`) && !strings.Contains(rawLine, ":=") && !strings.Contains(rawLine, "func ") {
+			if mGo := reGoImportLine.FindStringSubmatch(rawLine); mGo != nil {
+				pkg := strings.TrimSpace(mGo[1])
+				segs := strings.Split(pkg, "/")
+				for start := 0; start < len(segs); start++ {
+					sub := filepath.Join(root, filepath.Join(segs[start:]...))
+					if entries, err := os.ReadDir(sub); err == nil {
+						for _, en := range entries {
+							if !en.IsDir() && strings.HasSuffix(en.Name(), ".go") && !strings.HasSuffix(en.Name(), "_test.go") {
+								return jumpToFileOrSymbol(filepath.Join(sub, en.Name()), "")
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Manager) findMyBatisXMLReverseDef(word, fromAbs, content string, line int) []Symbol {
+	if !strings.Contains(content, "<mapper") {
+		return nil
+	}
+	lines := strings.Split(content, "\n")
+	ns := ""
+	for i := 0; i < len(lines) && i < 60; i++ {
+		if strings.Contains(lines[i], "<mapper") {
+			joined := lines[i]
+			for j := i + 1; j < len(lines) && j <= i+5 && !strings.Contains(joined, ">"); j++ {
+				joined += " " + lines[j]
+			}
+			if nm := reXMLNamespace.FindStringSubmatch(joined); nm != nil {
+				ns = strings.TrimSpace(nm[1])
+				break
+			}
+		}
+	}
+	if ns == "" {
+		return nil
+	}
+	simple := simpleTypeName(ns)
+	idx := m.buildWorkspaceTypeIndex()
+	var targets []*typeDecl
+	for _, c := range idx.bySimple[simple] {
+		if c.FullName == ns || c.Kind == "interface" {
+			targets = append(targets, c)
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	// 1. Clicking on `<select id="xxx">` line or on statement id word -> jump to Mapper interface method
+	if line > 0 && line <= len(lines) {
+		cur := lines[line-1]
+		if sm := reXMLStmtStart.FindStringSubmatch(cur); sm != nil {
+			joined := cur
+			for j := line; j < len(lines) && j <= line+4 && !strings.Contains(joined, ">"); j++ {
+				joined += " " + lines[j]
+			}
+			if idm := reXMLAttrID.FindStringSubmatch(joined); idm != nil {
+				stmtID := strings.TrimSpace(idm[1])
+				if word == stmtID || word == "id" || word == strings.ToLower(sm[1]) {
+					for _, td := range targets {
+						for _, md := range td.Methods {
+							if md.Name == stmtID {
+								return []Symbol{{
+									Name:      md.Name,
+									Kind:      "method",
+									Detail:    fmt.Sprintf("%s.%s%s", td.Name, md.Name, md.Detail),
+									Preview:   md.Preview,
+									Container: td.Name,
+									Path:      td.Path,
+									RelPath:   td.RelPath,
+									Line:      md.Line,
+									Column:    findTokenColumn(md.Preview, md.Name),
+								}}
+							}
+						}
+					}
+				}
+			}
+		}
+		// Clicking on `<mapper namespace="...">` line -> jump to Mapper interface declaration
+		if strings.Contains(cur, "namespace") || word == simple {
+			return []Symbol{typeDeclToSymbol(targets[0], "MyBatis Mapper interface")}
+		}
+	}
+	// 2. Fallback match by method id across the namespace interface
+	for _, td := range targets {
+		for _, md := range td.Methods {
+			if md.Name == word {
+				return []Symbol{{
+					Name:      md.Name,
+					Kind:      "method",
+					Detail:    fmt.Sprintf("%s.%s%s", td.Name, md.Name, md.Detail),
+					Preview:   md.Preview,
+					Container: td.Name,
+					Path:      td.Path,
+					RelPath:   td.RelPath,
+					Line:      md.Line,
+					Column:    1,
+				}}
+			}
+		}
+	}
+	return nil
+}
+
+func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cursorLine int) *Symbol {
+	if cursorLine <= 0 || !reIdentToken.MatchString(word) {
+		return nil
+	}
+	switch lang {
+	case "java", "kotlin", "groovy", "go", "typescript", "javascript", "python":
+	default:
+		return nil
+	}
+	if javaStatementKeywords[word] {
+		return nil
+	}
+
+	lines := strings.Split(content, "\n")
+	if cursorLine > len(lines) {
+		return nil
+	}
+	wordRe := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
+
+	// Determine enclosing function/method start line by scanning upward
+	funcStartLine := 1
+	funcEndSigLine := 1
+	if lang == "python" {
+		targetIndent := len(lines[cursorLine-1]) - len(strings.TrimLeft(lines[cursorLine-1], " \t"))
+		for i := cursorLine - 1; i >= 0; i-- {
+			l := lines[i]
+			if rePyDef.MatchString(l) {
+				ind := len(l) - len(strings.TrimLeft(l, " \t"))
+				if ind < targetIndent || i == cursorLine-1 {
+					funcStartLine = i + 1
+					funcEndSigLine = i + 1
+					break
+				}
+			}
+		}
+	} else {
+		// Track reverse brace depth to locate enclosing method/function opening
+		depth := 0
+		for i := cursorLine - 1; i >= 0; i-- {
+			trimmed := strings.TrimSpace(lines[i])
+			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") {
+				continue
+			}
+			opens, closes := countOpenCloseBraces(lines[i])
+			if i == cursorLine-1 {
+				// Ignore braces on cursor line unless it's opening line itself
+				if opens > 0 && (reGoFunc.MatchString(lines[i]) || reTSFunc.MatchString(lines[i]) || reTSMethod.MatchString(lines[i]) || strings.Contains(lines[i], "(")) {
+					if closes == 0 {
+						funcStartLine = i + 1
+						break
+					}
+				}
+			} else {
+				depth += closes - opens
+				if depth < 0 {
+					// We found an opening brace enclosing cursorLine; check if this line or few lines above is a method header
+					for j := i; j >= 0 && j >= i-4; j-- {
+						cand := strings.TrimSpace(lines[j])
+						if cand == "" || strings.HasPrefix(cand, "@") {
+							continue
+						}
+						isFuncHeader := false
+						switch lang {
+						case "go":
+							isFuncHeader = strings.HasPrefix(cand, "func ") || strings.Contains(cand, "func(")
+						case "typescript", "javascript":
+							isFuncHeader = reTSFunc.MatchString(lines[j]) || reTSConstFn.MatchString(lines[j]) || reTSMethod.MatchString(lines[j]) || reTSArrowProp.MatchString(lines[j])
+						case "kotlin":
+							isFuncHeader = strings.Contains(cand, "fun ")
+						case "java", "groovy":
+							isFuncHeader = strings.Contains(cand, "(") && !strings.HasPrefix(cand, "if ") && !strings.HasPrefix(cand, "if(") && !strings.HasPrefix(cand, "for ") && !strings.HasPrefix(cand, "for(") && !strings.HasPrefix(cand, "while") && !strings.HasPrefix(cand, "switch") && !strings.HasPrefix(cand, "try") && !strings.HasPrefix(cand, "catch")
+						}
+						if isFuncHeader {
+							funcStartLine = j + 1
+							funcEndSigLine = i + 1
+							break
+						}
+					}
+					if funcEndSigLine > 1 || funcStartLine > 1 {
+						break
+					}
+					depth = 0
+				}
+			}
+		}
+	}
+
+	// 1. Check enclosing function/method parameters (supports multi-line signatures)
+	if funcStartLine > 1 {
+		sigEnd := funcEndSigLine
+		if sigEnd < funcStartLine {
+			sigEnd = funcStartLine
+		}
+		if sigEnd > funcStartLine+6 {
+			sigEnd = funcStartLine + 6
+		}
+		var sigBuf strings.Builder
+		for i := funcStartLine - 1; i < sigEnd && i < len(lines); i++ {
+			sigBuf.WriteString(lines[i])
+			sigBuf.WriteByte('\n')
+		}
+		sigText := sigBuf.String()
+		if openP := strings.IndexByte(sigText, '('); openP >= 0 {
+			if closeP := findMatchingParen(sigText, openP); closeP > openP {
+				paramsBlock := sigText[openP+1 : closeP]
+				// Match parameter name cleanly in each comma-separated param (last identifier before optional = or :)
+				for _, part := range splitTopLevelComma(paramsBlock) {
+					p := strings.TrimSpace(part)
+					if eqIdx := strings.IndexByte(p, '='); eqIdx >= 0 {
+						p = strings.TrimSpace(p[:eqIdx])
+					}
+					// Python / TS / Kotlin: `name: Type` -> name is before ':'
+					if colIdx := strings.IndexByte(p, ':'); colIdx >= 0 && (lang == "python" || lang == "typescript" || lang == "javascript" || lang == "kotlin") {
+						nameCand := strings.TrimSpace(strings.TrimLeft(strings.TrimPrefix(strings.TrimSpace(p[:colIdx]), "val "), "var "))
+						nameCand = strings.TrimSuffix(nameCand, "?")
+						nameCand = strings.TrimPrefix(nameCand, "...")
+						if nameCand == word {
+							for ln := funcStartLine; ln <= sigEnd && ln <= len(lines); ln++ {
+								if wordRe.MatchString(lines[ln-1]) {
+									return &Symbol{Name: word, Kind: "parameter", Path: absPath, RelPath: relPath, Line: ln, Column: findTokenColumn(lines[ln-1], word), Preview: trimPreview(lines[ln-1])}
+								}
+							}
+						}
+						continue
+					}
+					// Java / Go / JS: last identifier token in parameter declaration (`final OrderReq req` or `ctx context.Context`)
+					toks := strings.Fields(p)
+					if len(toks) == 0 {
+						continue
+					}
+					if lang == "go" && len(toks) >= 1 {
+						if toks[0] == word {
+							for ln := funcStartLine; ln <= sigEnd && ln <= len(lines); ln++ {
+								if wordRe.MatchString(lines[ln-1]) {
+									return &Symbol{Name: word, Kind: "parameter", Path: absPath, RelPath: relPath, Line: ln, Column: findTokenColumn(lines[ln-1], word), Preview: trimPreview(lines[ln-1])}
+								}
+							}
+						}
+						continue
+					}
+					last := strings.TrimPrefix(toks[len(toks)-1], "...")
+					if last == word && !javaStatementKeywords[last] {
+						for ln := funcStartLine; ln <= sigEnd && ln <= len(lines); ln++ {
+							if wordRe.MatchString(lines[ln-1]) {
+								return &Symbol{Name: word, Kind: "parameter", Path: absPath, RelPath: relPath, Line: ln, Column: findTokenColumn(lines[ln-1], word), Preview: trimPreview(lines[ln-1])}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 2. Scan local variable declarations inside the enclosing function from funcStartLine up to cursorLine
+	scanFrom := funcStartLine
+	if scanFrom < 1 {
+		scanFrom = 1
+	}
+	for i := cursorLine - 1; i >= scanFrom-1 && i >= 0; i-- {
+		raw := lines[i]
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") {
+			continue
+		}
+		if !wordRe.MatchString(trimmed) {
+			continue
+		}
+		lineNum := i + 1
+		if mc := reCatchParam.FindStringSubmatch(trimmed); mc != nil && mc[1] == word {
+			return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+		}
+		switch lang {
+		case "go":
+			if mg := reLocalGoRange.FindStringSubmatch(raw); mg != nil && mg[1] == word {
+				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+			}
+			if mg := reLocalGoShort.FindStringSubmatch(raw); mg != nil && mg[1] == word {
+				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+			}
+			if mg := reLocalGoVar.FindStringSubmatch(raw); mg != nil && mg[1] == word {
+				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+			}
+		case "typescript", "javascript":
+			if reLocalTSDecl.MatchString(raw) {
+				// Avoid matching right-hand side usage: check word appears before '=' (or inside destructuring before '=')
+				lhs := raw
+				if eqIdx := strings.IndexByte(raw, '='); eqIdx >= 0 {
+					lhs = raw[:eqIdx]
+				}
+				if wordRe.MatchString(lhs) && !strings.Contains(lhs, "function ") {
+					return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+				}
+			}
+		case "python":
+			if mp := reLocalPyFor.FindStringSubmatch(raw); mp != nil && mp[1] == word {
+				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+			}
+			if mp := reLocalPyAs.FindStringSubmatch(raw); mp != nil && mp[1] == word {
+				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+			}
+			if mp := reLocalPyAsgn.FindStringSubmatch(raw); mp != nil && mp[1] == word && !strings.Contains(raw, "==") {
+				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+			}
+		case "java", "kotlin", "groovy":
+			// Enhanced for-loop: `for (OrderItem item : items)`
+			if strings.HasPrefix(trimmed, "for") && strings.Contains(trimmed, ":") {
+				if mFor := regexp.MustCompile(`for\s*\(\s*(?:final\s+)?[A-Za-z0-9_<>\[\],\?\s\.]+\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*:`).FindStringSubmatch(trimmed); mFor != nil && mFor[1] == word {
+					return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+				}
+			}
+			if !strings.HasPrefix(trimmed, "return ") && !strings.HasPrefix(trimmed, "throw ") && !strings.Contains(trimmed, "==") {
+				if mj := reLocalJavaVar.FindStringSubmatch(trimmed); mj != nil && mj[1] == word {
+					firstTok := strings.Fields(trimmed)[0]
+					if !javaStatementKeywords[firstTok] && !javaStatementKeywords[word] {
+						return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+					}
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func splitTopLevelComma(s string) []string {
+	var parts []string
+	depthAngle, depthParen, depthBracket, depthBrace := 0, 0, 0, 0
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<':
+			depthAngle++
+		case '>':
+			if depthAngle > 0 {
+				depthAngle--
+			}
+		case '(':
+			depthParen++
+		case ')':
+			if depthParen > 0 {
+				depthParen--
+			}
+		case '[':
+			depthBracket++
+		case ']':
+			if depthBracket > 0 {
+				depthBracket--
+			}
+		case '{':
+			depthBrace++
+		case '}':
+			if depthBrace > 0 {
+				depthBrace--
+			}
+		case ',':
+			if depthAngle == 0 && depthParen == 0 && depthBracket == 0 && depthBrace == 0 {
+				parts = append(parts, s[start:i])
+				start = i + 1
+			}
+		}
+	}
+	if start < len(s) {
+		parts = append(parts, s[start:])
+	}
+	return parts
+}
+
 func (m *Manager) FindDefinition(word string, fromPath ...string) ([]Symbol, error) {
 	from := ""
 	if len(fromPath) > 0 {
@@ -1575,22 +2137,39 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 	var fromWild []string
 	recvType := ""
 	enclosingType := ""
+	fromLang := ""
 
 	if strings.TrimSpace(fromPath) != "" {
 		if resolved, err := m.ResolvePath(fromPath); err == nil {
 			fromAbs = resolved
 			fromDir = filepath.Dir(resolved)
 			if content, ok := readFastSmallFile(fromAbs, 2*1024*1024); ok {
+				fromLang = DetectLanguage(fromAbs)
+				// 1. Reverse MyBatis XML -> Java Mapper interface / method jump
+				if fromLang == "xml" {
+					if xmlDefs := m.findMyBatisXMLReverseDef(word, fromAbs, content, line); len(xmlDefs) > 0 {
+						return xmlDefs, nil
+					}
+				}
+				// 2. Direct Import Statement Click Navigation (Java/Kotlin/TS/JS/Python/Go)
+				if impDefs := m.resolveImportTargetAtLine(root, fromAbs, content, fromLang, word, line); len(impDefs) > 0 {
+					return impDefs, nil
+				}
 				fromPkg, fromImports, fromWild = extractFileImports(content)
-				lang := DetectLanguage(fromAbs)
 				if line > 0 {
-					ftypes := parseFileTypes(fromAbs, m.RelPath(fromAbs), lang, content)
+					ftypes := parseFileTypes(fromAbs, m.RelPath(fromAbs), fromLang, content)
 					for _, td := range ftypes {
 						if line >= td.Line && (td.EndLine == 0 || line <= td.EndLine) {
 							enclosingType = td.Name
 						}
 					}
-					recvType = inferReceiverTypeInFile(content, lang, word, line, ftypes)
+					recvType = inferReceiverTypeInFile(content, fromLang, word, line, ftypes)
+					// 3. Same-file parameter / local variable declaration priority (skip if clicking `obj.method` call)
+					if recvType == "" {
+						if localSym := findLocalDeclarationInFile(fromAbs, m.RelPath(fromAbs), content, fromLang, word, line); localSym != nil {
+							return []Symbol{*localSym}, nil
+						}
+					}
 				}
 			}
 		}
@@ -2218,7 +2797,7 @@ func (m *Manager) FindFileGutterNav(filePath string) ([]GutterNavItem, error) {
 	}
 	lang := DetectLanguage(abs)
 	switch lang {
-	case "java", "kotlin", "groovy", "typescript", "javascript", "python", "rust", "go":
+	case "java", "kotlin", "groovy", "typescript", "javascript", "python", "rust", "go", "xml":
 	default:
 		return []GutterNavItem{}, nil
 	}

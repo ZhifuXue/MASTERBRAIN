@@ -2326,4 +2326,223 @@ export class OAuthProvider implements AuthProvider {
 			t.Fatalf("unexpected drafted commit message: %q", draftResp.Message)
 		}
 	})
+
+	// ==================== TC-079l: Git Working-Tree Safety, Revert/Reset, Fair Diff Budget & Code-Reading Jumps ====================
+	t.Run("TC079l_GitWorkingTreeSafetyRevertResetAndCodeReadingJumps", func(t *testing.T) {
+		repoDir := t.TempDir()
+		runGit := func(args ...string) string {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = repoDir
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v failed: %v %s", args, err, string(out))
+			}
+			return strings.TrimSpace(string(out))
+		}
+		runGit("init")
+		runGit("config", "user.name", "MASTERBRAIN Tester")
+		runGit("config", "user.email", "tester@masterbrain.dev")
+
+		_ = os.WriteFile(filepath.Join(repoDir, "a.go"), []byte("package demo\n\nfunc Alpha() int { return 1 }\n"), 0644)
+		_ = os.WriteFile(filepath.Join(repoDir, "b.go"), []byte("package demo\n\nfunc Beta() int { return 2 }\n"), 0644)
+		_ = os.WriteFile(filepath.Join(repoDir, "c.go"), []byte("package demo\n\nfunc Gamma() int { return 3 }\n"), 0644)
+		runGit("add", ".")
+		runGit("commit", "-m", "chore: seed repo")
+
+		openRR := reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]interface{}{"path": repoDir}, tok)
+		if openRR.Code != http.StatusOK {
+			t.Fatalf("open workspace failed: %d %s", openRR.Code, openRR.Body.String())
+		}
+
+		// 1. Atomic Partial Commit: modify a.go & b.go, stage BOTH, plus untracked d.go; commit ONLY a.go & d.go!
+		_ = os.WriteFile(filepath.Join(repoDir, "a.go"), []byte("package demo\n\nfunc Alpha() int { return 10 }\n"), 0644)
+		_ = os.WriteFile(filepath.Join(repoDir, "b.go"), []byte("package demo\n\nfunc Beta() int { return 20 }\n"), 0644)
+		_ = os.WriteFile(filepath.Join(repoDir, "d.go"), []byte("package demo\n\nfunc Delta() int { return 4 }\n"), 0644)
+		reqJSON(t, h, http.MethodPost, "/api/git/stage", map[string]interface{}{"paths": []string{"a.go", "b.go"}}, tok)
+
+		commitRR := reqJSON(t, h, http.MethodPost, "/api/git/commit", map[string]interface{}{
+			"message": "feat: update Alpha and add Delta",
+			"paths":   []string{"a.go", "d.go"},
+		}, tok)
+		if commitRR.Code != http.StatusOK {
+			t.Fatalf("partial commit failed: %d %s", commitRR.Code, commitRR.Body.String())
+		}
+		committedFiles := runGit("show", "--name-only", "--pretty=format:", "HEAD")
+		if !strings.Contains(committedFiles, "a.go") || !strings.Contains(committedFiles, "d.go") || strings.Contains(committedFiles, "b.go") {
+			t.Fatalf("partial commit leaked unchecked staged file b.go! HEAD files:\n%s", committedFiles)
+		}
+		stAfter := runGit("status", "--porcelain=v1")
+		if !strings.Contains(stAfter, "M  b.go") {
+			t.Fatalf("expected b.go to stay staged (M ), got status:\n%s", stAfter)
+		}
+
+		// 2. Non-destructive Discard across MM, A (new staged), ??, and D
+		// 2a. MM on b.go -> restores BOTH index and worktree back to HEAD ("return 2")
+		_ = os.WriteFile(filepath.Join(repoDir, "b.go"), []byte("package demo\n\nfunc Beta() int { return 200 }\n"), 0644)
+		// 2b. A  on brand_new.go -> unstages back to ?? WITHOUT deleting file on disk!
+		brandNewPath := filepath.Join(repoDir, "brand_new.go")
+		_ = os.WriteFile(brandNewPath, []byte("package demo\n// keep my new code\n"), 0644)
+		runGit("add", "brand_new.go")
+		// 2c. ?? on temp_junk.txt -> deleted cleanly
+		junkPath := filepath.Join(repoDir, "temp_junk.txt")
+		_ = os.WriteFile(junkPath, []byte("junk"), 0644)
+		// 2d. D  on c.go -> restored from HEAD
+		_ = os.Remove(filepath.Join(repoDir, "c.go"))
+		runGit("rm", "c.go")
+
+		discRR := reqJSON(t, h, http.MethodPost, "/api/git/discard", map[string]interface{}{
+			"paths": []string{"b.go", "brand_new.go", "temp_junk.txt", "c.go"},
+		}, tok)
+		if discRR.Code != http.StatusOK {
+			t.Fatalf("discard failed: %d %s", discRR.Code, discRR.Body.String())
+		}
+		bData, _ := os.ReadFile(filepath.Join(repoDir, "b.go"))
+		if !strings.Contains(string(bData), "return 2") {
+			t.Fatalf("expected b.go restored to HEAD (return 2), got %q", string(bData))
+		}
+		bnData, err := os.ReadFile(brandNewPath)
+		if err != nil || !strings.Contains(string(bnData), "keep my new code") {
+			t.Fatalf("expected brand_new.go preserved on disk as untracked after discard, err=%v", err)
+		}
+		if st := runGit("status", "--porcelain=v1", "--", "brand_new.go"); !strings.HasPrefix(st, "?? ") {
+			t.Fatalf("expected brand_new.go unstaged to ??, got %q", st)
+		}
+		if _, err := os.Stat(junkPath); !os.IsNotExist(err) {
+			t.Fatalf("expected untracked temp_junk.txt removed")
+		}
+		cData, err := os.ReadFile(filepath.Join(repoDir, "c.go"))
+		if err != nil || !strings.Contains(string(cData), "Gamma") {
+			t.Fatalf("expected deleted c.go restored from HEAD, err=%v data=%q", err, string(cData))
+		}
+
+		// 3. Fair multi-file diff budgeting: 90KB package-lock.json must NOT starve a.go
+		_ = os.WriteFile(filepath.Join(repoDir, "package-lock.json"), []byte(strings.Repeat("{\"dep\":\"1.0.0\"}\n", 5600)), 0644)
+		_ = os.WriteFile(filepath.Join(repoDir, "a.go"), []byte("package demo\n\nfunc Alpha() int { return 999 }\n"), 0644)
+		diffAllRR := reqJSON(t, h, http.MethodPost, "/api/git/diff-all", map[string]interface{}{
+			"paths":            []string{"package-lock.json", "a.go"},
+			"staged":           false,
+			"includeUntracked": true,
+		}, tok)
+		var diffAllResp struct {
+			Diff string `json:"diff"`
+		}
+		_ = json.Unmarshal(diffAllRR.Body.Bytes(), &diffAllResp)
+		if !strings.Contains(diffAllResp.Diff, "=== Changed Files Manifest ===") ||
+			!strings.Contains(diffAllResp.Diff, "package-lock.json") ||
+			!strings.Contains(diffAllResp.Diff, "return 999") {
+			t.Fatalf("expected fair diff manifest + a.go diff not starved by lockfile, got len=%d head=%s", len(diffAllResp.Diff), diffAllResp.Diff[:min(400, len(diffAllResp.Diff))])
+		}
+
+		// 4. DraftConventionalCommitMessage extracts symbol context for source edits
+		draftSrcRR := reqJSON(t, h, http.MethodPost, "/api/git/draft-commit-msg", map[string]interface{}{
+			"diff":  diffAllResp.Diff,
+			"paths": []string{"a.go"},
+		}, tok)
+		var draftSrcResp struct {
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(draftSrcRR.Body.Bytes(), &draftSrcResp)
+		if !strings.Contains(draftSrcResp.Message, "Alpha") {
+			t.Fatalf("expected symbol-aware commit draft mentioning Alpha, got %q", draftSrcResp.Message)
+		}
+
+		// Clean untracked/modified before testing revert & reset-soft
+		_ = os.Remove(filepath.Join(repoDir, "package-lock.json"))
+		_ = os.Remove(brandNewPath)
+		reqJSON(t, h, http.MethodPost, "/api/git/discard", map[string]interface{}{"paths": []string{"a.go"}}, tok)
+
+		// 5. Git revert HEAD & reset-soft
+		headBefore := runGit("rev-parse", "HEAD")
+		parentHash := runGit("rev-parse", "HEAD~1")
+		revRR := reqJSON(t, h, http.MethodPost, "/api/git/smart-op", map[string]interface{}{
+			"op":     "revert",
+			"target": headBefore,
+		}, tok)
+		if revRR.Code != http.StatusOK || !strings.Contains(revRR.Body.String(), `"ok":true`) {
+			t.Fatalf("revert failed: %d %s", revRR.Code, revRR.Body.String())
+		}
+		aAfterRev, _ := os.ReadFile(filepath.Join(repoDir, "a.go"))
+		if !strings.Contains(string(aAfterRev), "return 1") {
+			t.Fatalf("expected revert to restore a.go to return 1, got %q", string(aAfterRev))
+		}
+		rstRR := reqJSON(t, h, http.MethodPost, "/api/git/smart-op", map[string]interface{}{
+			"op":     "reset-soft",
+			"target": parentHash,
+		}, tok)
+		if rstRR.Code != http.StatusOK || !strings.Contains(rstRR.Body.String(), `"ok":true`) {
+			t.Fatalf("reset-soft failed: %d %s", rstRR.Code, rstRR.Body.String())
+		}
+		if cur := runGit("rev-parse", "HEAD"); cur != parentHash {
+			t.Fatalf("expected HEAD reset to %s, got %s", parentHash, cur)
+		}
+
+		// 6. Code-Reading Jumps: Java @Resource package-private field, param, local var, TS relative import & MyBatis XML -> Java Mapper reverse jump
+		javaDir := filepath.Join(repoDir, "src", "main", "java", "com", "acme")
+		xmlDir := filepath.Join(repoDir, "src", "main", "resources", "mapper")
+		tsDir := filepath.Join(repoDir, "web")
+		_ = os.MkdirAll(javaDir, 0755)
+		_ = os.MkdirAll(xmlDir, 0755)
+		_ = os.MkdirAll(tsDir, 0755)
+
+		mapperJava := filepath.Join(javaDir, "OrderMapper.java")
+		_ = os.WriteFile(mapperJava, []byte("package com.acme;\npublic interface OrderMapper {\n    String findByOrderId(String orderId);\n}\n"), 0644)
+
+		serviceJava := filepath.Join(javaDir, "OrderService.java")
+		_ = os.WriteFile(serviceJava, []byte(`package com.acme;
+import com.acme.OrderMapper;
+public class OrderService {
+    @Resource
+    OrderMapper orderMapper;
+
+    public String loadOrder(String reqId) {
+        String normalizedId = reqId.trim();
+        return orderMapper.findByOrderId(normalizedId);
+    }
+}
+`), 0644)
+
+		mapperXML := filepath.Join(xmlDir, "OrderMapper.xml")
+		_ = os.WriteFile(mapperXML, []byte(`<?xml version="1.0" encoding="UTF-8" ?>
+<mapper namespace="com.acme.OrderMapper">
+    <select id="findByOrderId" resultType="string">
+        SELECT id FROM orders WHERE id = #{orderId}
+    </select>
+</mapper>
+`), 0644)
+
+		tsHelper := filepath.Join(tsDir, "helper.ts")
+		_ = os.WriteFile(tsHelper, []byte("export function formatAmt(n: number) {\n  return n.toFixed(2);\n}\n"), 0644)
+		tsMain := filepath.Join(tsDir, "main.ts")
+		_ = os.WriteFile(tsMain, []byte("import { formatAmt } from './helper';\nconsole.log(formatAmt(12));\n"), 0644)
+
+		// 6a. Same-file @Resource package-private field definition
+		fieldDef := reqJSON(t, h, http.MethodGet, "/api/symbols/definition?word=orderMapper&from="+serviceJava+"&line=9", nil, tok)
+		if !strings.Contains(fieldDef.Body.String(), `"line":5`) || !strings.Contains(fieldDef.Body.String(), `"kind":"field"`) {
+			t.Fatalf("expected @Resource package-private field orderMapper at line 5, got %s", fieldDef.Body.String())
+		}
+		// 6b. Same-file method parameter jump (`reqId` used on line 8 -> declared line 7)
+		paramDef := reqJSON(t, h, http.MethodGet, "/api/symbols/definition?word=reqId&from="+serviceJava+"&line=8", nil, tok)
+		if !strings.Contains(paramDef.Body.String(), `"line":7`) || !strings.Contains(paramDef.Body.String(), `"kind":"parameter"`) {
+			t.Fatalf("expected parameter reqId at line 7, got %s", paramDef.Body.String())
+		}
+		// 6c. Same-file local variable jump (`normalizedId` used on line 9 -> declared line 8)
+		localDef := reqJSON(t, h, http.MethodGet, "/api/symbols/definition?word=normalizedId&from="+serviceJava+"&line=9", nil, tok)
+		if !strings.Contains(localDef.Body.String(), `"line":8`) || !strings.Contains(localDef.Body.String(), `"kind":"variable"`) {
+			t.Fatalf("expected local variable normalizedId at line 8, got %s", localDef.Body.String())
+		}
+		// 6d. TS relative import line jump (`formatAmt` on line 1 -> helper.ts line 1)
+		tsImp := reqJSON(t, h, http.MethodGet, "/api/symbols/definition?word=formatAmt&from="+tsMain+"&line=1", nil, tok)
+		if !strings.Contains(tsImp.Body.String(), "helper.ts") || !strings.Contains(tsImp.Body.String(), `"line":1`) {
+			t.Fatalf("expected TS import jump to helper.ts:1, got %s", tsImp.Body.String())
+		}
+		// 6e. MyBatis XML reverse jump (`findByOrderId` on line 3 -> OrderMapper.java:3) + ↑ gutter icon
+		xmlDef := reqJSON(t, h, http.MethodGet, "/api/symbols/definition?word=findByOrderId&from="+mapperXML+"&line=3", nil, tok)
+		if !strings.Contains(xmlDef.Body.String(), "OrderMapper.java") || !strings.Contains(xmlDef.Body.String(), `"line":3`) {
+			t.Fatalf("expected MyBatis XML reverse jump to OrderMapper.java:3, got %s", xmlDef.Body.String())
+		}
+		xmlGutter := reqJSON(t, h, http.MethodGet, "/api/symbols/gutter-nav?path="+mapperXML, nil, tok)
+		if !strings.Contains(xmlGutter.Body.String(), `"direction":"super"`) || !strings.Contains(xmlGutter.Body.String(), "OrderMapper.java") {
+			t.Fatalf("expected MyBatis XML ↑ super gutter nav pointing to OrderMapper.java, got %s", xmlGutter.Body.String())
+		}
+	})
 }

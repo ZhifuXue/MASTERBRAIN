@@ -199,10 +199,15 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       })()`);
       await sleep(100);
       await evalInPage(`document.querySelector('[data-testid="run-config-save-btn"]').click()`);
-      await sleep(300);
-      const topbarLabel = await evalInPage(`document.querySelector('[data-testid="topbar-run-config-dropdown"]')?.innerText || ''`);
+      let topbarLabel = '';
+      for (let i = 0; i < 20; i++) {
+        await sleep(200);
+        topbarLabel = await evalInPage(`document.querySelector('[data-testid="topbar-run-config-dropdown"]')?.innerText || ''`);
+        if (topbarLabel.includes('E2E Custom Runner')) break;
+      }
       if (!topbarLabel.includes('E2E Custom Runner')) {
-        throw new Error(`Expected topbar run dropdown to show 'E2E Custom Runner', got '${topbarLabel}'`);
+        const modalStillOpen = await evalInPage(`document.querySelector('[data-testid="run-config-modal"]')?.innerText || ''`);
+        throw new Error(`Expected topbar run dropdown to show 'E2E Custom Runner', got '${topbarLabel}'${modalStillOpen ? ` (modal still open: ${modalStillOpen.slice(0, 200)})` : ''}`);
       }
     });
 
@@ -1362,6 +1367,248 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await evalInPage(`document.querySelector('[data-testid="update-remind-later-btn"]').click()`);
       await sleep(180);
       await evalInPage(`window.localStorage.removeItem('masterbrain:skippedUpdateKey')`);
+    });
+
+    // TC-106: Mac/Win IntelliJ Parity, Git Working-Tree Editor Sync, AI Commit Sanitization & Code-Reading Jumps
+    await step('TC-106', 'Mac/Win Parity, Git Working-Tree Editor Sync, AI Commit Sanitization & Code-Reading Jumps', async () => {
+      const httpMod = require('http');
+      const apiCall = (urlPath, method = 'GET', body = undefined) =>
+        evalInPage(`(async () => {
+          const opts = { method: ${JSON.stringify(method)}, headers: { 'X-JetLite-Token': window.jetlite?.token || '' } };
+          if (${JSON.stringify(body !== undefined)}) {
+            opts.headers['Content-Type'] = 'application/json';
+            opts.body = ${JSON.stringify(body !== undefined ? JSON.stringify(body) : '')};
+          }
+          const r = await fetch(${JSON.stringify(urlPath)}, opts);
+          const txt = await r.text();
+          try { return txt ? JSON.parse(txt) : null; } catch { return txt; }
+        })()`);
+
+      const repoDir = path.join(tmpRoot, 'tc106-parity-repo');
+      fs.mkdirSync(path.join(repoDir, 'src', 'main', 'java', 'com', 'mb'), { recursive: true });
+      fs.mkdirSync(path.join(repoDir, 'src', 'main', 'resources', 'mapper'), { recursive: true });
+      const alphaPath = path.join(repoDir, 'Alpha.java');
+      const betaPath = path.join(repoDir, 'Beta.java');
+      const mapperPath = path.join(repoDir, 'src', 'main', 'java', 'com', 'mb', 'OrderMapper.java');
+      const xmlPath = path.join(repoDir, 'src', 'main', 'resources', 'mapper', 'OrderMapper.xml');
+      fs.writeFileSync(alphaPath, 'public class Alpha {\n    public int first() {\n        return 1;\n    }\n    public int second() {\n        return 2;\n    }\n}\n');
+      fs.writeFileSync(betaPath, 'public class Beta {\n    public int value() {\n        return 10;\n    }\n}\n');
+      fs.writeFileSync(mapperPath, 'package com.mb;\npublic interface OrderMapper {\n    String selectOrder(String id);\n}\n');
+      fs.writeFileSync(xmlPath, '<mapper namespace="com.mb.OrderMapper">\n  <select id="selectOrder" resultType="string">SELECT 1</select>\n</mapper>\n');
+
+      const gitRun = (args) => execFileSync('git', args, { cwd: repoDir, encoding: 'utf8' }).trim();
+      gitRun(['init']);
+      gitRun(['config', 'user.name', 'E2E User']);
+      gitRun(['config', 'user.email', 'e2e@masterbrain.dev']);
+      gitRun(['add', '.']);
+      gitRun(['commit', '-m', 'chore: seed tc106']);
+
+      // Stage Beta.java change that will remain UNCHECKED during partial commit
+      fs.writeFileSync(betaPath, 'public class Beta {\n    public int value() {\n        return 20;\n    }\n}\n');
+      gitRun(['add', 'Beta.java']);
+
+      // Spin up local mock OpenAI-compatible SSE server emitting <think> + preamble + fenced commit message!
+      const mockAiSrv = httpMod.createServer((req, res) => {
+        if (req.url.endsWith('/chat/completions')) {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const rawReply = '<think>analyzing alpha diff</think>\nHere is the commit message:\n```text\nfeat(alpha): update first return value\n```\nLet me know if you need more help!';
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: rawReply } }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'mock-commit-model' }] }));
+      });
+      await new Promise((resolve) => mockAiSrv.listen(0, '127.0.0.1', resolve));
+      const mockPort = mockAiSrv.address().port;
+
+      // Modify Alpha.java BEFORE reloading workspace so /api/git/status immediately detects both Alpha.java and staged Beta.java
+      const editedAlpha = 'public class Alpha {\n    public int first() {\n        return 99;\n    }\n    public int second() {\n        return 2;\n    }\n}\n';
+      fs.writeFileSync(alphaPath, editedAlpha);
+
+      try {
+        await apiCall('/api/workspace/open', 'POST', { path: repoDir });
+        await apiCall('/api/ai/providers', 'POST', {
+          id: 'openai-compat',
+          name: 'OpenAI / 自定义兼容 API',
+          mode: 'http',
+          baseUrl: `http://127.0.0.1:${mockPort}/v1`,
+          apiKey: 'mock-e2e-key',
+          model: 'mock-commit-model',
+          requiresKey: false,
+        });
+        await evalInPage(`window.location.reload()`);
+        await sleep(600);
+        await waitForSelector('[data-testid="ide-menubar"]', 8000);
+        await sleep(600);
+
+        // Ensure AI Hub right panel is open and select openai-compat so AI Message deterministically hits mockAiSrv
+        await evalInPage(`(() => {
+          let sel = document.querySelector('[data-testid="ai-provider-select"]');
+          if (!sel) {
+            const aiBtn = document.querySelector('[data-testid="right-rail-ai-btn"]') || Array.from(document.querySelectorAll('.ide-rail-right .rail-btn')).find(b => /AI/i.test(b.textContent || b.title || ''));
+            if (aiBtn) aiBtn.click();
+          }
+        })()`);
+        await waitForSelector('[data-testid="ai-provider-select"]', 5000);
+        await evalInPage(`(() => {
+          const sel = document.querySelector('[data-testid="ai-provider-select"]');
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set;
+          setter.call(sel, 'openai-compat');
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await sleep(200);
+
+        // 1. Open Git panel, verify both Alpha.java and Beta.java appear, then uncheck Beta.java
+        await evalInPage(`document.querySelector('[title*="Git 提交"]')?.click()`);
+        await sleep(500);
+
+        await waitForSelector('[data-testid="git-ai-commit-btn"]', 5000);
+        await waitForSelector('[data-testid="git-file-checkbox"][data-file-path="Alpha.java"]', 5000);
+        await waitForSelector('[data-testid="git-file-checkbox"][data-file-path="Beta.java"]', 5000);
+
+        // Uncheck Beta.java so ONLY Alpha.java is checked!
+        const betaCheck = await evalInPage(`
+          (() => {
+            const cb = document.querySelector('[data-testid="git-file-checkbox"][data-file-path="Beta.java"]');
+            if (cb && cb.checked) cb.click();
+            return cb ? cb.checked : null;
+          })()
+        `);
+        if (betaCheck !== false) throw new Error(`Expected Beta.java unchecked, got ${betaCheck}`);
+
+        // Trigger AI Message -> must hit mockAiSrv and sanitize <think>/preamble/fences/chatter cleanly
+        await evalInPage(`document.querySelector('[data-testid="git-ai-commit-btn"]').click()`);
+        let msgVal = '';
+        for (let i = 0; i < 20; i++) {
+          await sleep(200);
+          msgVal = await evalInPage(`document.querySelector('[data-testid="git-commit-textarea"]')?.value || ''`);
+          if (msgVal.trim()) break;
+        }
+        if (msgVal.trim() !== 'feat(alpha): update first return value') {
+          throw new Error(`Expected exact sanitized AI commit message, got: ${JSON.stringify(msgVal)}`);
+        }
+        if (/<think>|Here is the commit|```|Let me know/i.test(msgVal)) {
+          throw new Error(`AI commit message leaked unstripped reasoning/fences/chatter: ${msgVal}`);
+        }
+        if (msgVal.includes('Beta')) {
+          throw new Error(`Unchecked Beta.java leaked into AI commit message: ${msgVal}`);
+        }
+
+        // Click Commit (1) -> MUST commit ONLY Alpha.java and preserve staged Beta.java!
+        const submitBtnText = await evalInPage(`document.querySelector('[data-testid="git-commit-submit-btn"]')?.textContent || ''`);
+        if (!submitBtnText.includes('(1)')) {
+          throw new Error(`Expected Commit (1), got ${submitBtnText}`);
+        }
+        await evalInPage(`document.querySelector('[data-testid="git-commit-submit-btn"]').click()`);
+        await sleep(900);
+        const headFiles = gitRun(['show', '--name-only', '--pretty=format:', 'HEAD']);
+        if (!headFiles.includes('Alpha.java') || headFiles.includes('Beta.java')) {
+          throw new Error(`Partial commit corrupted history! HEAD files: ${headFiles}`);
+        }
+        const stAfterCommit = gitRun(['status', '--porcelain=v1']);
+        if (!stAfterCommit.includes('M  Beta.java')) {
+          throw new Error(`Expected Beta.java preserved staged after partial commit, got: ${stAfterCommit}`);
+        }
+
+        // Verify Git Log Revert & Reset... modal UI (Soft / Mixed / Hard)
+        await evalInPage(`document.querySelector('[title*="Git 提交图谱"]')?.click()`);
+        await sleep(500);
+        await evalInPage(`document.querySelector('[data-testid="git-log-commit-row"]')?.click()`);
+        await waitForSelector('[data-testid="git-log-revert-btn"]', 4000);
+        await waitForSelector('[data-testid="git-log-reset-btn"]', 4000);
+        await evalInPage(`document.querySelector('[data-testid="git-log-reset-btn"]').click()`);
+        await waitForSelector('[data-testid="git-reset-modal"]', 4000);
+        const resetModalText = await evalInPage(`document.querySelector('[data-testid="git-reset-modal"]')?.innerText || ''`);
+        if (!resetModalText.includes('--soft') || !resetModalText.includes('--mixed') || !resetModalText.includes('--hard')) {
+          throw new Error(`Expected Soft/Mixed/Hard options in Reset modal, got: ${resetModalText}`);
+        }
+        await evalInPage(`document.querySelector('[data-testid="git-reset-modal"] .panel-header button')?.click()`);
+        await sleep(150);
+        await evalInPage(`document.querySelector('[title*="Git 提交图谱"]')?.click()`);
+        await sleep(150);
+
+        // 2. Open Beta.java in Monaco, then Rollback in Git panel -> open tab MUST immediately reload clean HEAD content!
+        await evalInPage(`(() => {
+          const btn = document.querySelector('[title*="项目目录"]');
+          if (btn && !btn.classList.contains('active')) btn.click();
+        })()`);
+        await waitForSelector('.tree-row[data-tree-rel="Beta.java"]', 5000);
+        await evalInPage(`document.querySelector('.tree-row[data-tree-rel="Beta.java"]')?.click()`);
+        await sleep(600);
+        await waitForSelector('.monaco-editor', 6000);
+        await evalInPage(`document.querySelector('[title*="Git 提交"]')?.click()`);
+        await sleep(400);
+        await evalInPage(`document.querySelector('[data-testid="git-file-rollback-btn"][data-file-path="Beta.java"]')?.click()`);
+        await waitForSelector('[data-testid="ide-dialog-confirm"]', 4000);
+        await evalInPage(`document.querySelector('[data-testid="ide-dialog-confirm"]').click()`);
+        await sleep(800);
+        const betaDiskAfter = fs.readFileSync(betaPath, 'utf8');
+        if (!betaDiskAfter.includes('return 10')) {
+          throw new Error(`Expected Beta.java disk restored to HEAD (return 10), got: ${betaDiskAfter}`);
+        }
+        const editorTextAfter = await evalInPage(`document.querySelector('.monaco-editor .view-lines')?.textContent || ''`);
+        if (editorTextAfter.includes('20') && !editorTextAfter.includes('10')) {
+          throw new Error(`Open Monaco tab stayed stale after Rollback! Visible text: ${editorTextAfter}`);
+        }
+
+        // 3. MyBatis XML ↑ gutter navigation icon + File Structure jump + Cmd+[ back without outdenting
+        const xmlGutterRes = await apiCall(`/api/symbols/gutter-nav?path=${encodeURIComponent(xmlPath)}`);
+        if (!Array.isArray(xmlGutterRes) || !xmlGutterRes.some((g) => g.direction === 'super')) {
+          throw new Error(`Expected MyBatis XML ↑ super gutter nav items, got: ${JSON.stringify(xmlGutterRes)}`);
+        }
+
+        // Open Alpha.java, trigger File Structure (⌘F12), jump to second(), then verify Cmd+[ inside focused Monaco doesn't dirty/outdent!
+        await evalInPage(`(() => {
+          const btn = document.querySelector('[title*="项目目录"]');
+          if (btn && !btn.classList.contains('active')) btn.click();
+        })()`);
+        await waitForSelector('.tree-row[data-tree-rel="Alpha.java"]', 5000);
+        await evalInPage(`document.querySelector('.tree-row[data-tree-rel="Alpha.java"]')?.click()`);
+        await sleep(500);
+        await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F12', metaKey: true, ctrlKey: true, bubbles: true }))`);
+        await waitForSelector('[data-testid="file-structure-modal"]', 4000);
+        await evalInPage(`
+          (() => {
+            const it = [...document.querySelectorAll('[data-testid="file-structure-item"]')].find(el => el.dataset.symbolName === 'second');
+            if (it) it.click();
+          })()
+        `);
+        await sleep(400);
+        const beforeBackVal = fs.readFileSync(alphaPath, 'utf8');
+        await evalInPage(`document.querySelector('.monaco-editor textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: '[', code: 'BracketLeft', metaKey: true, bubbles: true }))`);
+        await sleep(250);
+        const dirtyDotCount = await evalInPage(`document.querySelectorAll('.tab-item.active .dirty-dot').length`);
+        if (dirtyDotCount !== 0) {
+          throw new Error('Pressing Cmd+[ inside focused Monaco dirtied/outdented the buffer!');
+        }
+        if (fs.readFileSync(alphaPath, 'utf8') !== beforeBackVal) {
+          throw new Error('Alpha.java content changed after Cmd+[ navigation!');
+        }
+
+        // 4. Windows platform shortcut formatting parity check
+        await evalInPage(`window.__MB_PLATFORM_OVERRIDE__ = 'win32'`);
+        await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'F12', metaKey: true, ctrlKey: true, bubbles: true }))`);
+        await waitForSelector('[data-testid="file-structure-shortcut"]', 4000);
+        const winHint = await evalInPage(`document.querySelector('[data-testid="file-structure-shortcut"]')?.textContent?.trim() || ''`);
+        await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await evalInPage(`delete window.__MB_PLATFORM_OVERRIDE__`);
+        if (!winHint.includes('Ctrl')) {
+          throw new Error(`Expected Windows Ctrl+F12 hint when platform is win32, got ${winHint}`);
+        }
+      } finally {
+        await apiCall('/api/ai/providers', 'POST', {
+          id: 'openai-compat',
+          name: 'OpenAI / 自定义兼容 API',
+          mode: 'http',
+          baseUrl: 'https://api.openai.com/v1',
+          apiKey: '',
+          model: 'gpt-5',
+          requiresKey: false,
+        }).catch(() => {});
+        mockAiSrv.close();
+      }
     });
 
     // TC-091: Post-Workflow GC Trim & Active Memory Gate + Zero Console Errors

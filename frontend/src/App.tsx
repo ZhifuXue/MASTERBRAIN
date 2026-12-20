@@ -14,7 +14,7 @@ import { MenuBar } from './components/MenuBar';
 import { ProjectTreePanel } from './components/panels/ProjectTreePanel';
 import type { SearchEverywhereScope } from './components/modals/SearchModals';
 import { useDialog } from './components/modals/DialogContext';
-import { fmtShortcut } from './utils/platform';
+import { fmtShortcut, defaultKeymapForPlatform } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
   AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
@@ -127,7 +127,7 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState('darcula');
   const [fontSize, setFontSize] = useState(13);
   const [tabSize, setTabSize] = useState(4);
-  const [keymap, setKeymap] = useState('intellij-mac');
+  const [keymap, setKeymap] = useState(() => defaultKeymapForPlatform());
   const [importedThemes, setImportedThemes] = useState<ImportedTheme[]>([]);
   const [liveTemplates, setLiveTemplates] = useState<LiveTemplate[]>([]);
 
@@ -146,12 +146,16 @@ export const App: React.FC = () => {
 
   // Editor Tabs, Navigation History & Recent Files (Cmd+E)
   const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const tabsRef = useRef<OpenTab[]>([]);
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [splitTabId, setSplitTabId] = useState<string>('');
   const [recentFiles, setRecentFiles] = useState<{ path: string; relPath: string; title: string }[]>([]);
-  const [navHistory, setNavHistory] = useState<{ path: string; line?: number }[]>([]);
+  const [navHistory, setNavHistory] = useState<{ path: string; line?: number; col?: number }[]>([]);
   const [navIdx, setNavIdx] = useState(-1);
-  const navHistoryRef = useRef<{ items: { path: string; line?: number }[]; idx: number }>({ items: [], idx: -1 });
+  const navHistoryRef = useRef<{ items: { path: string; line?: number; col?: number }[]; idx: number }>({ items: [], idx: -1 });
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const [selectedCode, setSelectedCode] = useState('');
@@ -653,7 +657,7 @@ export const App: React.FC = () => {
         setTheme(info.state.activeTheme || 'darcula');
         setFontSize(info.state.fontSize || 13);
         setTabSize(info.ecosystem?.recommendedTabSize || info.state.tabSize || 4);
-        setKeymap(info.state.keymap || 'intellij-mac');
+        setKeymap(info.state.keymap || defaultKeymapForPlatform());
         if (info.state.fontFamily) {
           document.documentElement.style.setProperty('--font-mono', `${info.state.fontFamily}, "JetBrains Mono", Menlo, Consolas, monospace`);
         }
@@ -935,32 +939,33 @@ export const App: React.FC = () => {
     }
   }, [activeTabId, activeTab?.path, showBlame]);
 
-  const pushNavEntry = (path: string, line?: number) => {
+  const pushNavEntry = (path: string, line?: number, col?: number) => {
     const cur = navHistoryRef.current;
     let list = cur.idx >= 0 && cur.idx < cur.items.length - 1 ? cur.items.slice(0, cur.idx + 1) : [...cur.items];
 
     // Snapshot exact departure file & cursor line before jumping away (authentic IntelliJ Back behavior!)
     if (activeTab?.kind === 'file' && activeTab.path) {
       const depLine = cursor.line || 1;
+      const depCol = cursor.col || 1;
       const tip = list[list.length - 1];
       if (!tip) {
-        list.push({ path: activeTab.path, line: depLine });
+        list.push({ path: activeTab.path, line: depLine, col: depCol });
       } else if (tip.path === activeTab.path) {
-        list[list.length - 1] = { path: activeTab.path, line: depLine };
+        list[list.length - 1] = { path: activeTab.path, line: depLine, col: depCol };
       } else if (activeTab.path !== path) {
-        list.push({ path: activeTab.path, line: depLine });
+        list.push({ path: activeTab.path, line: depLine, col: depCol });
       }
     }
 
     const last = list[list.length - 1];
-    if (last && last.path === path && (line === undefined || last.line === line)) {
+    if (last && last.path === path && (line === undefined || Math.abs((last.line || 1) - (line || 1)) === 0)) {
       navHistoryRef.current = { items: list, idx: list.length - 1 };
       setNavHistory(list);
       setNavIdx(list.length - 1);
       return;
     }
 
-    list = [...list, { path, line }].slice(-60);
+    list = [...list, { path, line, col }].slice(-60);
     const nextIdx = list.length - 1;
     navHistoryRef.current = { items: list, idx: nextIdx };
     setNavHistory(list);
@@ -974,27 +979,28 @@ export const App: React.FC = () => {
     jumpLine?: number,
     inSplit = false,
     skipNav = false,
-    forcePreviewMode?: FilePreviewMode
+    forcePreviewMode?: FilePreviewMode,
+    jumpCol?: number,
   ) => {
-    const existing = tabs.find((t) => t.kind === 'file' && t.path === filePath);
+    const existing = tabsRef.current.find((t) => t.kind === 'file' && t.path === filePath);
     if (existing) {
       if (inSplit) setSplitTabId(existing.id);
       else setActiveTabId(existing.id);
-      if (jumpLine || forcePreviewMode) {
+      if (jumpLine || forcePreviewMode || jumpCol) {
         const nonce = Date.now();
         setTabs((prev) =>
           prev.map((t) =>
             t.id === existing.id
               ? {
                   ...t,
-                  ...(jumpLine ? { jumpLine, jumpNonce: nonce } : {}),
+                  ...(jumpLine ? { jumpLine, jumpCol: jumpCol || 0, jumpNonce: nonce } : {}),
                   ...(forcePreviewMode ? { previewMode: forcePreviewMode } : {}),
                 }
               : t
           )
         );
       }
-      if (!skipNav && existing.path) pushNavEntry(existing.path, jumpLine);
+      if (!skipNav && existing.path) pushNavEntry(existing.path, jumpLine, jumpCol);
       setRecentFiles((prev) => [{ path: existing.path!, relPath: existing.relPath || existing.title, title: existing.title }, ...prev.filter((x) => x.path !== existing.path)].slice(0, 25));
       return;
     }
@@ -1015,13 +1021,14 @@ export const App: React.FC = () => {
         eol: fc.eol || 'LF',
         lineCount: fc.lineCount || 1,
         jumpLine,
+        jumpCol: jumpCol || 0,
         jumpNonce: jumpLine ? Date.now() : undefined,
         previewMode: forcePreviewMode || prevCap?.defaultMode || 'editor',
       };
       setTabs((prev) => [...prev, tab]);
       if (inSplit) setSplitTabId(tab.id);
       else setActiveTabId(tab.id);
-      if (!skipNav) pushNavEntry(fc.path, jumpLine);
+      if (!skipNav) pushNavEntry(fc.path, jumpLine, jumpCol);
       setRecentFiles((prev) => [{ path: fc.path, relPath: fc.relPath || fc.name, title: fc.name }, ...prev.filter((x) => x.path !== fc.path)].slice(0, 25));
     } catch (e: any) {
       showToast(`Cannot open file: ${e.message}`);
@@ -1036,7 +1043,7 @@ export const App: React.FC = () => {
     if (target) {
       navHistoryRef.current = { items: cur.items, idx: nextIdx };
       setNavIdx(nextIdx);
-      openFile(target.path, target.line, false, true);
+      openFile(target.path, target.line, false, true, undefined, target.col);
     }
   };
 
@@ -1048,7 +1055,7 @@ export const App: React.FC = () => {
     if (target) {
       navHistoryRef.current = { items: cur.items, idx: nextIdx };
       setNavIdx(nextIdx);
-      openFile(target.path, target.line, false, true);
+      openFile(target.path, target.line, false, true, undefined, target.col);
     }
   };
 
@@ -1090,7 +1097,7 @@ export const App: React.FC = () => {
     if (!targets || targets.length === 0) return;
     if (targets.length === 1) {
       const target = targets[0];
-      openFile(target.path, target.line);
+      openFile(target.path, target.line, false, false, undefined, target.column);
       const label = target.container ? `${target.container}.${target.name}` : target.name;
       showToast(`↳ ${label} (${target.relPath}:${target.line})`);
       return;
@@ -1124,7 +1131,7 @@ export const App: React.FC = () => {
         );
         if (impls && impls.length === 1) {
           const target = impls[0];
-          openFile(target.path, target.line);
+          openFile(target.path, target.line, false, false, undefined, target.column);
           const label = target.container ? `${target.container}.${target.name}` : target.name;
           showToast(`↳ 已跳转到实现: ${label} (按 Alt+F7 查看全部引用)`);
           return;
@@ -1141,7 +1148,7 @@ export const App: React.FC = () => {
         return;
       }
       if (defs && defs.length === 1) {
-        openFile(defs[0].path, defs[0].line);
+        openFile(defs[0].path, defs[0].line, false, false, undefined, defs[0].column);
         return;
       }
       if (defs && defs.length > 1) {
@@ -1183,7 +1190,7 @@ export const App: React.FC = () => {
       );
       if (impls && impls.length === 1) {
         const target = impls[0];
-        openFile(target.path, target.line);
+        openFile(target.path, target.line, false, false, undefined, target.column);
         const label = target.container ? `${target.container}.${target.name}` : target.name;
         showToast(`↳ 已跳转到实现: ${label}`);
       } else if (impls && impls.length > 1) {
@@ -1294,12 +1301,92 @@ export const App: React.FC = () => {
 
   const reloadModifiedTabs = async (paths: string[]) => {
     const pathSet = new Set(paths);
-    const toReload = tabs.filter((t) => t.kind === 'file' && t.path && pathSet.has(t.path));
+    const toReload = tabsRef.current.filter((t) => t.kind === 'file' && t.path && pathSet.has(t.path));
     for (const t of toReload) {
       try {
         const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(t.path!)}`);
-        setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, content: fc.content || '', savedContent: fc.content || '', dirty: false } : x)));
+        setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, content: fc.content || '', savedContent: fc.content || '', dirty: false, eol: fc.eol || x.eol, lineCount: fc.lineCount || x.lineCount } : x)));
       } catch {}
+    }
+  };
+
+  const resolveRepoFilePath = (relOrPath: string): string => {
+    const raw = (relOrPath || '').trim();
+    if (!raw) return raw;
+    if (raw.startsWith('/') || /^[A-Za-z]:[\\/]/.test(raw)) return raw;
+    const norm = raw.replace(/\\/g, '/');
+    const matched = (gitStatus?.files || []).find((f) => f.path.replace(/\\/g, '/') === norm)
+      || (gitStatus?.workspaceFiles || []).find((f) => f.path.replace(/\\/g, '/') === norm || (f.workspacePath || '').replace(/\\/g, '/') === norm);
+    const base = matched?.workspacePath
+      ? workspaceRoot
+      : (gitStatus?.activeRepo || gitStatus?.root || workspaceRoot);
+    const rel = matched?.workspacePath || raw;
+    if (!base) return rel;
+    const sep = base.includes('\\') ? '\\' : '/';
+    return `${base.replace(/[\\/]+$/, '')}${sep}${rel.replace(/[\\/]+/g, sep).replace(/^[\\/]+/, '')}`;
+  };
+
+  // Authentic IntelliJ "Save All before VCS operation": flush dirty editor buffers to disk
+  // so Commit, AI Message, Stage, Checkout, Merge, and Stash always see exact editor contents!
+  const flushDirtyTabsForGit = async (_filterRelPaths?: string[]) => {
+    const dirtyTabs = tabsRef.current.filter((t) => t.kind === 'file' && t.dirty && t.path && !t.isBinary);
+    if (dirtyTabs.length === 0) return;
+    for (const t of dirtyTabs) {
+      const content = t.content || '';
+      try {
+        await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: t.path, content }) });
+        setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, savedContent: content, dirty: false } : x)));
+      } catch {}
+    }
+  };
+
+  // Reload open editor tabs from disk after any working-tree-mutating Git action (Rollback, Pull, Checkout, Merge, Stash Pop/Apply, Revert, Reset, Conflict Resolve)
+  const syncOpenTabsWithDisk = async (targetRelPaths?: string[], forceOverwriteDirty = false) => {
+    const openFileTabs = tabsRef.current.filter((t) => t.kind === 'file' && t.path && !t.isBinary);
+    if (openFileTabs.length === 0) return;
+    const targetNormSet = new Set(
+      (targetRelPaths || []).map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
+    );
+    const closedIds: string[] = [];
+    let activeUpdatedPath = '';
+    for (const t of openFileTabs) {
+      const tNorm = (t.path || '').replace(/\\/g, '/');
+      const rNorm = (t.relPath || '').replace(/\\/g, '/');
+      const isTargeted = targetNormSet.size > 0 && (
+        targetNormSet.has(rNorm)
+        || [...targetNormSet].some((rel) => tNorm === rel || tNorm.endsWith('/' + rel))
+      );
+      const shouldForce = forceOverwriteDirty && (targetNormSet.size === 0 || isTargeted);
+      if (t.dirty && !shouldForce) continue;
+      try {
+        const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(t.path!)}`);
+        const nextContent = fc.content || '';
+        if (nextContent !== t.content || t.dirty || fc.eol !== t.eol) {
+          setTabs((prev) => prev.map((x) => (
+            x.id === t.id
+              ? { ...x, content: nextContent, savedContent: nextContent, dirty: false, eol: fc.eol || x.eol, lineCount: fc.lineCount || x.lineCount }
+              : x
+          )));
+          if (t.id === activeTabId) activeUpdatedPath = t.path!;
+        }
+      } catch {
+        // File no longer exists on disk (e.g. untracked deleted or removed on branch checkout)
+        closedIds.push(t.id);
+      }
+    }
+    if (closedIds.length > 0) {
+      const closedSet = new Set(closedIds);
+      setTabs((prev) => {
+        const next = prev.filter((x) => !closedSet.has(x.id));
+        if (closedSet.has(activeTabId)) {
+          setActiveTabId(next[next.length - 1]?.id || '');
+        }
+        return next;
+      });
+    }
+    setGutterRefreshNonce((n) => n + 1);
+    if (activeUpdatedPath) {
+      runDiagnostics(activeUpdatedPath);
     }
   };
 
@@ -1499,7 +1586,9 @@ export const App: React.FC = () => {
         language: langMap[ext] || 'plaintext',
         readOnly: staged,
         onApplyModified: staged ? undefined : async (newText) => {
-          await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: relPath, content: newText }) });
+          const targetAbs = resolveRepoFilePath(relPath);
+          await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: targetAbs, content: newText }) });
+          await syncOpenTabsWithDisk([relPath], true);
           showToast(`Saved ${relPath}`);
           refreshGit();
         },
@@ -1609,7 +1698,13 @@ export const App: React.FC = () => {
   const runQuickGitOp = async (op: 'pull' | 'push' | 'fetch') => {
     showToast(`Git ${op}...`);
     try {
+      if (op === 'pull' || op === 'push') {
+        await flushDirtyTabsForGit();
+      }
       const r = await api<GitOpResult>('/api/git/smart-op', { method: 'POST', body: JSON.stringify({ op }) });
+      if (op === 'pull') {
+        await syncOpenTabsWithDisk();
+      }
       await refreshGit();
       if (r.ok) {
         showToast(r.output || `Git ${op} completed`);
@@ -1627,7 +1722,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const runOneShotAI = async (action: string, prompt: string, attachments: any[]): Promise<string> => {
+  const runOneShotAI = async (action: string, prompt: string, attachments: any[], timeoutMs?: number): Promise<string> => {
     let targetProviderId = aiProviderId;
     try {
       const list = await api<AIProvider[]>('/api/ai/providers');
@@ -1635,18 +1730,29 @@ export const App: React.FC = () => {
       if (!cur || !cur.detected) {
         const ready = (list || []).find((p) => p.detected);
         if (ready) targetProviderId = ready.id;
+        else throw new Error('尚未配置可用 AI 模型提供商');
       }
-    } catch {}
+    } catch (e: any) {
+      if (e?.message?.includes('尚未配置')) throw e;
+    }
+    const ms = timeoutMs || (action === 'commit-msg' ? 25000 : 180000);
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), ms);
     let out = '';
-    await streamSSE(
-      '/api/ai/stream',
-      { providerId: targetProviderId, action, prompt, workspace: workspaceRoot, attachments },
-      (evt) => {
-        if (evt.type === 'chunk') out += evt.data;
-        if (evt.type === 'error') throw new Error(evt.data);
-      }
-    );
-    return out;
+    try {
+      await streamSSE(
+        '/api/ai/stream',
+        { providerId: targetProviderId, action, prompt, workspace: workspaceRoot, attachments },
+        (evt) => {
+          if (evt.type === 'chunk') out += evt.data;
+          if (evt.type === 'error') throw new Error(evt.data);
+        },
+        ctrl.signal,
+      );
+      return out;
+    } finally {
+      window.clearTimeout(timer);
+    }
   };
 
   const handleVisualPlanApplied = async (res: ApplyPlanResult) => {
@@ -1986,10 +2092,12 @@ export const App: React.FC = () => {
       else if (mod && e.key === ',') { e.preventDefault(); setSettingsSection(undefined); setShowSettings(true); }
       else if (mod && !e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); goToLinePrompt(); }
       else if (mod && !e.shiftKey && !e.altKey && k === 'g' && keymap === 'intellij-win') { e.preventDefault(); goToLinePrompt(); }
-      else if (mod && e.key === '[') { e.preventDefault(); navigateBack(); }
-      else if (mod && e.key === ']') { e.preventDefault(); navigateForward(); }
-      else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
-      else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
+      else if (e.key === '[' && !e.altKey && !e.shiftKey && ((isMac && e.metaKey) || (keymap === 'intellij-mac' && mod))) { e.preventDefault(); navigateBack(); }
+      else if (e.key === ']' && !e.altKey && !e.shiftKey && ((isMac && e.metaKey) || (keymap === 'intellij-mac' && mod))) { e.preventDefault(); navigateForward(); }
+      else if (mod && e.altKey && !e.shiftKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
+      else if (mod && e.altKey && !e.shiftKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
+      else if (!isMac && (keymap === 'vscode' || keymap === 'eclipse') && e.altKey && !mod && !e.shiftKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
+      else if (!isMac && (keymap === 'vscode' || keymap === 'eclipse') && e.altKey && !mod && !e.shiftKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
       else if (mod && e.key === '`') { e.preventDefault(); setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); }
       else if (mod && e.key === '\\') { e.preventDefault(); handleAction('toggle-split'); }
       else if (e.altKey && e.key === '1') { e.preventDefault(); setLeftTool((c) => (c === 'project' ? null : 'project')); }
@@ -1998,8 +2106,21 @@ export const App: React.FC = () => {
       else if (e.altKey && e.key === '7') { e.preventDefault(); setLeftTool((c) => (c === 'structure' ? null : 'structure')); }
       else if (e.altKey && e.key === '9') { e.preventDefault(); setBottomTool((c) => (c === 'gitlog' ? null : 'gitlog')); }
     };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        navigateBack();
+      } else if (e.button === 4) {
+        e.preventDefault();
+        navigateForward();
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
   }, [
     activeTabId, splitTabId, navIdx, navHistory, keymap, activeTab?.content, lastEditLoc, workspaceRoot,
     openPopover, tabCtxMenu, showUpdateModal, showFeatureMatrix, visualAiReview.open, compareBranchTarget, conflictModal.open,
@@ -2527,8 +2648,10 @@ export const App: React.FC = () => {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && newBranchInput.trim()) {
                   const n = newBranchInput.trim();
-                  api<GitCheckoutResult>('/api/git/smart-checkout', { method: 'POST', body: JSON.stringify({ branch: n, create: true }) })
-                    .then((r) => {
+                  flushDirtyTabsForGit()
+                    .then(() => api<GitCheckoutResult>('/api/git/smart-checkout', { method: 'POST', body: JSON.stringify({ branch: n, create: true }) }))
+                    .then(async (r) => {
+                      await syncOpenTabsWithDisk();
                       setNewBranchInput('');
                       setOpenPopover(null);
                       refreshGit();
@@ -2542,7 +2665,9 @@ export const App: React.FC = () => {
               disabled={!newBranchInput.trim()}
               onClick={async () => {
                 const n = newBranchInput.trim();
+                await flushDirtyTabsForGit();
                 const r = await api<GitCheckoutResult>('/api/git/smart-checkout', { method: 'POST', body: JSON.stringify({ branch: n, create: true }) });
+                await syncOpenTabsWithDisk();
                 setNewBranchInput('');
                 setOpenPopover(null);
                 refreshGit();
@@ -2576,11 +2701,13 @@ export const App: React.FC = () => {
                         className="btn btn-ghost btn-sm"
                         style={{ padding: '2px 6px' }}
                         onClick={async () => {
+                          await flushDirtyTabsForGit();
                           const r = await api<GitCheckoutResult>('/api/git/smart-checkout', {
                             method: 'POST',
                             body: JSON.stringify({ branch: b.name, create: false }),
                           });
                           if (r.ok) {
+                            await syncOpenTabsWithDisk();
                             setOpenPopover(null);
                             refreshGit();
                             showToast(`Checked out ${b.name}`);
@@ -2595,6 +2722,7 @@ export const App: React.FC = () => {
                                 method: 'POST',
                                 body: JSON.stringify({ branch: b.name, create: false, smartStash: true }),
                               });
+                              await syncOpenTabsWithDisk();
                               setOpenPopover(null);
                               refreshGit();
                               showToast(r2.output || (r2.ok ? `Smart Checkout -> ${b.name}` : r2.errorMessage || 'Checkout failed'));
@@ -2612,10 +2740,12 @@ export const App: React.FC = () => {
                         style={{ padding: '2px 5px' }}
                         title={`Merge ${b.name} into ${gitStatus.branch}`}
                         onClick={async () => {
+                          await flushDirtyTabsForGit();
                           const r = await api<GitOpResult>('/api/git/smart-op', {
                             method: 'POST',
                             body: JSON.stringify({ op: 'merge', target: b.name }),
                           });
+                          await syncOpenTabsWithDisk();
                           setOpenPopover(null);
                           await refreshGit();
                           if (r.ok) {
@@ -2894,11 +3024,19 @@ export const App: React.FC = () => {
                     status={gitStatus}
                     onRefresh={refreshGit}
                     onSelectRepo={selectGitRepo}
-                    onOpenFile={(rel) => openFile(rel)}
+                    onOpenFile={(rel) => openFile(resolveRepoFilePath(rel))}
                     onOpenDiff={handleOpenGitDiff}
                     onOpenConflictResolver={handleOpenConflictResolver}
                     onCompareBranch={(target) => setCompareBranchTarget(target)}
-                    onAIGenerateCommit={(diff) => runOneShotAI('commit-msg', 'Generate a clean commit message for this diff.', [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }])}
+                    onBeforeGitReadOrMutate={flushDirtyTabsForGit}
+                    onAfterWorkingTreeChanged={syncOpenTabsWithDisk}
+                    onAIGenerateCommit={(diff, meta) => {
+                      const extras: string[] = [];
+                      if (meta?.amend) extras.push('Note: this is an --amend commit message.');
+                      if (meta?.userHint) extras.push(`User context hint: ${meta.userHint}`);
+                      const prompt = `Generate a clean Conventional Commit message for this diff.${extras.length ? '\n' + extras.join('\n') : ''}`;
+                      return runOneShotAI('commit-msg', prompt, [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }]);
+                    }}
                     onAICodeReview={(diff, title) => {
                       setRightTool('ai');
                       setPendingAI({
@@ -3516,6 +3654,7 @@ export const App: React.FC = () => {
                             wordWrap={appState?.wordWrap || 'off'}
                             minimap={!!appState?.minimap}
                             jumpLine={activeTab.jumpLine}
+                            jumpCol={activeTab.jumpCol}
                             jumpNonce={activeTab.jumpNonce}
                             blameLines={blameLines}
                             showBlame={showBlame}
@@ -3529,6 +3668,8 @@ export const App: React.FC = () => {
                             onGoToImplementation={handleGoToImplementation}
                             onJumpToSymbols={handleJumpToSymbols}
                             onFileStructure={() => setShowFileStructure(true)}
+                            onNavigateBack={navigateBack}
+                            onNavigateForward={navigateForward}
                             onNextDiagnostic={handleNextDiagnostic}
                             onFindUsages={findUsagesForWord}
                             onRenameSymbol={(w) => setRenameTarget(w)}
@@ -3630,6 +3771,8 @@ export const App: React.FC = () => {
                             onGoToImplementation={(w, ln) => handleGoToImplementation(w, ln, splitTab.path)}
                             onJumpToSymbols={handleJumpToSymbols}
                             onFileStructure={() => setShowFileStructure(true)}
+                            onNavigateBack={navigateBack}
+                            onNavigateForward={navigateForward}
                             onFindUsages={findUsagesForWord}
                             onRenameSymbol={(w) => setRenameTarget(w)}
                             onExecuteSQL={executeSQLFromEditor}
@@ -3948,6 +4091,8 @@ export const App: React.FC = () => {
                         initialSubTab={gitLogSubTab}
                         onClearFileFilter={() => setGitHistoryFile('')}
                         onRefreshGit={refreshGit}
+                        onBeforeGitReadOrMutate={flushDirtyTabsForGit}
+                        onAfterWorkingTreeChanged={syncOpenTabsWithDisk}
                         onOpenCommitFileDiff={handleOpenCommitDiff}
                         onOpenStashFileDiff={handleOpenStashFileDiff}
                         onOpenConflictResolver={handleOpenConflictResolver}
@@ -4317,9 +4462,9 @@ export const App: React.FC = () => {
             fileName={activeTab?.kind === 'file' ? activeTab.title : ''}
             symbols={symbols}
             onClose={() => setShowFileStructure(false)}
-            onJump={(line) => {
+            onJump={(line, col) => {
               if (activeTab?.kind === 'file' && activeTab.path) {
-                openFile(activeTab.path, line);
+                openFile(activeTab.path, line, false, false, undefined, col);
               }
             }}
           />
@@ -4330,7 +4475,7 @@ export const App: React.FC = () => {
             title={symbolPicker.title}
             items={symbolPicker.items}
             onClose={() => setSymbolPicker((p) => ({ ...p, open: false }))}
-            onSelect={(sym) => openFile(sym.path, sym.line)}
+            onSelect={(sym) => openFile(sym.path, sym.line, false, false, undefined, sym.column)}
           />
         )}
         {showVcsPopup && (
@@ -4499,6 +4644,7 @@ export const App: React.FC = () => {
             inProgressState={gitStatus?.inProgressState}
             onClose={() => setConflictModal({ open: false })}
             onRefreshGit={refreshGit}
+            onAfterWorkingTreeChanged={(paths) => syncOpenTabsWithDisk(paths, true)}
             onAISmartMerge={handleAISmartMerge}
           />
         )}

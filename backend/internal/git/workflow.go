@@ -47,6 +47,12 @@ func (e *Engine) DetectInProgressState(repoRoot string) (state string, mergeMsg 
 		}
 		return "CHERRY-PICK", mergeMsg
 	}
+	if _, err := os.Stat(filepath.Join(gd, "REVERT_HEAD")); err == nil {
+		if b, err := os.ReadFile(filepath.Join(gd, "MERGE_MSG")); err == nil {
+			mergeMsg = strings.TrimSpace(string(b))
+		}
+		return "REVERT", mergeMsg
+	}
 	return "", ""
 }
 
@@ -249,6 +255,30 @@ func (e *Engine) RunSmartOp(dir, op, target, newName string) OpResult {
 		args = []string{"cherry-pick", "--abort"}
 	case "continue-cherry-pick":
 		args = []string{"-c", "core.editor=true", "cherry-pick", "--continue"}
+	case "revert":
+		if strings.TrimSpace(target) == "" {
+			return OpResult{OK: false, ErrorMessage: "commit hash is required for revert"}
+		}
+		args = []string{"revert", "--no-edit", strings.TrimSpace(target)}
+	case "abort-revert":
+		args = []string{"revert", "--abort"}
+	case "continue-revert":
+		args = []string{"-c", "core.editor=true", "revert", "--continue"}
+	case "reset-soft":
+		if strings.TrimSpace(target) == "" {
+			return OpResult{OK: false, ErrorMessage: "target revision is required for reset"}
+		}
+		args = []string{"reset", "--soft", strings.TrimSpace(target)}
+	case "reset-mixed":
+		if strings.TrimSpace(target) == "" {
+			return OpResult{OK: false, ErrorMessage: "target revision is required for reset"}
+		}
+		args = []string{"reset", "--mixed", strings.TrimSpace(target)}
+	case "reset-hard":
+		if strings.TrimSpace(target) == "" {
+			return OpResult{OK: false, ErrorMessage: "target revision is required for reset"}
+		}
+		args = []string{"reset", "--hard", strings.TrimSpace(target)}
 	case "rename":
 		args = []string{"branch", "-m", target, newName}
 	case "delete":

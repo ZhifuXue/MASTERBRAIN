@@ -13,13 +13,18 @@ interface GitConflictModalProps {
   open: boolean;
   initialPath?: string;
   conflictedFiles: string[];
-  inProgressState?: string; // "MERGE" | "REBASE" | "CHERRY-PICK" | ""
+  inProgressState?: string; // "MERGE" | "REBASE" | "CHERRY-PICK" | "REVERT" | ""
   onClose: () => void;
   onRefreshGit: () => Promise<void> | void;
+  onAfterWorkingTreeChanged?: (paths?: string[]) => Promise<void> | void;
   onAISmartMerge?: (path: string, ours: string, theirs: string, base: string, merged: string) => Promise<string>;
 }
 
-function buildResolvedFromChoices(rawMerged: string, hunks: ConflictHunk[], choices: Record<number, HunkChoice>): string {
+function detectEol(text: string): '\r\n' | '\n' {
+  return /\r\n/.test(text) ? '\r\n' : '\n';
+}
+
+function buildResolvedFromChoices(rawMerged: string, hunks: ConflictHunk[], choices: Record<number, HunkChoice>, eol: '\r\n' | '\n' = '\n'): string {
   if (!hunks || hunks.length === 0) return rawMerged;
   const lines = rawMerged.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
@@ -49,7 +54,7 @@ function buildResolvedFromChoices(rawMerged: string, hunks: ConflictHunk[], choi
     out.push(lines[cursor]);
     cursor++;
   }
-  return out.join('\n');
+  return out.join(eol);
 }
 
 function countRemainingMarkers(text: string): number {
@@ -63,6 +68,7 @@ export const GitConflictModal: React.FC<GitConflictModalProps> = ({
   inProgressState,
   onClose,
   onRefreshGit,
+  onAfterWorkingTreeChanged,
   onAISmartMerge,
 }) => {
   const { showConfirm } = useDialog();
@@ -124,24 +130,26 @@ export const GitConflictModal: React.FC<GitConflictModalProps> = ({
 
   const setHunkChoice = (hunkId: number, choice: HunkChoice) => {
     if (!data) return;
+    const eol = detectEol(rawMerged || data.ours || '');
     const next = { ...choices, [hunkId]: choice };
     setChoices(next);
-    setMergedText(buildResolvedFromChoices(rawMerged, data.hunks || [], next));
+    setMergedText(buildResolvedFromChoices(rawMerged, data.hunks || [], next, eol));
   };
 
   const applyAllHunks = (choice: HunkChoice) => {
     if (!data) return;
+    const eol = detectEol(rawMerged || data.ours || '');
     if (!data.hunks || data.hunks.length === 0) {
       if (choice === 'ours') setMergedText(data.ours);
       else if (choice === 'theirs') setMergedText(data.theirs);
-      else if (choice === 'both-lr') setMergedText(data.ours + '\n' + data.theirs);
-      else if (choice === 'both-rl') setMergedText(data.theirs + '\n' + data.ours);
+      else if (choice === 'both-lr') setMergedText(data.ours + eol + data.theirs);
+      else if (choice === 'both-rl') setMergedText(data.theirs + eol + data.ours);
       return;
     }
     const next: Record<number, HunkChoice> = {};
     for (const h of data.hunks) next[h.id] = choice;
     setChoices(next);
-    setMergedText(buildResolvedFromChoices(rawMerged, data.hunks, next));
+    setMergedText(buildResolvedFromChoices(rawMerged, data.hunks, next, eol));
   };
 
   const handleAIMerge = async () => {
@@ -151,9 +159,9 @@ export const GitConflictModal: React.FC<GitConflictModalProps> = ({
     try {
       const result = await onAISmartMerge(data.path, data.ours, data.theirs, data.base, mergedText);
       if (result && result.trim()) {
-        // Strip accidental markdown code fences if model wrapped it
-        let clean = result.trim();
-        const fence = clean.match(/^```[\w-]*\n([\s\S]*?)\n```$/);
+        // Strip accidental markdown code fences or <think> tags if model wrapped it
+        let clean = result.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        const fence = clean.match(/^```[\w-]*\r?\n([\s\S]*?)\r?\n```$/);
         if (fence) clean = fence[1];
         setMergedText(clean);
         setViewMode('three-way');
@@ -191,6 +199,7 @@ export const GitConflictModal: React.FC<GitConflictModalProps> = ({
       const nextResolved = new Set(resolvedSet);
       nextResolved.add(data.path);
       setResolvedSet(nextResolved);
+      await onAfterWorkingTreeChanged?.([data.path]);
       await onRefreshGit();
       const nextUnresolved = conflictedFiles.find((f) => !nextResolved.has(f));
       if (nextUnresolved) {
@@ -209,7 +218,8 @@ export const GitConflictModal: React.FC<GitConflictModalProps> = ({
   const handleCompleteInProgress = async () => {
     const op = inProgressState === 'REBASE' ? 'continue-rebase'
       : inProgressState === 'CHERRY-PICK' ? 'continue-cherry-pick'
-        : 'continue-merge';
+        : inProgressState === 'REVERT' ? 'continue-revert'
+          : 'continue-merge';
     setBusy(true);
     setNotice('');
     try {
@@ -217,6 +227,7 @@ export const GitConflictModal: React.FC<GitConflictModalProps> = ({
         method: 'POST',
         body: JSON.stringify({ op }),
       });
+      await onAfterWorkingTreeChanged?.();
       await onRefreshGit();
       if (res.ok) {
         onClose();
@@ -246,13 +257,15 @@ export const GitConflictModal: React.FC<GitConflictModalProps> = ({
     if (!ok) return;
     const op = label === 'REBASE' ? 'abort-rebase'
       : label === 'CHERRY-PICK' ? 'abort-cherry-pick'
-        : 'abort-merge';
+        : label === 'REVERT' ? 'abort-revert'
+          : 'abort-merge';
     setBusy(true);
     try {
       await api<GitOpResult>('/api/git/smart-op', {
         method: 'POST',
         body: JSON.stringify({ op }),
       });
+      await onAfterWorkingTreeChanged?.();
       await onRefreshGit();
       onClose();
     } catch (e: any) {

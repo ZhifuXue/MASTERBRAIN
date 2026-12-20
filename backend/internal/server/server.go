@@ -1084,12 +1084,35 @@ func (s *Server) handleGitInit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
+func (s *Server) resolveGitRepoAndPaths(r *http.Request, explicitRepo string, paths []string) (string, []string) {
+	if strings.TrimSpace(explicitRepo) != "" {
+		return strings.TrimSpace(explicitRepo), paths
+	}
+	if len(paths) == 0 {
+		return s.repoDir(r), nil
+	}
+	repoDir, firstRel := s.resolveGitTarget(r, paths[0])
+	relPaths := make([]string, 0, len(paths))
+	relPaths = append(relPaths, firstRel)
+	for _, p := range paths[1:] {
+		pDir, pRel := s.resolveGitTarget(r, p)
+		if pDir == repoDir {
+			relPaths = append(relPaths, pRel)
+		} else {
+			relPaths = append(relPaths, p)
+		}
+	}
+	return repoDir, relPaths
+}
+
 func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Paths []string `json:"paths"`
+		Repo  string   `json:"repo"`
 	}
 	_ = decodeJSON(r, &body)
-	if err := s.Git.Stage(s.repoDir(r), body.Paths); err != nil {
+	repoDir, relPaths := s.resolveGitRepoAndPaths(r, body.Repo, body.Paths)
+	if err := s.Git.Stage(repoDir, relPaths); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
@@ -1099,9 +1122,11 @@ func (s *Server) handleGitStage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Paths []string `json:"paths"`
+		Repo  string   `json:"repo"`
 	}
 	_ = decodeJSON(r, &body)
-	if err := s.Git.Unstage(s.repoDir(r), body.Paths); err != nil {
+	repoDir, relPaths := s.resolveGitRepoAndPaths(r, body.Repo, body.Paths)
+	if err := s.Git.Unstage(repoDir, relPaths); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
@@ -1111,9 +1136,11 @@ func (s *Server) handleGitUnstage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Paths []string `json:"paths"`
+		Repo  string   `json:"repo"`
 	}
 	_ = decodeJSON(r, &body)
-	if err := s.Git.Discard(s.repoDir(r), body.Paths); err != nil {
+	repoDir, relPaths := s.resolveGitRepoAndPaths(r, body.Repo, body.Paths)
+	if err := s.Git.Discard(repoDir, relPaths); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
@@ -1122,15 +1149,18 @@ func (s *Server) handleGitDiscard(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGitCommit(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Message  string `json:"message"`
-		Amend    bool   `json:"amend"`
-		StageAll bool   `json:"stageAll"`
+		Message  string   `json:"message"`
+		Amend    bool     `json:"amend"`
+		StageAll bool     `json:"stageAll"`
+		Paths    []string `json:"paths"`
+		Repo     string   `json:"repo"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	out, err := s.Git.Commit(s.repoDir(r), body.Message, body.Amend, body.StageAll)
+	repoDir, relPaths := s.resolveGitRepoAndPaths(r, body.Repo, body.Paths)
+	out, err := s.Git.Commit(repoDir, body.Message, body.Amend, body.StageAll, relPaths)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1369,7 +1399,8 @@ func (s *Server) handleGitCommitFiles(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGitCommitDiff(w http.ResponseWriter, r *http.Request) {
 	hash := r.URL.Query().Get("hash")
 	file := r.URL.Query().Get("path")
-	diff, err := s.Git.CommitFileDiff(s.repoDir(r), hash, file)
+	dir, rel := s.resolveGitTarget(r, file)
+	diff, err := s.Git.CommitFileDiff(dir, hash, rel)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1445,7 +1476,8 @@ func (s *Server) handleGitChangelist(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGitConflicts(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query().Get("path")
-	data, err := s.Git.ConflictVersions(s.repoDir(r), p)
+	dir, rel := s.resolveGitTarget(r, p)
+	data, err := s.Git.ConflictVersions(dir, rel)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1457,12 +1489,18 @@ func (s *Server) handleGitResolveConflict(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
+		Repo    string `json:"repo"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	if err := s.Git.ResolveConflict(s.repoDir(r), body.Path, body.Content); err != nil {
+	repoDir, rel := s.resolveGitTarget(r, body.Path)
+	if strings.TrimSpace(body.Repo) != "" {
+		repoDir = strings.TrimSpace(body.Repo)
+		rel = body.Path
+	}
+	if err := s.Git.ResolveConflict(repoDir, rel, body.Content); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}

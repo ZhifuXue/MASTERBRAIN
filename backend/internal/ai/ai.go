@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -914,14 +915,28 @@ func (m *Manager) refreshDetections() {
 		} else if _, envName := resolveEnvAPIKey(p.EnvVars); envName != "" {
 			p.Detected = p.BaseURL != ""
 			p.AuthSource = "env:" + envName
-		} else if !p.RequiresKey && p.BaseURL != "" {
-			p.Detected = true
-			p.AuthSource = "local"
+		} else if !p.RequiresKey && p.BaseURL != "" && isLocalHostURL(p.BaseURL) {
+			if _, ok := probeOpenAICompatLocal(p.BaseURL); ok {
+				p.Detected = true
+				p.AuthSource = "local"
+			} else {
+				p.Detected = false
+				p.AuthSource = "none"
+			}
 		} else {
 			p.Detected = false
 			p.AuthSource = "none"
 		}
 	}
+}
+
+func isLocalHostURL(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(low, "http://127.0.0.1") ||
+		strings.HasPrefix(low, "http://localhost") ||
+		strings.HasPrefix(low, "http://[::1]") ||
+		strings.HasPrefix(low, "https://127.0.0.1") ||
+		strings.HasPrefix(low, "https://localhost")
 }
 
 func (m *Manager) ListProviders(rescan bool) []ProviderConfig {
@@ -1146,6 +1161,15 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 	}
 }
 
+func systemPromptForAction(action string) string {
+	if action == "commit-msg" {
+		return "You are a senior software engineer writing a Git commit message in Conventional Commits format (type(scope): subject). Output ONLY the raw commit message (concise subject line <= 72 chars, optional blank line and bullet points). Do NOT wrap in markdown code fences, do NOT output <think> reasoning tags, and do NOT add conversational preamble or explanations."
+	}
+	return "You are an expert AI coding assistant inside MASTERBRAIN IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks."
+}
+
+var reANSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
 func buildFullPrompt(req PromptRequest) string {
 	var sb strings.Builder
 	switch req.Action {
@@ -1158,7 +1182,7 @@ func buildFullPrompt(req PromptRequest) string {
 	case "tests":
 		sb.WriteString("You are a test engineer. Write thorough unit tests (JUnit 5 for Java, pytest for Python, or idiomatic framework for the language) covering normal cases and edge cases.\n\n")
 	case "commit-msg":
-		sb.WriteString("Generate a concise, high-signal Conventional Commit message (subject line <= 72 chars + optional bullet points) for the following git diff. Output ONLY the commit message text without markdown code fences.\n\n")
+		sb.WriteString("Generate a concise, high-signal Conventional Commit message (subject line <= 72 chars + optional bullet points) for the following git diff. Output ONLY the raw commit message text without markdown code fences, <think> tags, or explanations.\n\n")
 	case "code-review":
 		sb.WriteString("Perform a thorough IntelliJ-grade code review on the following git diff. Group findings by: Critical Bugs, Performance/Memory, Maintainability, and Positive Highlights.\n\n")
 	case "sql":
@@ -1179,8 +1203,12 @@ func buildFullPrompt(req PromptRequest) string {
 		sb.WriteString("=== Attached IDE Context ===\n")
 		for _, att := range req.Attachments {
 			content := att.Content
-			if len(content) > 24000 {
-				content = content[:24000] + "\n... [truncated]"
+			maxLen := 24000
+			if att.Kind == "git-diff" || req.Action == "commit-msg" {
+				maxLen = 48000
+			}
+			if len(content) > maxLen {
+				content = content[:maxLen] + "\n... [truncated]"
 			}
 			sb.WriteString(fmt.Sprintf("\n--- [%s] %s (%s) ---\n%s\n", att.Kind, att.Title, att.Path, content))
 		}
@@ -1228,12 +1256,13 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	}
 
 	fullPrompt := buildFullPrompt(req)
+	sysPrompt := systemPromptForAction(req.Action)
 
 	if prov.Mode == "http" {
 		if isAnthropicProvider(prov) {
-			m.streamAnthropic(r.Context(), prov, req.History, fullPrompt, send)
+			m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
 		} else {
-			m.streamHTTP(r.Context(), prov, req.History, fullPrompt, send)
+			m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
 		}
 		return
 	}
@@ -1256,9 +1285,9 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	if bin == "" {
 		if prov.effectiveAPIKey() != "" && prov.BaseURL != "" {
 			if isAnthropicProvider(prov) {
-				m.streamAnthropic(r.Context(), prov, req.History, fullPrompt, send)
+				m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
 			} else {
-				m.streamHTTP(r.Context(), prov, req.History, fullPrompt, send)
+				m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
 			}
 			return
 		}
@@ -1370,12 +1399,16 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	go func() {
 		defer wg.Done()
 		buf := make([]byte, 2048)
+		inThink := false
 		for {
 			n, err := stdout.Read(buf)
 			if n > 0 {
-				mu.Lock()
-				send("chunk", string(buf[:n]))
-				mu.Unlock()
+				cleaned := reANSI.ReplaceAllString(string(buf[:n]), "")
+				if cleaned != "" {
+					mu.Lock()
+					emitTextWithThinkTags(cleaned, &inThink, send)
+					mu.Unlock()
+				}
 			}
 			if err != nil {
 				return
@@ -1411,7 +1444,7 @@ func isAnthropicProvider(prov *ProviderConfig) bool {
 	return strings.Contains(strings.ToLower(prov.BaseURL), "api.anthropic.com")
 }
 
-func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, history []ChatTurn, fullPrompt string, send func(evt, text string)) {
+func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, history []ChatTurn, sysPrompt string, fullPrompt string, send func(evt, text string)) {
 	apiKey := prov.effectiveAPIKey()
 	if apiKey == "" {
 		send("error", fmt.Sprintf("请先配置 %s 的 Anthropic API Key，或安装并登录本机 Claude Code CLI。", prov.Name))
@@ -1442,11 +1475,14 @@ func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, his
 	if model == "" {
 		model = "claude-sonnet-4-6"
 	}
+	if strings.TrimSpace(sysPrompt) == "" {
+		sysPrompt = systemPromptForAction("")
+	}
 	payload := map[string]interface{}{
 		"model":      model,
 		"max_tokens": 8192,
 		"stream":     true,
-		"system":     "You are an expert AI coding assistant inside MASTERBRAIN IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks.",
+		"system":     sysPrompt,
 		"messages":   messages,
 	}
 	bodyBytes, _ := json.Marshal(payload)
@@ -1510,7 +1546,7 @@ func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, his
 	send("done", "")
 }
 
-func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history []ChatTurn, fullPrompt string, send func(evt, text string)) {
+func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history []ChatTurn, sysPrompt string, fullPrompt string, send func(evt, text string)) {
 	if prov.BaseURL == "" {
 		send("error", "Base URL is required for HTTP provider")
 		send("done", "")
@@ -1523,10 +1559,13 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 		return
 	}
 
+	if strings.TrimSpace(sysPrompt) == "" {
+		sysPrompt = systemPromptForAction("")
+	}
 	messages := make([]map[string]string, 0, len(history)+2)
 	messages = append(messages, map[string]string{
 		"role":    "system",
-		"content": "You are an expert AI coding assistant inside MASTERBRAIN IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks.",
+		"content": sysPrompt,
 	})
 	// Include last 10 turns of multi-turn conversation memory
 	start := 0

@@ -199,12 +199,13 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
                 {active.kind !== 'alert' && (
-                  <button className="btn" onClick={handleCancel}>
+                  <button className="btn" data-testid="ide-dialog-cancel" onClick={handleCancel}>
                     {active.opts.cancelText || '取消 (Esc)'}
                   </button>
                 )}
                 <button
                   className="btn btn-primary"
+                  data-testid="ide-dialog-confirm"
                   autoFocus={active.kind !== 'prompt'}
                   style={
                     active.kind === 'confirm' && active.opts.danger

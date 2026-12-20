@@ -94,6 +94,7 @@ export interface OpenTab {
   eol?: string;
   lineCount?: number;
   jumpLine?: number;
+  jumpCol?: number;
   jumpNonce?: number;
   previewMode?: FilePreviewMode;
   previewUrl?: string;

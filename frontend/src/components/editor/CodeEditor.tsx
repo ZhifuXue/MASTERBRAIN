@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { initMonaco, monaco, monacoThemeForApp } from '../../editor/monacoSetup';
 import { DiagnosticItem, GitBlameLine, GutterNavItem, SymbolItem } from '../../types';
+import { fmtShortcut, isMacPlatform } from '../../utils/platform';
 import { InlineAiOverlay, InlineEditRange } from './InlineAiOverlay';
 
 interface CodeEditorProps {
@@ -22,6 +23,7 @@ interface CodeEditorProps {
   wordWrap?: 'off' | 'on' | 'bounded';
   minimap?: boolean;
   jumpLine?: number;
+  jumpCol?: number;
   jumpNonce?: number;
   blameLines?: GitBlameLine[];
   showBlame?: boolean;
@@ -34,6 +36,8 @@ interface CodeEditorProps {
   onGoToImplementation?: (word: string, line?: number) => void;
   onJumpToSymbols?: (targets: SymbolItem[], title: string) => void;
   onFileStructure?: () => void;
+  onNavigateBack?: () => void;
+  onNavigateForward?: () => void;
   onNextDiagnostic?: (reverse?: boolean) => void;
   onFindUsages?: (word: string) => void;
   onRenameSymbol?: (word: string) => void;
@@ -109,6 +113,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   wordWrap = 'off',
   minimap = false,
   jumpLine,
+  jumpCol,
   jumpNonce,
   blameLines,
   showBlame,
@@ -121,6 +126,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onGoToImplementation,
   onJumpToSymbols,
   onFileStructure,
+  onNavigateBack,
+  onNavigateForward,
   onNextDiagnostic,
   onFindUsages,
   onRenameSymbol,
@@ -166,10 +173,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setGutterNavItems([]);
   }, [path]);
 
-  // Fetch IntelliJ-style ↓ (Implementations) / ↑ (Super) gutter navigation badges for code files
+  // Fetch IntelliJ-style ↓ (Implementations) / ↑ (Super) gutter navigation badges for code & MyBatis XML files
   useEffect(() => {
     const cleanPath = (path || '').replace(/#split$/, '');
-    const supportedLangs = new Set(['java', 'kotlin', 'groovy', 'typescript', 'javascript', 'python', 'rust', 'go']);
+    const supportedLangs = new Set(['java', 'kotlin', 'groovy', 'typescript', 'javascript', 'python', 'rust', 'go', 'xml']);
     if (!cleanPath || !supportedLangs.has((language || '').toLowerCase())) {
       gutterNavRef.current = new Map();
       setGutterNavItems([]);
@@ -312,13 +319,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const callbacksRef = useRef({
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
-    onJumpToSymbols, onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
+    onJumpToSymbols, onFileStructure, onNavigateBack, onNavigateForward, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
     onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine, openGutterMenuAt,
   });
   callbacksRef.current = {
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
-    onJumpToSymbols, onFileStructure, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
+    onJumpToSymbols, onFileStructure, onNavigateBack, onNavigateForward, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
     onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine, openGutterMenuAt,
   };
@@ -372,10 +379,33 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       callbacksRef.current.onSave();
     });
 
+    // Override Monaco's built-in Outdent/Indent (Cmd+[/]) so IntelliJ Navigate Back/Forward NEVER mutates code!
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.BracketLeft, () => {
+      if (callbacksRef.current.keymap === 'intellij-mac' || (isMacPlatform() && callbacksRef.current.keymap !== 'vscode')) {
+        callbacksRef.current.onNavigateBack?.();
+      } else {
+        ed.trigger('keyboard', 'editor.action.outdentLines', null);
+      }
+    });
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.BracketRight, () => {
+      if (callbacksRef.current.keymap === 'intellij-mac' || (isMacPlatform() && callbacksRef.current.keymap !== 'vscode')) {
+        callbacksRef.current.onNavigateForward?.();
+      } else {
+        ed.trigger('keyboard', 'editor.action.indentLines', null);
+      }
+    });
+    // IntelliJ Navigate Back / Forward (⌘⌥←/→ on macOS, Ctrl+Alt+Left/Right on Windows/Linux)
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.LeftArrow, () => {
+      callbacksRef.current.onNavigateBack?.();
+    });
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.RightArrow, () => {
+      callbacksRef.current.onNavigateForward?.();
+    });
+
     // Cmd/Ctrl+Alt+L IntelliJ Reformat Code
     ed.addAction({
       id: 'jetlite.formatDocument',
-      label: 'Reformat Code (IntelliJ Cmd+Alt+L)',
+      label: `Reformat Code (IntelliJ ${fmtShortcut('⌘⌥L')})`,
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyL],
       contextMenuGroupId: '1_modification',
       run: () => callbacksRef.current.onFormat?.(),
@@ -398,7 +428,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // F12 / Cmd+B IntelliJ Go to Declaration or Usages
     ed.addAction({
       id: 'jetlite.gotoDefinition',
-      label: 'Go to Declaration or Usages (IntelliJ Cmd+B / Cmd+Click)',
+      label: `Go to Declaration or Usages (IntelliJ ${fmtShortcut('⌘B')} / ${fmtShortcut('⌘+Click')})`,
       keybindings: [monaco.KeyCode.F12, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyB],
       contextMenuGroupId: 'navigation',
       contextMenuOrder: 1.1,
@@ -414,7 +444,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // Cmd+Alt+B / Ctrl+Alt+B IntelliJ Go to Implementation(s)
     ed.addAction({
       id: 'jetlite.gotoImplementation',
-      label: 'Go to Implementation(s) / 跳转到实现 (IntelliJ ⌘⌥B / ⌘⌥+Click)',
+      label: `Go to Implementation(s) / 跳转到实现 (IntelliJ ${fmtShortcut('⌘⌥B')} / ${fmtShortcut('⌘⌥+Click')})`,
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyB],
       contextMenuGroupId: 'navigation',
       contextMenuOrder: 1.2,
@@ -430,7 +460,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // Cmd+U / Ctrl+U IntelliJ Go to Super Method / Super Class
     ed.addAction({
       id: 'jetlite.gotoSuper',
-      label: 'Go to Super Method / Interface / 跳转到父接口 (IntelliJ ⌘U)',
+      label: `Go to Super Method / Interface / 跳转到父接口 (IntelliJ ${fmtShortcut('⌘U')})`,
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyU],
       contextMenuGroupId: 'navigation',
       contextMenuOrder: 1.3,
@@ -455,7 +485,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // Cmd+F12 / Ctrl+F12 IntelliJ File Structure Popup
     ed.addAction({
       id: 'jetlite.fileStructure',
-      label: 'File Structure Popup (IntelliJ Cmd+F12)',
+      label: `File Structure Popup (IntelliJ ${fmtShortcut('⌘F12')})`,
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.F12],
       contextMenuGroupId: 'navigation',
       run: () => callbacksRef.current.onFileStructure?.(),
@@ -594,7 +624,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // AI Context Menu Actions + Cursor/Antigravity-style Inline AI Edit (Cmd+I / Ctrl+I)
     ed.addAction({
       id: 'jetlite.ai.inlineEdit',
-      label: '✨ AI: 可视化内联改写 / 生成代码 (Cmd+I)',
+      label: `✨ AI: 可视化内联改写 / 生成代码 (${fmtShortcut('⌘I')})`,
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyI],
       contextMenuGroupId: '1_modification',
       contextMenuOrder: 0,
@@ -727,7 +757,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               options: {
                 inlineClassName: 'mb-cmd-hover-link',
                 hoverMessage: {
-                  value: `\`${w.word}\` — **⌘+Click** 跳转定义 · **⌘⌥+Click** 跳转实现`,
+                  value: `\`${w.word}\` — **${fmtShortcut('⌘+Click')}** 跳转定义 · **${fmtShortcut('⌘⌥+Click')}** 跳转实现`,
                 },
               },
             },
@@ -940,9 +970,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const model = ed.getModel();
       const maxLine = model ? model.getLineCount() : jumpLine;
       const safeLine = Math.min(Math.max(1, jumpLine), Math.max(1, maxLine));
+      const maxCol = model ? model.getLineMaxColumn(safeLine) : 1;
       const smartCol = model ? (model.getLineFirstNonWhitespaceColumn(safeLine) || 1) : 1;
+      const targetCol = jumpCol && jumpCol > 0 ? Math.min(Math.max(1, jumpCol), maxCol) : smartCol;
       ed.revealLineInCenter(safeLine, monaco.editor.ScrollType.Smooth);
-      ed.setPosition({ lineNumber: safeLine, column: smartCol });
+      ed.setPosition({ lineNumber: safeLine, column: targetCol });
       ed.focus();
       if (jumpFlashTimerRef.current) {
         window.clearTimeout(jumpFlashTimerRef.current);
@@ -964,7 +996,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         jumpFlashTimerRef.current = null;
       }, 1300);
     }
-  }, [jumpLine, jumpNonce, blameReady]);
+  }, [jumpLine, jumpCol, jumpNonce, blameReady]);
 
   // Inline Git Blame (Annotate) gutter/end-of-line decorations
   const activeBlameRows = blameLines && blameLines.length > 0 ? blameLines : cachedBlame;

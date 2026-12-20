@@ -11,6 +11,45 @@ import {
 import { fmtShortcut } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
 
+export function cleanCommitDraft(raw: string): string {
+  let s = (raw || '')
+    // Strip ANSI escape codes
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    // Strip closed and unclosed <think>...</think> reasoning blocks (DeepSeek-R1 / Qwen / MiniMax / Gemini Thinking)
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .trim();
+
+  if (!s) return '';
+
+  // If the response contains a fenced code block (either entire string or embedded inside prose), extract its content
+  const fencedMatch = s.match(/```(?:text|txt|gitcommit|commit|markdown|md)?[ \t]*\r?\n([\s\S]*?)\r?\n```/i);
+  if (fencedMatch && fencedMatch[1].trim()) {
+    s = fencedMatch[1].trim();
+  }
+
+  // Strip common conversational preamble lines
+  const lines = s.replace(/\r\n/g, '\n').split('\n');
+  const preambleRe = /^(?:here(?:'s| is)\b.*?:|based on\b.*?:|commit message\s*:|suggested commit message\s*:|conventional commit\s*:|以下是.*?:|提交信息(?:建议)?\s*[:：]|根据.*?(?:diff|改动).*?[:：])/i;
+  const trailingRe = /^(?:let me know\b|hope this helps\b|feel free\b|note\s*:|说明\s*[:：]|以上.*)/i;
+
+  while (lines.length > 0 && (!lines[0].trim() || preambleRe.test(lines[0].trim()))) {
+    lines.shift();
+  }
+  while (lines.length > 0 && (!lines[lines.length - 1].trim() || trailingRe.test(lines[lines.length - 1].trim()))) {
+    lines.pop();
+  }
+
+  s = lines.join('\n').trim();
+  // Remove single-line wrapping quotes or backticks
+  if (!s.includes('\n')) {
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")) || (s.startsWith('`') && s.endsWith('`'))) {
+      s = s.slice(1, -1).trim();
+    }
+  }
+  return s;
+}
+
 interface GitCommitPanelProps {
   workspaceRoot: string;
   status: GitStatusReport | null;
@@ -20,7 +59,9 @@ interface GitCommitPanelProps {
   onOpenDiff: (relPath: string, staged: boolean) => void;
   onOpenConflictResolver: (relPath?: string) => void;
   onCompareBranch: (targetBranch: string) => void;
-  onAIGenerateCommit: (diff: string) => Promise<string>;
+  onBeforeGitReadOrMutate?: (paths?: string[]) => Promise<void>;
+  onAfterWorkingTreeChanged?: (paths?: string[], forceOverwriteDirty?: boolean) => Promise<void>;
+  onAIGenerateCommit: (diff: string, meta?: { amend?: boolean; userHint?: string }) => Promise<string>;
   onAICodeReview: (diff: string, title: string) => void;
   theme: string;
   fontSize: number;
@@ -35,6 +76,8 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
   onOpenDiff,
   onOpenConflictResolver,
   onCompareBranch,
+  onBeforeGitReadOrMutate,
+  onAfterWorkingTreeChanged,
   onAIGenerateCommit,
   onAICodeReview,
 }) => {
@@ -121,13 +164,16 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     });
   };
 
-  const runAction = async (fn: () => Promise<any>, okMsg?: string) => {
+  const runAction = async (fn: () => Promise<any>, okMsg?: string, afterSync?: { paths?: string[]; force?: boolean }) => {
     setBusy(true);
     setNotice('');
     try {
       const res = await fn();
       if (okMsg) setNotice(okMsg);
       else if (res?.output) setNotice(res.output);
+      if (afterSync) {
+        await onAfterWorkingTreeChanged?.(afterSync.paths, afterSync.force);
+      }
       onRefresh();
       return true;
     } catch (e: any) {
@@ -142,11 +188,18 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     setBusy(true);
     setNotice('');
     setPushRecovery(null);
+    const mutatesTree = op === 'pull' || op === 'pull-rebase' || op.startsWith('abort-') || op.startsWith('continue-');
     try {
+      if (mutatesTree || op === 'push' || op === 'push-set-upstream') {
+        await onBeforeGitReadOrMutate?.();
+      }
       const res = await api<GitOpResult>('/api/git/smart-op', {
         method: 'POST',
         body: JSON.stringify({ op }),
       });
+      if (mutatesTree) {
+        await onAfterWorkingTreeChanged?.(undefined, op.startsWith('abort-'));
+      }
       onRefresh();
       if (res.ok) {
         setNotice(okMsg || res.output || `${op} succeeded`);
@@ -182,10 +235,12 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     setNotice(rebase ? '正在执行 Pull --rebase...' : '正在执行 Pull (Merge)...');
     setPushRecovery(null);
     try {
+      await onBeforeGitReadOrMutate?.();
       const pullRes = await api<GitOpResult>('/api/git/smart-op', {
         method: 'POST',
         body: JSON.stringify({ op: rebase ? 'pull-rebase' : 'pull' }),
       });
+      await onAfterWorkingTreeChanged?.();
       onRefresh();
       if (!pullRes.ok) {
         if (pullRes.hasConflicts) {
@@ -217,23 +272,27 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     }
   };
 
-  // Authentic IntelliJ Commit: stages checked files automatically before committing!
+  // Authentic IntelliJ Atomic Commit: flushes unsaved buffers and commits STRICTLY the checked files!
   const handleCommit = async (andPush: boolean) => {
     if (!message.trim()) return;
     const selected = Array.from(checkedPaths);
+    const inProgState = status?.inProgressState || '';
+    if (!amend && !inProgState && selected.length === 0) {
+      setNotice('请至少勾选一个要提交的文件。');
+      return;
+    }
     setBusy(true);
     setNotice('');
     setPushRecovery(null);
     try {
-      if (selected.length > 0) {
-        await api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: selected }) });
-      }
+      await onBeforeGitReadOrMutate?.(selected.length > 0 ? selected : undefined);
       await api<any>('/api/git/commit', {
         method: 'POST',
         body: JSON.stringify({
           message,
           amend,
-          stageAll: selected.length === 0 && !status?.files.some((f) => f.staged),
+          stageAll: false,
+          paths: selected,
         }),
       });
       setMessage('');
@@ -265,18 +324,14 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     }
   };
 
-  const cleanCommitDraft = (raw: string): string => {
-    let s = (raw || '').trim();
-    const fenceMatch = s.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
-    if (fenceMatch) s = fenceMatch[1].trim();
-    return s;
-  };
-
   const handleAICommitMsg = async () => {
     setBusy(true);
     const selected = Array.from(checkedPaths);
+    const userHint = message.trim();
     setNotice(selected.length > 0 ? `正在分析已勾选的 ${selected.length} 个文件 Diff...` : '正在分析当前工作区改动...');
     try {
+      // Flush unsaved Monaco edits so AI analyzes the exact code on screen!
+      await onBeforeGitReadOrMutate?.(selected.length > 0 ? selected : undefined);
       const diffRes = await api<{ diff: string }>('/api/git/diff-all', {
         method: 'POST',
         body: JSON.stringify({
@@ -290,7 +345,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
         return;
       }
       try {
-        const generated = cleanCommitDraft(await onAIGenerateCommit(diffRes.diff));
+        const generated = cleanCommitDraft(await onAIGenerateCommit(diffRes.diff, { amend, userHint }));
         if (generated) {
           setMessage(generated);
           setNotice(`✓ 已根据${selected.length > 0 ? `已勾选的 ${selected.length} 个文件` : '工作区改动'}生成 Commit Message`);
@@ -328,6 +383,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
   const handleAIReview = async () => {
     try {
       const selected = Array.from(checkedPaths);
+      await onBeforeGitReadOrMutate?.(selected.length > 0 ? selected : undefined);
       const diffRes = await api<{ diff: string }>('/api/git/diff-all', {
         method: 'POST',
         body: JSON.stringify({
@@ -379,10 +435,12 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
 
   const continueOp = inProg === 'REBASE' ? 'continue-rebase'
     : inProg === 'CHERRY-PICK' ? 'continue-cherry-pick'
-      : 'continue-merge';
+      : inProg === 'REVERT' ? 'continue-revert'
+        : 'continue-merge';
   const abortOp = inProg === 'REBASE' ? 'abort-rebase'
     : inProg === 'CHERRY-PICK' ? 'abort-cherry-pick'
-      : 'abort-merge';
+      : inProg === 'REVERT' ? 'abort-revert'
+        : 'abort-merge';
 
   const statusColor = (f: GitFileStatus) => {
     if (f.conflicted) return 'var(--red)';
@@ -441,21 +499,37 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
             <Minus size={11} />
           </button>
         ) : (
-          <button className="btn btn-ghost btn-sm" style={{ padding: '1px 4px' }} title="Stage" onClick={() => runAction(() => api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }))}>
+          <button className="btn btn-ghost btn-sm" style={{ padding: '1px 4px' }} title="Stage" onClick={() => runAction(async () => {
+            await onBeforeGitReadOrMutate?.([f.path]);
+            return api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) });
+          })}>
             <Plus size={11} />
           </button>
         )}
-        <button className="btn btn-ghost btn-sm" style={{ padding: '1px 4px' }} title="Rollback File" onClick={async () => {
-          const ok = await showConfirm({
-            title: '回滚文件改动 · Rollback',
-            message: `确定丢弃 ${f.path} 的未提交改动吗？`,
-            confirmText: '回滚改动',
-            danger: true,
-          });
-          if (ok) {
-            runAction(() => api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }));
-          }
-        }}>
+        <button
+          className="btn btn-ghost btn-sm"
+          data-testid="git-file-rollback-btn"
+          data-file-path={f.path}
+          style={{ padding: '1px 4px' }}
+          title={f.status === 'untracked' ? 'Delete Untracked File' : f.status === 'added' ? 'Unstage Newly Added File (keeps file on disk)' : 'Rollback File to HEAD'}
+          onClick={async () => {
+            const ok = await showConfirm({
+              title: f.status === 'untracked' ? '删除未跟踪文件' : f.status === 'added' ? '取消暂存新文件' : '回滚文件改动 · Rollback',
+              message: f.status === 'added'
+                ? `确定将新文件 ${f.path} 退回未跟踪状态吗？（不会删除磁盘上的源码文件）`
+                : `确定${f.status === 'untracked' ? '删除' : '丢弃'} ${f.path} 的未提交改动并恢复至 HEAD 吗？`,
+              confirmText: f.status === 'untracked' ? '确认删除' : f.status === 'added' ? '取消暂存' : '回滚改动',
+              danger: f.status !== 'added',
+            });
+            if (ok) {
+              runAction(
+                () => api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }),
+                undefined,
+                { paths: [f.path], force: true },
+              );
+            }
+          }}
+        >
           <RotateCcw size={11} />
         </button>
       </div>
@@ -782,10 +856,20 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
         />
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-          <button className="btn btn-primary" disabled={busy || !message.trim()} onClick={() => handleCommit(false)}>
+          <button
+            className="btn btn-primary"
+            data-testid="git-commit-submit-btn"
+            disabled={busy || !message.trim() || (!amend && !inProg && checkedPaths.size === 0)}
+            onClick={() => handleCommit(false)}
+          >
             <Check size={13} /> Commit ({checkedPaths.size})
           </button>
-          <button className="btn" disabled={busy || !message.trim()} onClick={() => handleCommit(true)}>
+          <button
+            className="btn"
+            data-testid="git-commit-push-btn"
+            disabled={busy || !message.trim() || (!amend && !inProg && checkedPaths.size === 0)}
+            onClick={() => handleCommit(true)}
+          >
             <Upload size={12} /> Commit &amp; Push
           </button>
         </div>
@@ -818,9 +902,10 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
                     <button
                       className="btn btn-primary btn-sm"
                       onClick={async () => {
+                        await onBeforeGitReadOrMutate?.([hunkModal.path]);
                         await api('/api/git/apply-hunk', {
                           method: 'POST',
-                          body: JSON.stringify({ patch: h.patch, reverse: hunkModal.staged }),
+                          body: JSON.stringify({ path: hunkModal.path, patch: h.patch, reverse: hunkModal.staged }),
                         });
                         onRefresh();
                         setHunkModal(null);
@@ -886,7 +971,10 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
               if (f.staged) {
                 runAction(() => api('/api/git/unstage', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }));
               } else {
-                runAction(() => api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }));
+                runAction(async () => {
+                  await onBeforeGitReadOrMutate?.([f.path]);
+                  return api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) });
+                });
               }
             }}
           >
@@ -915,19 +1003,25 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
               const f = fileCtxMenu.file;
               setFileCtxMenu(null);
               const ok = await showConfirm({
-                title: f.status === 'untracked' ? '删除未跟踪文件' : '回滚文件改动 · Rollback',
-                message: `确定${f.status === 'untracked' ? '删除' : '丢弃'} ${f.path} 吗？`,
-                confirmText: f.status === 'untracked' ? '确认删除' : '回滚改动',
-                danger: true,
+                title: f.status === 'untracked' ? '删除未跟踪文件' : f.status === 'added' ? '取消暂存新文件' : '回滚文件改动 · Rollback',
+                message: f.status === 'added'
+                  ? `确定将新文件 ${f.path} 退回未跟踪状态吗？（不会删除磁盘文件）`
+                  : `确定${f.status === 'untracked' ? '删除' : '丢弃'} ${f.path} 吗？`,
+                confirmText: f.status === 'untracked' ? '确认删除' : f.status === 'added' ? '取消暂存' : '回滚改动',
+                danger: f.status !== 'added',
               });
               if (ok) {
-                runAction(() => api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }));
+                runAction(
+                  () => api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [f.path] }) }),
+                  undefined,
+                  { paths: [f.path], force: true },
+                );
               }
             }}
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
               {fileCtxMenu.file.status === 'untracked' ? <Trash2 size={13} /> : <RotateCcw size={13} />}
-              {fileCtxMenu.file.status === 'untracked' ? '删除文件 (Delete)' : '回滚改动 (Rollback)'}
+              {fileCtxMenu.file.status === 'untracked' ? '删除文件 (Delete)' : fileCtxMenu.file.status === 'added' ? '取消暂存 (Unstage New File)' : '回滚改动 (Rollback)'}
             </span>
           </div>
         </div>
@@ -942,6 +1036,8 @@ interface GitLogPanelProps {
   initialSubTab?: 'log' | 'branches' | 'stash';
   onClearFileFilter?: () => void;
   onRefreshGit: () => void;
+  onBeforeGitReadOrMutate?: (paths?: string[]) => Promise<void>;
+  onAfterWorkingTreeChanged?: (paths?: string[], forceOverwriteDirty?: boolean) => Promise<void>;
   onOpenCommitFileDiff: (hash: string, relPath: string) => void;
   onOpenStashFileDiff: (ref: string, relPath: string) => void;
   onOpenConflictResolver: (relPath?: string) => void;
@@ -955,6 +1051,8 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
   initialSubTab,
   onClearFileFilter,
   onRefreshGit,
+  onBeforeGitReadOrMutate,
+  onAfterWorkingTreeChanged,
   onOpenCommitFileDiff,
   onOpenStashFileDiff,
   onOpenConflictResolver,
@@ -976,10 +1074,25 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
   const [stashMsg, setStashMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [dirtyCheckout, setDirtyCheckout] = useState<{ branch: string; err: string } | null>(null);
+  const [commitCtxMenu, setCommitCtxMenu] = useState<{ x: number; y: number; commit: GitCommitInfo } | null>(null);
+  const [resetModalCommit, setResetModalCommit] = useState<GitCommitInfo | null>(null);
+  const [resetMode, setResetMode] = useState<'soft' | 'mixed' | 'hard'>('mixed');
 
   useEffect(() => {
     if (initialSubTab) setSubTab(initialSubTab);
   }, [initialSubTab]);
+
+  useEffect(() => {
+    if (!commitCtxMenu) return;
+    const close = () => setCommitCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCommitCtxMenu(null); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [commitCtxMenu]);
 
   const loadAll = async () => {
     if (!workspaceRoot) return;
@@ -1011,14 +1124,16 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
     }
   };
 
-  const handleSmartCheckout = async (branch: string, create = false, smartStash = false, force = false) => {
+  const handleSmartCheckout = async (branch: string, create = false, smartStash = false, force = false, startPoint = '') => {
     setDirtyCheckout(null);
     setStatusMsg('');
     try {
+      await onBeforeGitReadOrMutate?.();
       const res = await api<GitCheckoutResult>('/api/git/smart-checkout', {
         method: 'POST',
-        body: JSON.stringify({ branch, create, smartStash, force }),
+        body: JSON.stringify({ branch, create, startPoint, smartStash, force }),
       });
+      await onAfterWorkingTreeChanged?.(undefined, force);
       loadAll();
       onRefreshGit();
       if (res.ok) {
@@ -1038,11 +1153,18 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
 
   const handleSmartBranchOp = async (op: string, target: string, newName = '', label?: string) => {
     setStatusMsg('');
+    const mutatesTree = op === 'merge' || op === 'merge-no-ff' || op === 'rebase' || op === 'cherry-pick' || op === 'revert' || op.startsWith('reset-');
     try {
+      if (mutatesTree) {
+        await onBeforeGitReadOrMutate?.();
+      }
       const res = await api<GitOpResult>('/api/git/smart-op', {
         method: 'POST',
         body: JSON.stringify({ op, target, newName }),
       });
+      if (mutatesTree) {
+        await onAfterWorkingTreeChanged?.(undefined, op === 'reset-hard');
+      }
       loadAll();
       onRefreshGit();
       if (res.ok) {
@@ -1055,6 +1177,18 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
       }
     } catch (e: any) {
       setStatusMsg(`Error: ${e.message}`);
+    }
+  };
+
+  const handleCreateBranchFromCommit = async (c: GitCommitInfo) => {
+    const bname = await showPrompt({
+      title: '从提交创建新分支 · New Branch from Commit',
+      message: `基于提交 ${c.shortHash} (${c.subject}) 创建并检出新分支：`,
+      defaultValue: `fix/${c.shortHash}`,
+      confirmText: '创建并切换',
+    });
+    if (bname && bname.trim()) {
+      await handleSmartCheckout(bname.trim(), true, false, false, c.hash);
     }
   };
 
@@ -1135,9 +1269,23 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
               return (
                 <div
                   key={c.hash}
+                  data-testid="git-log-commit-row"
+                  data-commit-hash={c.hash}
                   className={`tree-row ${selectedCommit?.hash === c.hash ? 'selected' : ''}`}
                   style={{ padding: '0 8px', height: 27, gap: 8 }}
                   onClick={() => selectCommit(c)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    selectCommit(c);
+                    const menuW = 225;
+                    const menuH = 220;
+                    setCommitCtxMenu({
+                      x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
+                      y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
+                      commit: c,
+                    });
+                  }}
                 >
                   <svg width="28" height="27" style={{ flexShrink: 0 }}>
                     <line x1={10} y1={idx === 0 ? 13.5 : 0} x2={10} y2={idx === commits.length - 1 ? 13.5 : 27} stroke="#4b85f7" strokeWidth="1.8" opacity="0.65" />
@@ -1175,8 +1323,36 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                     <button className="btn btn-sm" title="Copy Full Commit Hash" onClick={() => { navigator.clipboard.writeText(selectedCommit.hash); setStatusMsg(`Copied ${selectedCommit.shortHash}`); }}>
                       Copy SHA
                     </button>
-                    <button className="btn btn-sm" title="Cherry-Pick Commit onto Current Branch" onClick={() => handleSmartBranchOp('cherry-pick', selectedCommit.hash, '', `Cherry-Pick ${selectedCommit.shortHash}`)}>
+                    <button className="btn btn-sm" data-testid="git-log-cherrypick-btn" title="Cherry-Pick Commit onto Current Branch" onClick={() => handleSmartBranchOp('cherry-pick', selectedCommit.hash, '', `Cherry-Pick ${selectedCommit.shortHash}`)}>
                       Cherry-Pick
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      data-testid="git-log-revert-btn"
+                      title="Revert Commit (creates a new inverse commit)"
+                      onClick={async () => {
+                        const ok = await showConfirm({
+                          title: '回滚提交 · Revert Commit',
+                          message: `确定创建反向提交以撤销 ${selectedCommit.shortHash} (${selectedCommit.subject}) 的改动吗？`,
+                          confirmText: '执行 Revert',
+                        });
+                        if (ok) {
+                          handleSmartBranchOp('revert', selectedCommit.hash, '', `Revert ${selectedCommit.shortHash}`);
+                        }
+                      }}
+                    >
+                      Revert
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      data-testid="git-log-reset-btn"
+                      title="Reset Current Branch to Here (Soft / Mixed / Hard)"
+                      onClick={() => { setResetMode('mixed'); setResetModalCommit(selectedCommit); }}
+                    >
+                      Reset...
+                    </button>
+                    <button className="btn btn-sm" title="New Branch from Commit" onClick={() => handleCreateBranchFromCommit(selectedCommit)}>
+                      <GitBranch size={11} /> 建分支
                     </button>
                     <button className="btn btn-sm" onClick={async () => {
                       const diffs = await Promise.all(commitFiles.slice(0, 8).map((f) => api<any>(`/api/git/commit-diff?hash=${selectedCommit.hash}&path=${encodeURIComponent(f.path)}`)));
@@ -1199,7 +1375,7 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                 ))}
               </>
             ) : (
-              <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Select any commit row to inspect changed files and side-by-side diffs.</div>
+              <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>Select any commit row to inspect changed files, revert, reset, or view side-by-side diffs.</div>
             )}
           </div>
         </div>
@@ -1360,7 +1536,9 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
               onKeyDown={async (e) => {
                 if (e.key === 'Enter') {
                   try {
+                    await onBeforeGitReadOrMutate?.();
                     const r = await api<any>('/api/git/stash', { method: 'POST', body: JSON.stringify({ op: 'save', message: stashMsg }) });
+                    await onAfterWorkingTreeChanged?.(undefined, true);
                     setStatusMsg(r.output || 'Changes stashed');
                     setStashMsg('');
                     loadAll();
@@ -1371,7 +1549,9 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
             />
             <button className="btn btn-primary btn-sm" onClick={async () => {
               try {
+                await onBeforeGitReadOrMutate?.();
                 const r = await api<any>('/api/git/stash', { method: 'POST', body: JSON.stringify({ op: 'save', message: stashMsg }) });
+                await onAfterWorkingTreeChanged?.(undefined, true);
                 setStatusMsg(r.output || 'Changes stashed');
                 setStashMsg('');
                 loadAll();
@@ -1398,10 +1578,13 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                   <div style={{ display: 'flex', gap: 4 }} onClick={(e) => e.stopPropagation()}>
                     <button className="btn btn-sm" title="Apply without removing stash" onClick={async () => {
                       try {
+                        await onBeforeGitReadOrMutate?.();
                         await api('/api/git/stash', { method: 'POST', body: JSON.stringify({ op: 'apply', ref: s.ref }) });
+                        await onAfterWorkingTreeChanged?.();
                         setStatusMsg(`已应用 ${s.ref}`);
                         loadAll(); onRefreshGit();
                       } catch (err: any) {
+                        await onAfterWorkingTreeChanged?.();
                         setStatusMsg(`Apply 出现冲突或错误: ${err.message}`);
                         onRefreshGit();
                         if (err.message?.toLowerCase().includes('conflict')) onOpenConflictResolver();
@@ -1409,10 +1592,13 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                     }}>Apply</button>
                     <button className="btn btn-primary btn-sm" title="Apply and remove stash" onClick={async () => {
                       try {
+                        await onBeforeGitReadOrMutate?.();
                         await api('/api/git/stash', { method: 'POST', body: JSON.stringify({ op: 'pop', ref: s.ref }) });
+                        await onAfterWorkingTreeChanged?.();
                         setStatusMsg(`已弹出 ${s.ref}`);
                         loadAll(); onRefreshGit();
                       } catch (err: any) {
+                        await onAfterWorkingTreeChanged?.();
                         setStatusMsg(`Pop 出现冲突或错误: ${err.message}`);
                         onRefreshGit();
                         if (err.message?.toLowerCase().includes('conflict')) onOpenConflictResolver();
@@ -1427,7 +1613,9 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                       });
                       if (!bname || !bname.trim()) return;
                       try {
+                        await onBeforeGitReadOrMutate?.();
                         const r = await api<any>('/api/git/stash', { method: 'POST', body: JSON.stringify({ op: 'branch', ref: s.ref, message: bname.trim() }) });
+                        await onAfterWorkingTreeChanged?.();
                         setStatusMsg(r.output || `已基于 ${s.ref} 创建分支 ${bname.trim()}`);
                         loadAll(); onRefreshGit();
                       } catch (err: any) { setStatusMsg(`创建分支失败: ${err.message}`); }
@@ -1473,6 +1661,151 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
             );
           })}
           {stashes.length === 0 && <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>No stashes saved.</div>}
+        </div>
+      )}
+
+      {/* IntelliJ Git Log Right-Click Commit Context Menu */}
+      {commitCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="git-log-context-menu"
+          style={{ left: commitCtxMenu.x, top: commitCtxMenu.y, minWidth: 225 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              navigator.clipboard?.writeText(c.hash).catch(() => {});
+              setStatusMsg(`已复制提交 SHA: ${c.shortHash}`);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><Copy size={13} /> 复制提交哈希 (Copy SHA)</span>
+          </div>
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              navigator.clipboard?.writeText(c.subject).catch(() => {});
+              setStatusMsg('已复制提交信息');
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><Copy size={13} /> 复制提交信息 (Copy Message)</span>
+          </div>
+          <div className="ctx-sep" />
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              handleSmartBranchOp('cherry-pick', c.hash, '', `Cherry-Pick ${c.shortHash}`);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><GitCommit size={13} /> Cherry-Pick 到当前分支</span>
+          </div>
+          <div
+            className="ctx-item"
+            onClick={async () => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              const ok = await showConfirm({
+                title: '回滚提交 · Revert Commit',
+                message: `确定创建反向提交以撤销 ${c.shortHash} (${c.subject}) 吗？`,
+                confirmText: '执行 Revert',
+              });
+              if (ok) {
+                handleSmartBranchOp('revert', c.hash, '', `Revert ${c.shortHash}`);
+              }
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><RotateCcw size={13} /> 撤销提交 (Revert Commit)</span>
+          </div>
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              handleCreateBranchFromCommit(c);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><GitBranch size={13} /> 从此提交创建分支 (New Branch...)</span>
+          </div>
+          <div className="ctx-sep" />
+          <div
+            className="ctx-item danger"
+            onClick={() => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              setResetMode('mixed');
+              setResetModalCommit(c);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><RotateCcw size={13} /> 重置当前分支到此提交 (Reset...)</span>
+          </div>
+        </div>
+      )}
+
+      {/* IntelliJ "Reset Current Branch to Here" Modal (Soft / Mixed / Hard) */}
+      {resetModalCommit && (
+        <div className="modal-backdrop" onClick={() => setResetModalCommit(null)}>
+          <div className="modal-box" data-testid="git-reset-modal" style={{ width: 470 }} onClick={(e) => e.stopPropagation()}>
+            <div className="panel-header">
+              <span>Reset Current Branch to Here — {resetModalCommit.shortHash}</span>
+              <button className="btn btn-ghost btn-sm" onClick={() => setResetModalCommit(null)}><X size={13} /></button>
+            </div>
+            <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
+              <div style={{ color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                目标提交：<code className="mono">{resetModalCommit.shortHash}</code> · {resetModalCommit.subject}
+              </div>
+              {[
+                { id: 'soft' as const, title: 'Soft (--soft)', desc: '仅移动分支指针，保留所有工作区改动和已暂存(Staged)状态。' },
+                { id: 'mixed' as const, title: 'Mixed (--mixed · 默认)', desc: '移动分支指针并取消暂存，保留工作区文件改动。' },
+                { id: 'hard' as const, title: 'Hard (--hard · 危险)', desc: '彻底丢弃未提交改动并将工作区和暂存区强制同步至该提交。' },
+              ].map((opt) => (
+                <label
+                  key={opt.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 7,
+                    border: `1px solid ${resetMode === opt.id ? (opt.id === 'hard' ? 'var(--red)' : 'var(--accent)') : 'var(--border)'}`,
+                    background: resetMode === opt.id ? (opt.id === 'hard' ? 'rgba(229,83,96,0.12)' : 'var(--accent-soft)') : 'var(--bg-panel-alt)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="mb-git-reset-mode"
+                    checked={resetMode === opt.id}
+                    onChange={() => setResetMode(opt.id)}
+                    style={{ marginTop: 2 }}
+                  />
+                  <div>
+                    <div style={{ fontWeight: 600, color: opt.id === 'hard' ? 'var(--red)' : 'var(--text-primary)' }}>{opt.title}</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 2 }}>{opt.desc}</div>
+                  </div>
+                </label>
+              ))}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+                <button className="btn btn-sm" onClick={() => setResetModalCommit(null)}>取消</button>
+                <button
+                  className={`btn btn-sm ${resetMode === 'hard' ? 'btn-danger' : 'btn-primary'}`}
+                  data-testid="git-reset-confirm-btn"
+                  onClick={async () => {
+                    const target = resetModalCommit;
+                    setResetModalCommit(null);
+                    await handleSmartBranchOp(`reset-${resetMode}`, target.hash, '', `Reset (${resetMode}) -> ${target.shortHash}`);
+                  }}
+                >
+                  执行 Reset ({resetMode})
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>

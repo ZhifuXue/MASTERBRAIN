@@ -4,6 +4,7 @@ import {
   GitCommit, GitMerge, History, Layers, ListTree, Search, Upload, X,
 } from 'lucide-react';
 import { SymbolItem } from '../../types';
+import { fmtShortcut } from '../../utils/platform';
 
 function fuzzyMatch(query: string, text: string): boolean {
   const q = query.trim().toLowerCase();
@@ -37,7 +38,7 @@ interface FileStructureModalProps {
   fileName: string;
   symbols: SymbolItem[];
   onClose: () => void;
-  onJump: (line: number) => void;
+  onJump: (line: number, col?: number) => void;
 }
 
 export const FileStructureModal: React.FC<FileStructureModalProps> = ({
@@ -67,19 +68,19 @@ export const FileStructureModal: React.FC<FileStructureModalProps> = ({
 
   const pick = (s?: SymbolItem) => {
     if (!s) return;
-    onJump(s.line);
+    onJump(s.line, s.column);
     onClose();
   };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 580 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" data-testid="file-structure-modal" style={{ width: 580 }} onClick={(e) => e.stopPropagation()}>
         <div className="panel-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <ListTree size={14} color="var(--accent-text)" />
             File Structure — <span className="mono" style={{ color: 'var(--cyan)' }}>{fileName || 'Active File'}</span>
           </span>
-          <span className="kbd">⌘F12</span>
+          <span className="kbd" data-testid="file-structure-shortcut">{fmtShortcut('⌘F12')}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', padding: '9px 12px', gap: 8, borderBottom: '1px solid var(--border)' }}>
           <Search size={14} color="var(--text-muted)" />
@@ -103,6 +104,8 @@ export const FileStructureModal: React.FC<FileStructureModalProps> = ({
             return (
               <div
                 key={`${s.name}-${s.line}-${i}`}
+                data-testid="file-structure-item"
+                data-symbol-name={s.name}
                 className={`tree-row ${i === selIdx ? 'selected' : ''}`}
                 style={{ height: 31, paddingLeft: s.container && !query ? 24 : 10, paddingRight: 10, gap: 7 }}
                 onMouseEnter={() => setSelIdx(i)}
@@ -264,9 +267,9 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
 
   const items = useMemo(() => {
     const list: { key: string; id: string; label: string; hint: string; danger?: boolean; icon: React.ReactNode }[] = [
-      { key: '1', id: 'commit', label: 'Commit Changes...', hint: '⌘K', icon: <GitCommit size={13} color="var(--green-bright)" /> },
-      { key: '2', id: 'pull', label: 'Update Project (Pull)', hint: '⌘T', icon: <Download size={13} color="var(--accent-text)" /> },
-      { key: '3', id: 'push', label: 'Push Commits...', hint: '⌘⇧K', icon: <Upload size={13} color="var(--green-bright)" /> },
+      { key: '1', id: 'commit', label: 'Commit Changes...', hint: fmtShortcut('⌘K'), icon: <GitCommit size={13} color="var(--green-bright)" /> },
+      { key: '2', id: 'pull', label: 'Update Project (Pull)', hint: fmtShortcut('⌘T'), icon: <Download size={13} color="var(--accent-text)" /> },
+      { key: '3', id: 'push', label: 'Push Commits...', hint: fmtShortcut('⌘⇧K'), icon: <Upload size={13} color="var(--green-bright)" /> },
       { key: '4', id: 'branches', label: 'Branches & Smart Checkout...', hint: branchName, icon: <GitBranch size={13} color="var(--cyan)" /> },
       { key: '5', id: 'compare-branch', label: 'Compare Current Branch with...', hint: `${otherBranches.length} branches`, icon: <ArrowLeftRight size={13} color="var(--accent-text)" /> },
       { key: '6', id: 'stash', label: 'Stash / Unstash Changes & Diff Preview...', hint: 'Stash', icon: <Archive size={13} color="var(--orange)" /> },

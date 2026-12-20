@@ -1,6 +1,12 @@
 export type HostPlatform = 'darwin' | 'win32' | 'linux';
 
 export function getHostPlatform(): HostPlatform {
+  if (typeof window !== 'undefined') {
+    const ov = (window as any).__MB_PLATFORM_OVERRIDE__;
+    if (ov === 'darwin' || ov === 'win32' || ov === 'linux') {
+      return ov;
+    }
+  }
   const bridged = window.jetlite?.platform;
   if (bridged === 'darwin' || bridged === 'win32' || bridged === 'linux') {
     return bridged;
@@ -17,6 +23,10 @@ export function isMacPlatform(): boolean {
 
 export function isWindowsPlatform(): boolean {
   return getHostPlatform() === 'win32';
+}
+
+export function defaultKeymapForPlatform(): string {
+  return isWindowsPlatform() ? 'intellij-win' : 'intellij-mac';
 }
 
 /**
