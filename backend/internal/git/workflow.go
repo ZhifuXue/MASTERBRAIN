@@ -800,3 +800,482 @@ func (e *Engine) CloneOrPullProject(req CloneRequest) (*CloneResult, error) {
 		Output:    combined,
 	}, nil
 }
+
+// ==================== REMOTES, TAGS, .GITIGNORE, REVISION COMPARE & PATCH ====================
+
+type RemoteInfo struct {
+	Name     string `json:"name"`
+	FetchURL string `json:"fetchUrl"`
+	PushURL  string `json:"pushUrl"`
+}
+
+func (e *Engine) ListRemotes(dir string) ([]RemoteInfo, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return nil, errors.New("not a git repository")
+	}
+	out, stderr, err := e.run(nil, root, "", "remote", "-v")
+	if err != nil {
+		return nil, errors.New(strings.TrimSpace(stderr))
+	}
+	order := []string{}
+	byName := map[string]*RemoteInfo{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Fields(line)
+		if len(parts) < 2 {
+			continue
+		}
+		name, rurl := parts[0], parts[1]
+		ri, exists := byName[name]
+		if !exists {
+			ri = &RemoteInfo{Name: name}
+			byName[name] = ri
+			order = append(order, name)
+		}
+		if len(parts) >= 3 && strings.Contains(parts[2], "push") {
+			ri.PushURL = rurl
+		} else {
+			ri.FetchURL = rurl
+		}
+	}
+	res := make([]RemoteInfo, 0, len(order))
+	for _, name := range order {
+		ri := byName[name]
+		if ri.PushURL == "" {
+			ri.PushURL = ri.FetchURL
+		}
+		if ri.FetchURL == "" {
+			ri.FetchURL = ri.PushURL
+		}
+		res = append(res, *ri)
+	}
+	return res, nil
+}
+
+func (e *Engine) MutateRemote(dir, op, name, remoteURL, newName string) (string, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return "", errors.New("not a git repository")
+	}
+	name = strings.TrimSpace(name)
+	remoteURL = strings.TrimSpace(remoteURL)
+	newName = strings.TrimSpace(newName)
+	if name == "" || strings.HasPrefix(name, "-") {
+		return "", errors.New("invalid remote name")
+	}
+	if strings.HasPrefix(remoteURL, "-") || strings.HasPrefix(newName, "-") {
+		return "", errors.New("invalid remote argument")
+	}
+	var args []string
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "add":
+		if remoteURL == "" {
+			return "", errors.New("remote URL is required")
+		}
+		args = []string{"remote", "add", name, remoteURL}
+	case "set-url":
+		if remoteURL == "" {
+			return "", errors.New("remote URL is required")
+		}
+		args = []string{"remote", "set-url", name, remoteURL}
+	case "rename":
+		if newName == "" {
+			return "", errors.New("new remote name is required")
+		}
+		args = []string{"remote", "rename", name, newName}
+	case "remove", "delete":
+		args = []string{"remote", "remove", name}
+	default:
+		return "", errors.New("unsupported remote op: " + op)
+	}
+	out, stderr, err := e.run(nil, root, "", args...)
+	combined := strings.TrimSpace(out + "\n" + stderr)
+	if err != nil {
+		return combined, errors.New(combined)
+	}
+	return combined, nil
+}
+
+type TagInfo struct {
+	Name    string `json:"name"`
+	Hash    string `json:"hash"`
+	Subject string `json:"subject"`
+	Date    string `json:"date"`
+}
+
+func (e *Engine) ListTags(dir string) ([]TagInfo, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return nil, errors.New("not a git repository")
+	}
+	out, stderr, err := e.run(
+		nil, root, "",
+		"for-each-ref", "--sort=-creatordate",
+		"--format=%(refname:short)|%(objectname:short)|%(contents:subject)|%(creatordate:relative)",
+		"refs/tags",
+	)
+	if err != nil {
+		return nil, errors.New(strings.TrimSpace(stderr))
+	}
+	tags := []TagInfo{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 4)
+		if len(parts) < 4 {
+			continue
+		}
+		tags = append(tags, TagInfo{
+			Name:    parts[0],
+			Hash:    parts[1],
+			Subject: parts[2],
+			Date:    parts[3],
+		})
+	}
+	return tags, nil
+}
+
+func (e *Engine) MutateTag(dir, op, name, target, message string) (string, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return "", errors.New("not a git repository")
+	}
+	name = strings.TrimSpace(name)
+	target = strings.TrimSpace(target)
+	message = strings.TrimSpace(message)
+	if name == "" || strings.HasPrefix(name, "-") {
+		return "", errors.New("invalid tag name")
+	}
+	if strings.HasPrefix(target, "-") {
+		return "", errors.New("invalid tag target")
+	}
+	var args []string
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "create", "add":
+		if message != "" {
+			args = []string{"tag", "-a", name, "-m", message}
+		} else {
+			args = []string{"tag", name}
+		}
+		if target != "" {
+			args = append(args, target)
+		}
+	case "delete", "remove":
+		args = []string{"tag", "-d", name}
+	default:
+		return "", errors.New("unsupported tag op: " + op)
+	}
+	out, stderr, err := e.run(nil, root, "", args...)
+	combined := strings.TrimSpace(out + "\n" + stderr)
+	if err != nil {
+		return combined, errors.New(combined)
+	}
+	return combined, nil
+}
+
+func (e *Engine) AddToGitIgnore(dir, relPath string, isDir bool) (string, bool, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return "", false, errors.New("not a git repository")
+	}
+	clean := strings.Trim(filepath.ToSlash(strings.TrimSpace(relPath)), "/")
+	if clean == "" || clean == "." || clean == ".git" || strings.HasPrefix(clean, "../") {
+		return "", false, errors.New("invalid path for .gitignore")
+	}
+	pattern := "/" + clean
+	if isDir {
+		pattern += "/"
+	}
+	ignorePath := filepath.Join(root, ".gitignore")
+	existingBytes, _ := os.ReadFile(ignorePath)
+	existing := string(existingBytes)
+	for _, line := range strings.Split(existing, "\n") {
+		t := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if t == pattern || t == clean || (isDir && t == clean+"/") {
+			return pattern, false, nil
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(existing)
+	if len(existing) > 0 && !strings.HasSuffix(existing, "\n") {
+		sb.WriteByte('\n')
+	}
+	sb.WriteString(pattern)
+	sb.WriteByte('\n')
+	if err := os.WriteFile(ignorePath, []byte(sb.String()), 0o644); err != nil {
+		return "", false, err
+	}
+	return pattern, true, nil
+}
+
+type RevisionDiffReport struct {
+	Ref          string       `json:"ref"`
+	Path         string       `json:"path"`
+	IsDir        bool         `json:"isDir"`
+	ChangedFiles []CommitFile `json:"changedFiles,omitempty"`
+	FileDiff     *FileDiff    `json:"fileDiff,omitempty"`
+}
+
+func (e *Engine) CompareWithRevision(dir, ref, relPath string) (*RevisionDiffReport, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return nil, errors.New("not a git repository")
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return nil, errors.New("invalid revision ref")
+	}
+	clean := strings.Trim(filepath.ToSlash(strings.TrimSpace(relPath)), "/")
+	if clean == "." {
+		clean = ""
+	}
+	isDir := clean == ""
+	if !isDir {
+		if st, err := os.Stat(filepath.Join(root, filepath.FromSlash(clean))); err == nil && st.IsDir() {
+			isDir = true
+		}
+	}
+
+	if isDir {
+		numArgs := []string{"diff", "--numstat", ref}
+		stArgs := []string{"diff", "--name-status", ref}
+		if clean != "" {
+			numArgs = append(numArgs, "--", clean)
+			stArgs = append(stArgs, "--", clean)
+		}
+		statMap := map[string][2]int{}
+		if outNum, _, err := e.run(nil, root, "", numArgs...); err == nil {
+			for _, l := range strings.Split(strings.TrimSpace(outNum), "\n") {
+				fields := strings.Split(l, "\t")
+				if len(fields) >= 3 {
+					a, _ := strconv.Atoi(fields[0])
+					d, _ := strconv.Atoi(fields[1])
+					statMap[filepath.ToSlash(fields[2])] = [2]int{a, d}
+				}
+			}
+		}
+		files := []CommitFile{}
+		seen := map[string]bool{}
+		if outSt, stderr, err := e.run(nil, root, "", stArgs...); err != nil {
+			return nil, errors.New(strings.TrimSpace(stderr))
+		} else {
+			for _, l := range strings.Split(strings.TrimSpace(outSt), "\n") {
+				if l == "" {
+					continue
+				}
+				fields := strings.Split(l, "\t")
+				if len(fields) < 2 {
+					continue
+				}
+				stCode := fields[0]
+				fp := filepath.ToSlash(fields[len(fields)-1])
+				sc := statMap[fp]
+				files = append(files, CommitFile{
+					Status: stCode,
+					Path:   fp,
+					Adds:   sc[0],
+					Dels:   sc[1],
+				})
+				seen[fp] = true
+			}
+		}
+		if st, err := e.statusSingleRepo(root); err == nil && st != nil {
+			for _, f := range st.Files {
+				if f.Status != "untracked" {
+					continue
+				}
+				fp := filepath.ToSlash(f.Path)
+				if clean != "" && fp != clean && !strings.HasPrefix(fp, clean+"/") {
+					continue
+				}
+				if seen[fp] {
+					continue
+				}
+				adds := 0
+				if data, rErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(fp))); rErr == nil {
+					if len(data) > 0 {
+						adds = strings.Count(string(data), "\n") + 1
+					}
+				}
+				files = append(files, CommitFile{Status: "A", Path: fp, Adds: adds})
+			}
+		}
+		return &RevisionDiffReport{
+			Ref:          ref,
+			Path:         clean,
+			IsDir:        true,
+			ChangedFiles: files,
+		}, nil
+	}
+
+	orig, _ := e.ShowFileAtRef(root, ref, clean)
+	mod := ""
+	if abs, err := safeJoinInsideRepo(root, clean); err == nil {
+		if data, rErr := os.ReadFile(abs); rErr == nil {
+			mod = string(data)
+		}
+	}
+	unified, _, _ := e.run(nil, root, "", "diff", ref, "--", clean)
+	hunks, adds, dels := parseHunks(clean, unified)
+	return &RevisionDiffReport{
+		Ref:   ref,
+		Path:  clean,
+		IsDir: false,
+		FileDiff: &FileDiff{
+			Path:      clean,
+			Original:  orig,
+			Modified:  mod,
+			Unified:   unified,
+			Hunks:     hunks,
+			Additions: adds,
+			Deletions: dels,
+		},
+	}, nil
+}
+
+func (e *Engine) CreatePatch(dir string, paths []string, includeUntracked bool) (string, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return "", errors.New("not a git repository")
+	}
+	hasHead := e.hasValidHead(root)
+	statusByPath := map[string]FileStatus{}
+	var allFiles []FileStatus
+	if st, err := e.statusSingleRepo(root); err == nil && st != nil {
+		allFiles = st.Files
+		for _, f := range st.Files {
+			statusByPath[filepath.ToSlash(f.Path)] = f
+		}
+	}
+	var targetPaths []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.Trim(filepath.ToSlash(strings.TrimSpace(p)), "/")
+		if p != "" && p != "." && !seen[p] {
+			seen[p] = true
+			targetPaths = append(targetPaths, p)
+		}
+	}
+	if len(paths) == 0 {
+		for _, f := range allFiles {
+			add(f.Path)
+		}
+	} else {
+		for _, rawP := range paths {
+			p := strings.Trim(filepath.ToSlash(strings.TrimSpace(rawP)), "/")
+			if p == "" || p == "." {
+				for _, f := range allFiles {
+					add(f.Path)
+				}
+				continue
+			}
+			if _, ok := statusByPath[p]; ok {
+				add(p)
+				continue
+			}
+			for _, f := range allFiles {
+				fp := filepath.ToSlash(f.Path)
+				if strings.HasPrefix(fp, p+"/") {
+					add(fp)
+				}
+			}
+		}
+	}
+
+	var tracked []string
+	var untracked []string
+	for _, p := range targetPaths {
+		if f, ok := statusByPath[p]; ok && f.Status == "untracked" {
+			untracked = append(untracked, p)
+		} else {
+			tracked = append(tracked, p)
+		}
+	}
+
+	var sb strings.Builder
+	if len(tracked) > 0 {
+		args := []string{"diff"}
+		if hasHead {
+			args = append(args, "HEAD")
+		} else {
+			args = append(args, "--cached")
+		}
+		args = append(args, "--")
+		args = append(args, tracked...)
+		out, stderr, err := e.run(nil, root, "", args...)
+		if err != nil {
+			return "", errors.New(strings.TrimSpace(stderr))
+		}
+		if strings.TrimSpace(out) != "" {
+			sb.WriteString(out)
+			if !strings.HasSuffix(out, "\n") {
+				sb.WriteByte('\n')
+			}
+		}
+	}
+	if includeUntracked && len(untracked) > 0 {
+		for _, p := range untracked {
+			abs, err := safeJoinInsideRepo(root, p)
+			if err != nil {
+				continue
+			}
+			data, err := os.ReadFile(abs)
+			if err != nil {
+				continue
+			}
+			// Build standard git-apply-compatible new file patch
+			content := strings.ReplaceAll(string(data), "\r\n", "\n")
+			lines := strings.Split(content, "\n")
+			if len(lines) > 0 && lines[len(lines)-1] == "" {
+				lines = lines[:len(lines)-1]
+			}
+			sb.WriteString(fmt.Sprintf("diff --git a/%s b/%s\n", p, p))
+			sb.WriteString("new file mode 100644\n")
+			sb.WriteString("--- /dev/null\n")
+			sb.WriteString(fmt.Sprintf("+++ b/%s\n", p))
+			if len(lines) > 0 {
+				sb.WriteString(fmt.Sprintf("@@ -0,0 +1,%d @@\n", len(lines)))
+				for _, l := range lines {
+					sb.WriteByte('+')
+					sb.WriteString(l)
+					sb.WriteByte('\n')
+				}
+			}
+		}
+	}
+	return sb.String(), nil
+}
+
+func (e *Engine) ApplyPatch(dir, patchContent string) (string, error) {
+	root, ok := e.RepoRoot(dir)
+	if !ok {
+		return "", errors.New("not a git repository")
+	}
+	if strings.TrimSpace(patchContent) == "" {
+		return "", errors.New("patch content is empty")
+	}
+	out, stderr, err := e.run(nil, root, patchContent, "apply", "--whitespace=nowarn", "-")
+	if err == nil {
+		msg := strings.TrimSpace(out + "\n" + stderr)
+		if msg == "" {
+			msg = "Patch applied cleanly."
+		}
+		return msg, nil
+	}
+	out3, stderr3, err3 := e.run(nil, root, patchContent, "apply", "--3way", "--whitespace=nowarn", "-")
+	combined3 := strings.TrimSpace(out3 + "\n" + stderr3)
+	if err3 != nil {
+		return combined3, errors.New(strings.TrimSpace(stderr + "\n" + combined3))
+	}
+	if combined3 == "" {
+		combined3 = "Patch applied via 3-way merge."
+	}
+	return combined3, nil
+}
+

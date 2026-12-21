@@ -268,22 +268,25 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
   const items = useMemo(() => {
     const list: { key: string; id: string; label: string; hint: string; danger?: boolean; icon: React.ReactNode }[] = [
       { key: '1', id: 'commit', label: 'Commit Changes...', hint: fmtShortcut('⌘K'), icon: <GitCommit size={13} color="var(--green-bright)" /> },
-      { key: '2', id: 'pull', label: 'Update Project (Pull)', hint: fmtShortcut('⌘T'), icon: <Download size={13} color="var(--accent-text)" /> },
-      { key: '3', id: 'push', label: 'Push Commits...', hint: fmtShortcut('⌘⇧K'), icon: <Upload size={13} color="var(--green-bright)" /> },
-      { key: '4', id: 'branches', label: 'Branches & Smart Checkout...', hint: branchName, icon: <GitBranch size={13} color="var(--cyan)" /> },
-      { key: '5', id: 'compare-branch', label: 'Compare Current Branch with...', hint: `${otherBranches.length} branches`, icon: <ArrowLeftRight size={13} color="var(--accent-text)" /> },
-      { key: '6', id: 'stash', label: 'Stash / Unstash Changes & Diff Preview...', hint: 'Stash', icon: <Archive size={13} color="var(--orange)" /> },
+      { key: '2', id: 'fetch', label: 'Fetch', hint: 'Remote', icon: <Download size={13} color="var(--text-secondary)" /> },
+      { key: '3', id: 'pull', label: 'Update Project (Pull)', hint: fmtShortcut('⌘T'), icon: <Download size={13} color="var(--accent-text)" /> },
+      { key: '4', id: 'push', label: 'Push Commits...', hint: fmtShortcut('⌘⇧K'), icon: <Upload size={13} color="var(--green-bright)" /> },
+      { key: '5', id: 'branches', label: 'Branches & Smart Checkout...', hint: branchName, icon: <GitBranch size={13} color="var(--cyan)" /> },
+      { key: '6', id: 'compare-branch', label: 'Compare Current Branch with...', hint: `${otherBranches.length} branches`, icon: <ArrowLeftRight size={13} color="var(--accent-text)" /> },
+      { key: '7', id: 'stash', label: 'Stash / Unstash Changes & Diff Preview...', hint: 'Stash', icon: <Archive size={13} color="var(--orange)" /> },
+      { key: '8', id: 'patch', label: 'Create / Apply Patch...', hint: 'Patch', icon: <GitCommit size={13} color="var(--accent-text)" /> },
       {
-        key: '7',
+        key: '9',
         id: 'conflicts',
         label: conflictCount > 0 ? `Resolve Merge Conflicts (${conflictCount} files)` : 'Resolve Conflicts / Merge Status',
         hint: inProgressState || '3-Way',
         danger: conflictCount > 0,
         icon: conflictCount > 0 ? <AlertTriangle size={13} color="var(--red)" /> : <GitMerge size={13} color="var(--orange)" />,
       },
-      { key: '8', id: 'log', label: 'Git Log Graph', hint: 'Alt+9', icon: <GitBranch size={13} color="var(--text-secondary)" /> },
-      { key: '9', id: 'blame', label: 'Toggle Git Blame (Annotate)', hint: 'Annotate', icon: <Eye size={13} color="var(--text-secondary)" /> },
-      { key: '0', id: 'history', label: 'Local History (Revisions & Revert)', hint: 'Local', icon: <History size={13} color="var(--text-secondary)" /> },
+      { key: '0', id: 'log', label: 'Git Log Graph', hint: 'Alt+9', icon: <GitBranch size={13} color="var(--text-secondary)" /> },
+      { key: 'r', id: 'remotes', label: 'Manage Remotes...', hint: 'Remote', icon: <GitBranch size={13} color="var(--cyan)" /> },
+      { key: 'b', id: 'blame', label: 'Toggle Git Blame (Annotate)', hint: 'Annotate', icon: <Eye size={13} color="var(--text-secondary)" /> },
+      { key: 'h', id: 'history', label: 'Local History (Revisions & Revert)', hint: 'Local', icon: <History size={13} color="var(--text-secondary)" /> },
     ];
     return list;
   }, [branchName, conflictCount, inProgressState, otherBranches.length]);
@@ -308,7 +311,7 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
         e.preventDefault();
         trigger(items[selIdx]?.id);
       } else {
-        const hit = items.find((it) => it.key === e.key);
+        const hit = items.find((it) => it.key === e.key.toLowerCase());
         if (hit) {
           e.preventDefault();
           trigger(hit.id);
@@ -324,12 +327,8 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
   const trigger = (id?: string) => {
     if (!id) return;
     if (id === 'compare-branch') {
-      if (otherBranches.length === 1) {
-        onAction('compare-branch', otherBranches[0].name);
-        onClose();
-      } else {
-        setPickingCompare(true);
-      }
+      onAction('compare-branch', otherBranches[0]?.name || '');
+      onClose();
       return;
     }
     onAction(id);

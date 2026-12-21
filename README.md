@@ -313,7 +313,8 @@ cd backend && go test -race -v ./...
   1. **编辑器内联改写（`Ctrl+I` / `⌘I`）**：在代码任意光标处或选中一段代码后按 `Ctrl+I`（macOS `⌘I`），输入修改需求，AI 会在代码行间直接渲染红绿 Diff 预览，点击 `Accept` 采纳或 `Discard` 撤销。
   2. **多文件工程级改写与一键回滚**：在右侧 AI Hub 开启修改模式发送需求，AI 生成跨文件变更方案后可打开 **Visual Diff Review** 逐块（Hunk-by-Hunk）勾选或拒绝修改；每次应用前自动创建快照，随时一键 **Rollback** 无损回滚。
 
-### 6. Git 工作流、京东 DevHelper / JoyCode AI Commit 兼容、行号 Git Blame 与三路冲突合并
+### 6. Git 工作流、全量目录/文件右键菜单、京东 DevHelper / JoyCode AI Commit 兼容、行号 Git Blame 与三路冲突合并
+- **完整 IntelliJ 级 Git 目录与文件右键菜单 & 顶部 Git 菜单**：在工程目录树任意子模块或文件上右键 `Git ▸`（及顶部 `Git` 菜单、`VCS Operations Popup`），开箱支持 **Commit 目录/文件、Add / Unstage / Rollback、目录与文件 Show Diff、Show History、Annotate with Git Blame、Compare with Revision（提交历史双栏并排对比）、Compare with Branch（内联目标分支选择与目录范围过滤）、Branches & Merge（New Branch / Merge / Rebase / Resolve Conflicts / Reset HEAD / New Tag）、Stash & Patch（Stash / Unstash / Create & Apply Patch / Add to `.gitignore`）、Fetch / Pull / Push 以及 Manage Remotes（远端管理）**；智能识别父级 Git 仓库，不再于已有仓库子目录误显 `Initialize Git Repository Here`。
 - **京东 DevHelper & JoyCode AI Commit 原生兼容**：内置插件桥接引擎自动扫描本机 IntelliJ / PyCharm 插件目录与配置（`options/*devhelper*.xml`、`*joycode*.xml`、`~/.devhelper`、`~/.joycode` 等），将探测到的 OpenAI 兼容网关配置自动同步至 AI Hub 的 `jd-devhelper` 提供商。在 Git 面板点击 Commit 样式按钮可切换 **`京东 DevHelper 中文规范`**、**`JoyCode 变更详述`**、**`极简中文单行`**、**`Conventional Commits (EN)`**，支持 8 类快捷提交类型标签、分支需求号 `[TICKET]` 自动提取、自定义团队规范与零配置离线草稿兜底；同时支持基于 `git commit --only -- <paths...>` 的精准部分文件提交。
 - **点击行号即看 Git Blame**：在打开的任意 Git 仓库文件中，**鼠标左键直接点击编辑器左侧任意行号**，立即弹出该行的 **修改作者、邮箱、精确提交时间、Commit 说明**，并支持一键打开该次 Commit 的完整文件对比（Diff）！
 - **人性化分支切换与对比**：底部状态栏点击当前分支名即可呼出 **VCS Popup**，支持脏工作区 **Smart Checkout（自动暂存未提交修改 → 切换分支 → 自动恢复修改）**、跨分支差异对比以及可视化 Stash 管理。
@@ -399,8 +400,8 @@ cd backend && go test -race -v ./...
 1. **静态与卫生门禁 (`TC-001`、`TC-005`、`TC-006`)**：杜绝原生阻塞弹窗（`window.prompt / confirm / alert`）、拦截冗余噪声文案回潮、拦截硬编码密钥。
 2. **TypeScript 与懒加载分包门禁 (`TC-002`、`TC-003`)**：严格校验首屏入口 JS 体积（`< 480 KB`）与 Monaco/XTerm 按需异步拆分。
 3. **四端交叉编译门禁 (`TC-004`)**：每次构建自动校验 `windows/amd64`（含 Win32 ConPTY）、`darwin/arm64`、`darwin/amd64`、`linux/amd64` 零警告通过。
-4. **Go `-race` 全接口与真实 TCP MySQL v10 协议回归测试**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go) + [`micro_feature_matrix_test.go`](./backend/internal/server/micro_feature_matrix_test.go)）：内置纯 Go MySQL Protocol v10 模拟服务端，覆盖特殊字符密码 DSN、SSH 隧道、DB 探测、表设计器、可视化 `EXPLAIN`、ER 图、服务监控/`KILL`、多语句多结果集、手动事务、Dump/Import、Mock 数据生成、Git 分支/Stash/三路冲突合并、Beyond Compare 与 AI 多文件回滚。
-5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测（`85/85` 全量场景）**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js) + [`tests/e2e_micro_feature_suite.js`](./tests/e2e_micro_feature_suite.js)）：内置 Node TCP MySQL v10 协议服务端，真实启动桌面窗口模拟点击校验 UI 像素级对齐、无溢出、无杂乱描述、全部 MySQL/DataGrip 进阶工作流与 `<100MB` 私有内存占用。
+4. **Go `-race` 全接口与真实 TCP MySQL v10 协议回归测试**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go) + [`micro_feature_matrix_test.go`](./backend/internal/server/micro_feature_matrix_test.go)）：内置纯 Go MySQL Protocol v10 模拟服务端，覆盖特殊字符密码 DSN、SSH 隧道、DB 探测、表设计器、可视化 `EXPLAIN`、ER 图、服务监控/`KILL`、多语句多结果集、手动事务、Dump/Import、Mock 数据生成、Git 目录操作/Remotes/Tags/`.gitignore`/Revision 对比/Patch/分支/Stash/三路冲突合并、Beyond Compare 与 AI 多文件回滚。
+5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测（`87/87` 全量场景）**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js) + [`tests/e2e_micro_feature_suite.js`](./tests/e2e_micro_feature_suite.js)）：内置 Node TCP MySQL v10 协议服务端，真实启动桌面窗口模拟点击校验 UI 像素级对齐、无溢出、无杂乱描述、完整 IntelliJ Git 目录右键与弹窗工作流、全部 MySQL/DataGrip 进阶工作流与 `<100MB` 私有内存占用。
 
 ---
 

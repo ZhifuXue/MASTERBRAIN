@@ -175,6 +175,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/git/changelist", s.handleGitChangelist)
 	mux.HandleFunc("/api/git/conflicts", s.handleGitConflicts)
 	mux.HandleFunc("/api/git/resolve-conflict", s.handleGitResolveConflict)
+	mux.HandleFunc("/api/git/remotes", s.handleGitRemotes)
+	mux.HandleFunc("/api/git/tags", s.handleGitTags)
+	mux.HandleFunc("/api/git/gitignore", s.handleGitGitIgnore)
+	mux.HandleFunc("/api/git/compare-revision", s.handleGitCompareRevision)
+	mux.HandleFunc("/api/git/patch", s.handleGitPatch)
 
 	// Beyond Compare Engine
 	mux.HandleFunc("/api/compare/folders", s.handleCompareFolders)
@@ -1225,20 +1230,26 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGitDiffAll(w http.ResponseWriter, r *http.Request) {
 	staged := r.URL.Query().Get("staged") == "true"
 	includeUntracked := r.URL.Query().Get("includeUntracked") == "true"
+	explicitRepo := strings.TrimSpace(r.URL.Query().Get("repo"))
 	var paths []string
 	if r.Method == http.MethodPost {
 		var body struct {
 			Paths            []string `json:"paths"`
 			Staged           bool     `json:"staged"`
 			IncludeUntracked bool     `json:"includeUntracked"`
+			Repo             string   `json:"repo"`
 		}
 		if err := decodeJSON(r, &body); err == nil {
 			paths = body.Paths
 			staged = body.Staged
 			includeUntracked = body.IncludeUntracked
+			if strings.TrimSpace(body.Repo) != "" {
+				explicitRepo = strings.TrimSpace(body.Repo)
+			}
 		}
 	}
-	diff, err := s.Git.FullWorkingDiffForPaths(s.repoDir(r), staged, paths, includeUntracked)
+	repoDir, relPaths := s.resolveGitRepoAndPaths(r, explicitRepo, paths)
+	diff, err := s.Git.FullWorkingDiffForPaths(repoDir, staged, relPaths, includeUntracked)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1546,6 +1557,201 @@ func (s *Server) handleGitResolveConflict(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleGitRemotes(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		dir := strings.TrimSpace(r.URL.Query().Get("repo"))
+		if dir == "" {
+			dir = s.repoDir(r)
+		}
+		list, err := s.Git.ListRemotes(dir)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, list)
+		return
+	}
+	var body struct {
+		Op      string `json:"op"`
+		Name    string `json:"name"`
+		URL     string `json:"url"`
+		NewName string `json:"newName"`
+		Repo    string `json:"repo"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	dir := strings.TrimSpace(body.Repo)
+	if dir == "" {
+		dir = s.repoDir(r)
+	}
+	out, err := s.Git.MutateRemote(dir, body.Op, body.Name, body.URL, body.NewName)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"output": out})
+}
+
+func (s *Server) handleGitTags(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		dir := strings.TrimSpace(r.URL.Query().Get("repo"))
+		if dir == "" {
+			dir = s.repoDir(r)
+		}
+		list, err := s.Git.ListTags(dir)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, list)
+		return
+	}
+	var body struct {
+		Op      string `json:"op"`
+		Name    string `json:"name"`
+		Target  string `json:"target"`
+		Message string `json:"message"`
+		Repo    string `json:"repo"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	dir := strings.TrimSpace(body.Repo)
+	if dir == "" {
+		dir = s.repoDir(r)
+	}
+	out, err := s.Git.MutateTag(dir, body.Op, body.Name, body.Target, body.Message)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]string{"output": out})
+}
+
+func (s *Server) handleGitGitIgnore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path  string `json:"path"`
+		IsDir bool   `json:"isDir"`
+		Repo  string `json:"repo"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	repoDir := strings.TrimSpace(body.Repo)
+	rel := body.Path
+	if repoDir == "" {
+		repoDir, rel = s.resolveGitTarget(r, body.Path)
+	}
+	pattern, added, err := s.Git.AddToGitIgnore(repoDir, rel, body.IsDir)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"pattern": pattern, "added": added})
+}
+
+func (s *Server) handleGitCompareRevision(w http.ResponseWriter, r *http.Request) {
+	ref := r.URL.Query().Get("ref")
+	p := r.URL.Query().Get("path")
+	repoDir := strings.TrimSpace(r.URL.Query().Get("repo"))
+	rel := p
+	if repoDir == "" {
+		repoDir, rel = s.resolveGitTarget(r, p)
+	}
+	rep, err := s.Git.CompareWithRevision(repoDir, ref, rel)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleGitPatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Op               string   `json:"op"`
+		Paths            []string `json:"paths"`
+		IncludeUntracked bool     `json:"includeUntracked"`
+		SaveToPath       string   `json:"saveToPath"`
+		Patch            string   `json:"patch"`
+		PatchFile        string   `json:"patchFile"`
+		Repo             string   `json:"repo"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	repoDir, relPaths := s.resolveGitRepoAndPaths(r, body.Repo, body.Paths)
+	switch strings.ToLower(strings.TrimSpace(body.Op)) {
+	case "create":
+		patch, err := s.Git.CreatePatch(repoDir, relPaths, body.IncludeUntracked)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		savedPath := ""
+		if strings.TrimSpace(body.SaveToPath) != "" {
+			saveTarget := strings.TrimSpace(body.SaveToPath)
+			if !filepath.IsAbs(saveTarget) {
+				saveTarget = filepath.Join(repoDir, filepath.FromSlash(saveTarget))
+			}
+			cleanTarget := filepath.Clean(saveTarget)
+			absRepo, _ := filepath.Abs(repoDir)
+			absWS, _ := filepath.Abs(s.WS.Root())
+			inRepo := absRepo != "" && (cleanTarget == absRepo || strings.HasPrefix(cleanTarget, absRepo+string(filepath.Separator)))
+			inWS := absWS != "" && (cleanTarget == absWS || strings.HasPrefix(cleanTarget, absWS+string(filepath.Separator)))
+			if !inRepo && !inWS {
+				writeError(w, 400, "saveToPath must be inside the repository or workspace")
+				return
+			}
+			if err := os.MkdirAll(filepath.Dir(cleanTarget), 0o755); err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			if err := os.WriteFile(cleanTarget, []byte(patch), 0o644); err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			savedPath = cleanTarget
+		}
+		writeJSON(w, map[string]string{"patch": patch, "savedPath": savedPath})
+	case "apply":
+		content := body.Patch
+		if strings.TrimSpace(content) == "" && strings.TrimSpace(body.PatchFile) != "" {
+			pf := strings.TrimSpace(body.PatchFile)
+			if !filepath.IsAbs(pf) {
+				pf = filepath.Join(repoDir, filepath.FromSlash(pf))
+			}
+			cleanPF := filepath.Clean(pf)
+			absRepo, _ := filepath.Abs(repoDir)
+			absWS, _ := filepath.Abs(s.WS.Root())
+			inRepo := absRepo != "" && (cleanPF == absRepo || strings.HasPrefix(cleanPF, absRepo+string(filepath.Separator)))
+			inWS := absWS != "" && (cleanPF == absWS || strings.HasPrefix(cleanPF, absWS+string(filepath.Separator)))
+			if !inRepo && !inWS {
+				writeError(w, 400, "patchFile must be inside the repository or workspace")
+				return
+			}
+			data, err := os.ReadFile(cleanPF)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			content = string(data)
+		}
+		out, err := s.Git.ApplyPatch(repoDir, content)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, map[string]string{"output": out})
+	default:
+		writeError(w, 400, "unsupported patch op: "+body.Op)
+	}
 }
 
 // ==================== BEYOND COMPARE ====================

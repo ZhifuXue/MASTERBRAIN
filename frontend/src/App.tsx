@@ -51,6 +51,10 @@ const IntelliJSettingsModal = lazy(() => import('./components/modals/IntelliJSet
 const RunConfigModal = lazy(() => import('./components/modals/RunConfigModal').then((m) => ({ default: m.RunConfigModal })));
 const FeatureMatrixModal = lazy(() => import('./components/modals/FeatureMatrixModal').then((m) => ({ default: m.FeatureMatrixModal })));
 const UpdateCenterModal = lazy(() => import('./components/modals/UpdateCenterModal').then((m) => ({ default: m.UpdateCenterModal })));
+const GitRemotesModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitRemotesModal })));
+const GitCompareRevisionModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitCompareRevisionModal })));
+const GitPatchModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitPatchModal })));
+const GitBranchOpModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitBranchOpModal })));
 
 type LeftTool = 'project' | 'git' | 'search' | 'structure' | 'bookmarks' | 'scratches' | 'plugins' | null;
 type RightTool = 'ai' | 'toolchain' | null;
@@ -222,6 +226,13 @@ export const App: React.FC = () => {
   const [newItemSignal, setNewItemSignal] = useState<{ nonce: number; isDir: boolean } | null>(null);
   const [conflictModal, setConflictModal] = useState<{ open: boolean; initialPath?: string }>({ open: false });
   const [compareBranchTarget, setCompareBranchTarget] = useState<string>('');
+  const [showBranchCompareModal, setShowBranchCompareModal] = useState(false);
+  const [compareBranchPathFilter, setCompareBranchPathFilter] = useState('');
+  const [gitFocusRequest, setGitFocusRequest] = useState<{ pathPrefix: string; isDir: boolean; nonce: number } | null>(null);
+  const [gitRemotesModal, setGitRemotesModal] = useState<{ open: boolean; repoRoot: string }>({ open: false, repoRoot: '' });
+  const [gitCompareRevModal, setGitCompareRevModal] = useState<{ open: boolean; repoRoot: string; targetPath: string; isDir: boolean }>({ open: false, repoRoot: '', targetPath: '', isDir: false });
+  const [gitPatchModal, setGitPatchModal] = useState<{ open: boolean; mode: 'create' | 'apply'; repoRoot: string; targetPaths: string[] }>({ open: false, mode: 'create', repoRoot: '', targetPaths: [] });
+  const [gitBranchOpModal, setGitBranchOpModal] = useState<{ open: boolean; op: 'merge' | 'rebase'; repoRoot: string }>({ open: false, op: 'merge', repoRoot: '' });
   const [gitLogSubTab, setGitLogSubTab] = useState<'log' | 'branches' | 'stash'>('log');
   const [showFileStructure, setShowFileStructure] = useState(false);
   const [symbolPicker, setSymbolPicker] = useState<{ open: boolean; title: string; items: SymbolItem[] }>({ open: false, title: '', items: [] });
@@ -448,7 +459,9 @@ export const App: React.FC = () => {
     const anyOtherModal =
       showEverywhere || showRecentFiles || showSettings || showNewProject ||
       runConfigModal.open || showMigrate || showGitClone || conflictModal.open ||
-      Boolean(compareBranchTarget) || showFileStructure || symbolPicker.open ||
+      Boolean(compareBranchTarget) || showBranchCompareModal || gitRemotesModal.open ||
+      gitCompareRevModal.open || gitPatchModal.open || gitBranchOpModal.open ||
+      showFileStructure || symbolPicker.open ||
       showVcsPopup || renameTarget !== null || showHistory ||
       visualAiReview.open || showFeatureMatrix;
     if (!anyOtherModal) {
@@ -458,7 +471,9 @@ export const App: React.FC = () => {
   }, [
     showUpdateModal, showEverywhere, showRecentFiles, showSettings, showNewProject,
     runConfigModal.open, showMigrate, showGitClone, conflictModal.open,
-    compareBranchTarget, showFileStructure, symbolPicker.open, showVcsPopup,
+    compareBranchTarget, showBranchCompareModal, gitRemotesModal.open,
+    gitCompareRevModal.open, gitPatchModal.open, gitBranchOpModal.open,
+    showFileStructure, symbolPicker.open, showVcsPopup,
     renameTarget, showHistory, visualAiReview.open, showFeatureMatrix,
   ]);
 
@@ -1722,6 +1737,268 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleShowGitPathDiff = async (repoRoot: string, repoRelPath: string, isDir: boolean) => {
+    const cleanRel = (repoRelPath || '.').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || '.';
+    if (!isDir) {
+      await handleOpenGitDiff(cleanRel, false);
+      return;
+    }
+    try {
+      const targetRepo = repoRoot || gitStatus?.activeRepo || gitStatus?.root || '';
+      const statusUrl = targetRepo ? `/api/git/status?dir=${encodeURIComponent(targetRepo)}` : '/api/git/status';
+      const statusRep = await api<GitStatusReport>(statusUrl).catch(() => gitStatus);
+      const matches = (statusRep?.files || []).filter((f) => {
+        if (cleanRel === '.') return true;
+        const fp = f.path.replace(/\\/g, '/');
+        return fp === cleanRel || fp.startsWith(`${cleanRel}/`);
+      });
+      if (matches.length === 0) {
+        showToast(`目录 ${cleanRel} 下当前无未提交修改`);
+        return;
+      }
+      if (matches.length === 1) {
+        const only = matches[0];
+        await handleOpenGitDiff(only.path, Boolean(only.staged && !only.unstaged));
+        return;
+      }
+      const res = await api<{ diff: string }>('/api/git/diff-all', {
+        method: 'POST',
+        body: JSON.stringify({
+          repo: targetRepo,
+          paths: cleanRel === '.' ? [] : [cleanRel],
+          staged: false,
+          includeUntracked: true,
+        }),
+      });
+      if (!res?.diff?.trim()) {
+        showToast(`目录 ${cleanRel} 下无差异文本`);
+        return;
+      }
+      openDiffTab({
+        id: `diff:dir:${cleanRel}:${Date.now()}`,
+        title: `Diff: ${cleanRel === '.' ? 'Repo' : cleanRel.split('/').pop()} (${matches.length})`,
+        original: '',
+        modified: res.diff,
+        language: 'diff',
+        readOnly: true,
+      });
+    } catch (e: any) {
+      showToast(`Diff error: ${e?.message || e}`);
+    }
+  };
+
+  const handleGitTreeAction = async (
+    action: string,
+    payload: { node: { path: string; relPath: string; name: string; isDir: boolean }; repoRoot: string; repoRelPath: string },
+  ) => {
+    const { node, repoRoot, repoRelPath } = payload;
+    const effectiveRepo = repoRoot || gitStatus?.activeRepo || gitStatus?.root || '';
+    const rel = repoRelPath || node.relPath || '.';
+
+    if (repoRoot && repoRoot !== (gitStatus?.activeRepo || gitStatus?.root) && action !== 'init' && action !== 'clone') {
+      try {
+        await selectGitRepo(repoRoot);
+      } catch {}
+    }
+
+    switch (action) {
+      case 'commit':
+        setLeftTool('git');
+        setGitFocusRequest({ pathPrefix: rel, isDir: node.isDir, nonce: Date.now() });
+        break;
+      case 'add':
+        try {
+          await flushDirtyTabsForGit();
+          await api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [rel], repo: effectiveRepo }) });
+          await refreshGit();
+          showToast(`Git Add 已暂存: ${rel}`);
+        } catch (e: any) {
+          showToast(`Git Add 失败: ${e?.message || e}`);
+        }
+        break;
+      case 'unstage':
+        try {
+          await api('/api/git/unstage', { method: 'POST', body: JSON.stringify({ paths: [rel], repo: effectiveRepo }) });
+          await refreshGit();
+          showToast(`已取消暂存: ${rel}`);
+        } catch (e: any) {
+          showToast(`Unstage 失败: ${e?.message || e}`);
+        }
+        break;
+      case 'rollback': {
+        const ok = await showConfirm({
+          title: 'Git Rollback · 放弃本地修改',
+          message: `确定放弃 "${rel}" 未提交的修改并恢复到 HEAD 状态吗？此操作不可撤销。`,
+          confirmText: '放弃修改',
+          danger: true,
+        });
+        if (!ok) break;
+        try {
+          await api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [rel], repo: effectiveRepo }) });
+          await syncOpenTabsWithDisk(node.isDir ? undefined : [rel], true);
+          await refreshGit();
+          showToast(`已回滚更改: ${rel}`);
+        } catch (e: any) {
+          showToast(`Git Rollback 失败: ${e?.message || e}`);
+        }
+        break;
+      }
+      case 'diff':
+        await handleShowGitPathDiff(effectiveRepo, rel, node.isDir);
+        break;
+      case 'history':
+        setGitHistoryFile(rel === '.' ? '' : rel);
+        setGitLogSubTab('log');
+        setBottomTool('gitlog');
+        break;
+      case 'blame':
+        if (!node.isDir) {
+          await openFile(node.path);
+          setShowBlame(true);
+        }
+        break;
+      case 'compare-rev':
+        setGitCompareRevModal({ open: true, repoRoot: effectiveRepo, targetPath: rel, isDir: node.isDir });
+        break;
+      case 'compare-branch':
+        setCompareBranchPathFilter(rel === '.' ? '' : rel);
+        setCompareBranchTarget('');
+        setShowBranchCompareModal(true);
+        break;
+      case 'new-branch': {
+        const name = await showPrompt({
+          title: '新建分支 · New Branch',
+          message: '请输入新分支名称（将基于当前 HEAD 创建并切换）：',
+          placeholder: 'feature/my-branch',
+          confirmText: '创建并切换',
+        });
+        if (!name?.trim()) break;
+        try {
+          const res = await api<any>('/api/git/smart-checkout', {
+            method: 'POST',
+            body: JSON.stringify({ branch: name.trim(), create: true, smartStash: true }),
+          });
+          await refreshGit();
+          showToast(res?.ok ? `已创建并切换到分支 ${name.trim()}` : (res?.errorMessage || res?.output || '创建分支失败'));
+        } catch (e: any) {
+          showToast(`创建分支失败: ${e?.message || e}`);
+        }
+        break;
+      }
+      case 'branches':
+        setGitLogSubTab('branches');
+        setBottomTool('gitlog');
+        break;
+      case 'merge':
+        setGitBranchOpModal({ open: true, op: 'merge', repoRoot: effectiveRepo });
+        break;
+      case 'rebase':
+        setGitBranchOpModal({ open: true, op: 'rebase', repoRoot: effectiveRepo });
+        break;
+      case 'conflicts':
+        handleOpenConflictResolver();
+        break;
+      case 'reset-head': {
+        const ok = await showConfirm({
+          title: 'Reset HEAD · 重置暂存区',
+          message: '将暂存区重置为当前 HEAD（git reset --mixed HEAD），保留工作区文件修改。确定执行吗？',
+          confirmText: '确认 Reset',
+        });
+        if (!ok) break;
+        try {
+          await api('/api/git/unstage', { method: 'POST', body: JSON.stringify({ paths: ['.'], repo: effectiveRepo }) });
+          await refreshGit();
+          showToast('已重置暂存区 (Reset HEAD)');
+        } catch (e: any) {
+          showToast(`Reset HEAD 失败: ${e?.message || e}`);
+        }
+        break;
+      }
+      case 'new-tag': {
+        const tag = await showPrompt({
+          title: '新建标签 · New Tag',
+          message: '请输入 Git Tag 名称（创建在当前 HEAD）：',
+          placeholder: 'v1.0.0',
+          confirmText: '创建 Tag',
+        });
+        if (!tag?.trim()) break;
+        try {
+          await api('/api/git/tags', {
+            method: 'POST',
+            body: JSON.stringify({ op: 'create', name: tag.trim(), repo: effectiveRepo }),
+          });
+          await refreshGit();
+          showToast(`已创建标签 ${tag.trim()}`);
+        } catch (e: any) {
+          showToast(`创建标签失败: ${e?.message || e}`);
+        }
+        break;
+      }
+      case 'stash-save': {
+        const msg = await showPrompt({
+          title: '暂存更改 · Stash Changes',
+          message: '输入 Stash 备注（可留空）：',
+          placeholder: 'WIP: save working changes',
+          confirmText: 'Stash',
+        });
+        if (msg === null) break;
+        try {
+          await flushDirtyTabsForGit();
+          await api('/api/git/stash', { method: 'POST', body: JSON.stringify({ op: 'push', message: msg.trim() }) });
+          await syncOpenTabsWithDisk();
+          await refreshGit();
+          showToast('已将改动保存到 Stash');
+        } catch (e: any) {
+          showToast(`Stash 失败: ${e?.message || e}`);
+        }
+        break;
+      }
+      case 'stash-pop':
+        setGitLogSubTab('stash');
+        setBottomTool('gitlog');
+        break;
+      case 'create-patch':
+        setGitPatchModal({ open: true, mode: 'create', repoRoot: effectiveRepo, targetPaths: rel === '.' ? [] : [rel] });
+        break;
+      case 'apply-patch':
+        setGitPatchModal({ open: true, mode: 'apply', repoRoot: effectiveRepo, targetPaths: [] });
+        break;
+      case 'ignore':
+        try {
+          const res = await api<{ pattern: string; added: boolean }>('/api/git/gitignore', {
+            method: 'POST',
+            body: JSON.stringify({ path: rel, isDir: node.isDir, repo: effectiveRepo }),
+          });
+          await refreshGit();
+          showToast(res.added ? `已添加到 .gitignore: ${res.pattern}` : `已在 .gitignore 中: ${res.pattern}`);
+        } catch (e: any) {
+          showToast(`添加 .gitignore 失败: ${e?.message || e}`);
+        }
+        break;
+      case 'fetch':
+        runQuickGitOp('fetch');
+        break;
+      case 'pull':
+        runQuickGitOp('pull');
+        break;
+      case 'push':
+        runQuickGitOp('push');
+        break;
+      case 'remotes':
+        setGitRemotesModal({ open: true, repoRoot: effectiveRepo });
+        break;
+      case 'switch-repo':
+        if (repoRoot) await selectGitRepo(repoRoot);
+        break;
+      case 'init':
+        await initGitInDir(node.path);
+        break;
+      case 'clone':
+        setShowGitClone(true);
+        break;
+    }
+  };
+
   const runOneShotAI = async (action: string, prompt: string, attachments: any[], timeoutMs?: number, preferredProviderId?: string): Promise<string> => {
     let targetProviderId = aiProviderId;
     try {
@@ -1800,6 +2077,10 @@ export const App: React.FC = () => {
       case 'git-clone':
         setShowGitClone(true);
         break;
+      case 'git-fetch':
+        if (gitStatus?.isRepo) runQuickGitOp('fetch');
+        else showToast('当前目录尚未初始化或打开 Git 仓库');
+        break;
       case 'git-pull':
         if (gitStatus?.isRepo) runQuickGitOp('pull');
         else setShowGitClone(true);
@@ -1807,6 +2088,54 @@ export const App: React.FC = () => {
       case 'git-push':
         if (gitStatus?.isRepo) runQuickGitOp('push');
         else showToast('当前目录尚未初始化或打开 Git 仓库');
+        break;
+      case 'git-new-branch':
+        handleGitTreeAction('new-branch', {
+          node: { path: workspaceRoot, relPath: '.', name: '', isDir: true },
+          repoRoot: gitStatus?.activeRepo || gitStatus?.root || '',
+          repoRelPath: '.',
+        });
+        break;
+      case 'git-compare-branch':
+        setCompareBranchPathFilter('');
+        setCompareBranchTarget('');
+        setShowBranchCompareModal(true);
+        break;
+      case 'git-merge':
+        setGitBranchOpModal({ open: true, op: 'merge', repoRoot: gitStatus?.activeRepo || gitStatus?.root || '' });
+        break;
+      case 'git-rebase':
+        setGitBranchOpModal({ open: true, op: 'rebase', repoRoot: gitStatus?.activeRepo || gitStatus?.root || '' });
+        break;
+      case 'git-stash-save':
+        handleGitTreeAction('stash-save', {
+          node: { path: workspaceRoot, relPath: '.', name: '', isDir: true },
+          repoRoot: gitStatus?.activeRepo || gitStatus?.root || '',
+          repoRelPath: '.',
+        });
+        break;
+      case 'git-patch':
+        setGitPatchModal({ open: true, mode: 'create', repoRoot: gitStatus?.activeRepo || gitStatus?.root || '', targetPaths: [] });
+        break;
+      case 'git-current-diff':
+        if (activeTab?.kind === 'file' && activeTab.relPath) handleOpenGitDiff(activeTab.relPath, false);
+        else handleShowGitPathDiff(gitStatus?.activeRepo || gitStatus?.root || '', '.', true);
+        break;
+      case 'git-current-history':
+        setGitHistoryFile(activeTab?.kind === 'file' && activeTab.relPath ? activeTab.relPath : '');
+        setGitLogSubTab('log');
+        setBottomTool('gitlog');
+        break;
+      case 'git-compare-rev':
+        setGitCompareRevModal({
+          open: true,
+          repoRoot: gitStatus?.activeRepo || gitStatus?.root || '',
+          targetPath: activeTab?.kind === 'file' && activeTab.relPath ? activeTab.relPath : '.',
+          isDir: !(activeTab?.kind === 'file' && activeTab.relPath),
+        });
+        break;
+      case 'git-remotes':
+        setGitRemotesModal({ open: true, repoRoot: gitStatus?.activeRepo || gitStatus?.root || '' });
         break;
       case 'toggle-git-stash':
         setGitLogSubTab('stash');
@@ -1965,7 +2294,11 @@ export const App: React.FC = () => {
         if (showUpdateModal) { e.preventDefault(); setShowUpdateModal(false); return; }
         if (showFeatureMatrix) { e.preventDefault(); setShowFeatureMatrix(false); return; }
         if (visualAiReview.open) { e.preventDefault(); setVisualAiReview((p) => ({ ...p, open: false })); return; }
-        if (compareBranchTarget) { e.preventDefault(); setCompareBranchTarget(''); return; }
+        if (gitBranchOpModal.open) { e.preventDefault(); setGitBranchOpModal((p) => ({ ...p, open: false })); return; }
+        if (gitPatchModal.open) { e.preventDefault(); setGitPatchModal((p) => ({ ...p, open: false })); return; }
+        if (gitCompareRevModal.open) { e.preventDefault(); setGitCompareRevModal((p) => ({ ...p, open: false })); return; }
+        if (gitRemotesModal.open) { e.preventDefault(); setGitRemotesModal((p) => ({ ...p, open: false })); return; }
+        if (compareBranchTarget || showBranchCompareModal) { e.preventDefault(); setCompareBranchTarget(''); setShowBranchCompareModal(false); setCompareBranchPathFilter(''); return; }
         if (conflictModal.open) { e.preventDefault(); setConflictModal({ open: false }); return; }
         if (showMigrate) { e.preventDefault(); setShowMigrate(false); return; }
         if (showHistory) { e.preventDefault(); setShowHistory(false); return; }
@@ -2903,11 +3236,14 @@ export const App: React.FC = () => {
                   gitFiles={gitStatus?.workspaceFiles?.length ? gitStatus.workspaceFiles : (gitStatus?.files || [])}
                   gitRepos={gitStatus?.repos || []}
                   activeGitRepo={gitStatus?.activeRepo || gitStatus?.root || ''}
+                  isWorkspaceGitRepo={Boolean(gitStatus?.isRepo)}
+                  gitConflictCount={gitStatus?.conflictCount || 0}
                   projectModel={projectModel}
                   compileStatus={compileStatus}
                   onCompileProject={(mod) => triggerProjectCompile(mod, false)}
                   onSelectGitRepo={selectGitRepo}
                   onInitGitInDir={initGitInDir}
+                  onGitAction={handleGitTreeAction}
                   onRunTarget={(t: DiscoveredRunTarget) => runCommand(t.name, t.command, t.args || [], t.cwd)}
                   onOpenFile={(p) => openFile(p)}
                   onOpenSplitFile={(p) => openFile(p, undefined, true)}
@@ -3027,8 +3363,18 @@ export const App: React.FC = () => {
                     onSelectRepo={selectGitRepo}
                     onOpenFile={(rel) => openFile(resolveRepoFilePath(rel))}
                     onOpenDiff={handleOpenGitDiff}
+                    onShowHistory={(rel) => {
+                      setGitHistoryFile(rel);
+                      setGitLogSubTab('log');
+                      setBottomTool('gitlog');
+                    }}
                     onOpenConflictResolver={handleOpenConflictResolver}
-                    onCompareBranch={(target) => setCompareBranchTarget(target)}
+                    onCompareBranch={(target) => {
+                      setCompareBranchPathFilter('');
+                      setCompareBranchTarget(target || '');
+                      setShowBranchCompareModal(true);
+                    }}
+                    focusRequest={gitFocusRequest}
                     onBeforeGitReadOrMutate={flushDirtyTabsForGit}
                     onAfterWorkingTreeChanged={syncOpenTabsWithDisk}
                     onAIGenerateCommit={(diff, meta) => {
@@ -3652,6 +3998,26 @@ export const App: React.FC = () => {
                             onCompareClipboard={compareActiveWithClipboard}
                             onToggleBlame={() => setShowBlame((v) => !v)}
                             onOpenCommitDiff={handleOpenCommitDiff}
+                            onShowFileDiff={() => {
+                              if (activeTab.relPath) handleOpenGitDiff(activeTab.relPath, false);
+                            }}
+                            onShowFileHistory={() => {
+                              if (activeTab.relPath) {
+                                setGitHistoryFile(activeTab.relPath);
+                                setGitLogSubTab('log');
+                                setBottomTool('gitlog');
+                              }
+                            }}
+                            onCompareFileRevision={() => {
+                              if (activeTab.relPath) {
+                                setGitCompareRevModal({
+                                  open: true,
+                                  repoRoot: gitStatus?.activeRepo || gitStatus?.root || '',
+                                  targetPath: activeTab.relPath,
+                                  isDir: false,
+                                });
+                              }
+                            }}
                             onGoToDefinition={handleGoToDefinition}
                             onGoToImplementation={handleGoToImplementation}
                             onJumpToSymbols={handleJumpToSymbols}
@@ -3755,6 +4121,26 @@ export const App: React.FC = () => {
                             gutterRefreshNonce={gutterRefreshNonce}
                             onToggleBlame={() => setShowBlame((v) => !v)}
                             onOpenCommitDiff={handleOpenCommitDiff}
+                            onShowFileDiff={() => {
+                              if (splitTab.relPath) handleOpenGitDiff(splitTab.relPath, false);
+                            }}
+                            onShowFileHistory={() => {
+                              if (splitTab.relPath) {
+                                setGitHistoryFile(splitTab.relPath);
+                                setGitLogSubTab('log');
+                                setBottomTool('gitlog');
+                              }
+                            }}
+                            onCompareFileRevision={() => {
+                              if (splitTab.relPath) {
+                                setGitCompareRevModal({
+                                  open: true,
+                                  repoRoot: gitStatus?.activeRepo || gitStatus?.root || '',
+                                  targetPath: splitTab.relPath,
+                                  isDir: false,
+                                });
+                              }
+                            }}
                             onGoToDefinition={(w, ln) => handleGoToDefinition(w, ln, splitTab.path)}
                             onGoToImplementation={(w, ln) => handleGoToImplementation(w, ln, splitTab.path)}
                             onJumpToSymbols={handleJumpToSymbols}
@@ -4477,13 +4863,24 @@ export const App: React.FC = () => {
             onAction={(act, arg) => {
               switch (act) {
                 case 'commit': setLeftTool('git'); break;
+                case 'fetch': runQuickGitOp('fetch'); break;
                 case 'pull': runQuickGitOp('pull'); break;
                 case 'push': runQuickGitOp('push'); break;
                 case 'branches': setGitLogSubTab('branches'); setBottomTool('gitlog'); break;
-                case 'compare-branch': if (arg) setCompareBranchTarget(arg); break;
+                case 'compare-branch':
+                  setCompareBranchPathFilter('');
+                  setCompareBranchTarget(arg || '');
+                  setShowBranchCompareModal(true);
+                  break;
                 case 'stash': setGitLogSubTab('stash'); setBottomTool('gitlog'); break;
+                case 'patch':
+                  setGitPatchModal({ open: true, mode: 'create', repoRoot: gitStatus?.activeRepo || gitStatus?.root || '', targetPaths: [] });
+                  break;
                 case 'conflicts': handleOpenConflictResolver(); break;
                 case 'log': setGitLogSubTab('log'); setBottomTool('gitlog'); break;
+                case 'remotes':
+                  setGitRemotesModal({ open: true, repoRoot: gitStatus?.activeRepo || gitStatus?.root || '' });
+                  break;
                 case 'blame': setShowBlame((v) => !v); break;
                 case 'history': setShowHistory(true); break;
               }
@@ -4637,18 +5034,24 @@ export const App: React.FC = () => {
           />
         )}
 
-        {!!compareBranchTarget && (
+        {(Boolean(compareBranchTarget) || showBranchCompareModal) && (
           <BranchCompareModal
-            open={!!compareBranchTarget}
+            open={Boolean(compareBranchTarget) || showBranchCompareModal}
             targetBranch={compareBranchTarget}
+            pathFilter={compareBranchPathFilter}
+            onClearPathFilter={() => setCompareBranchPathFilter('')}
             theme={theme}
             fontSize={fontSize}
-            onClose={() => setCompareBranchTarget('')}
+            onClose={() => {
+              setCompareBranchTarget('');
+              setShowBranchCompareModal(false);
+              setCompareBranchPathFilter('');
+            }}
             onRefreshGit={refreshGit}
             onOpenConflictResolver={handleOpenConflictResolver}
             onOpenFileDiffTab={(title, original, modified, _origTitle, _modTitle, language) => {
               openDiffTab({
-                id: `diff:branch:${compareBranchTarget}:${title}:${Date.now()}`,
+                id: `diff:branch:${compareBranchTarget || 'cmp'}:${title}:${Date.now()}`,
                 title,
                 original,
                 modified,
@@ -4656,6 +5059,61 @@ export const App: React.FC = () => {
                 readOnly: true,
               });
             }}
+          />
+        )}
+
+        {gitRemotesModal.open && (
+          <GitRemotesModal
+            open={gitRemotesModal.open}
+            repoRoot={gitRemotesModal.repoRoot}
+            onClose={() => setGitRemotesModal((p) => ({ ...p, open: false }))}
+            onRefreshGit={refreshGit}
+            onFetch={() => runQuickGitOp('fetch')}
+          />
+        )}
+
+        {gitCompareRevModal.open && (
+          <GitCompareRevisionModal
+            open={gitCompareRevModal.open}
+            repoRoot={gitCompareRevModal.repoRoot}
+            targetPath={gitCompareRevModal.targetPath}
+            isDir={gitCompareRevModal.isDir}
+            theme={theme}
+            fontSize={fontSize}
+            onClose={() => setGitCompareRevModal((p) => ({ ...p, open: false }))}
+            onOpenFileDiffTab={(title, original, modified, _origTitle, _modTitle, language) => {
+              openDiffTab({
+                id: `diff:rev:${title}:${Date.now()}`,
+                title,
+                original,
+                modified,
+                language,
+                readOnly: true,
+              });
+            }}
+          />
+        )}
+
+        {gitPatchModal.open && (
+          <GitPatchModal
+            open={gitPatchModal.open}
+            mode={gitPatchModal.mode}
+            repoRoot={gitPatchModal.repoRoot}
+            targetPaths={gitPatchModal.targetPaths}
+            onClose={() => setGitPatchModal((p) => ({ ...p, open: false }))}
+            onRefreshGit={refreshGit}
+            onOpenPatchFile={(absPath) => openFile(absPath)}
+          />
+        )}
+
+        {gitBranchOpModal.open && (
+          <GitBranchOpModal
+            open={gitBranchOpModal.open}
+            op={gitBranchOpModal.op}
+            repoRoot={gitBranchOpModal.repoRoot}
+            onClose={() => setGitBranchOpModal((p) => ({ ...p, open: false }))}
+            onRefreshGit={refreshGit}
+            onOpenConflictResolver={handleOpenConflictResolver}
           />
         )}
 

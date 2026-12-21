@@ -970,4 +970,203 @@ INSERT INTO users (email, price, status, created_at) VALUES ('a@example.com', 12
 			t.Fatalf("expected rollback to restore ORIGINAL, got %#v", rd)
 		}
 	})
+
+	t.Run("TC239_GitDirectoryOperations_HistoryDiffStageUnstageDiscard", func(t *testing.T) {
+		writeRepoFile := func(rel, content string) {
+			p := filepath.Join(gitRepo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", p, err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatalf("write %s: %v", p, err)
+			}
+		}
+		readRepoFile := func(rel string) (string, error) {
+			b, err := os.ReadFile(filepath.Join(gitRepo, filepath.FromSlash(rel)))
+			return string(b), err
+		}
+
+		writeRepoFile("modA/src/App.java", "class App { int v = 1; }\n")
+		writeRepoFile("modB/src/Other.java", "class Other { int v = 1; }\n")
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/stage", map[string]interface{}{"paths": []string{"modA", "modB"}}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/commit", map[string]interface{}{"message": "feat: add modA and modB"}, tok), nil)
+
+		var logList []map[string]interface{}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/log?file=modA", nil, tok), &logList)
+		if len(logList) < 1 {
+			t.Fatalf("expected directory git log for modA to return >=1 commit, got %#v", logList)
+		}
+
+		writeRepoFile("modA/src/App.java", "class App { int v = 2; }\n")
+		writeRepoFile("modB/src/Other.java", "class Other { int v = 2; }\n")
+		writeRepoFile("modA/src/NewHelper.java", "class NewHelper {}\n")
+
+		var diffRes struct {
+			Diff string `json:"diff"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/diff-all", map[string]interface{}{
+			"paths":            []string{"modA"},
+			"includeUntracked": true,
+		}, tok), &diffRes)
+		if !strings.Contains(diffRes.Diff, "modA/src/App.java") || !strings.Contains(diffRes.Diff, "modA/src/NewHelper.java") {
+			t.Fatalf("expected modA diff to include App.java and NewHelper.java, got:\n%s", diffRes.Diff)
+		}
+		if strings.Contains(diffRes.Diff, "modB/src/Other.java") {
+			t.Fatalf("expected modA diff to exclude modB/src/Other.java, got:\n%s", diffRes.Diff)
+		}
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/stage", map[string]interface{}{"paths": []string{"modA"}}, tok), nil)
+		var st struct {
+			Files []struct {
+				Path   string `json:"path"`
+				Staged bool   `json:"staged"`
+			} `json:"files"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/status", nil, tok), &st)
+		modAStaged := false
+		for _, f := range st.Files {
+			if strings.HasPrefix(f.Path, "modA/") && f.Staged {
+				modAStaged = true
+			}
+			if f.Path == "modB/src/Other.java" && f.Staged {
+				t.Fatalf("expected modB/src/Other.java to remain unstaged")
+			}
+		}
+		if !modAStaged {
+			t.Fatalf("expected modA files staged, status=%#v", st.Files)
+		}
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/unstage", map[string]interface{}{"paths": []string{"modA"}}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/status", nil, tok), &st)
+		for _, f := range st.Files {
+			if strings.HasPrefix(f.Path, "modA/") && f.Staged {
+				t.Fatalf("expected modA file %s unstaged after directory unstage", f.Path)
+			}
+		}
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/discard", map[string]interface{}{"paths": []string{"modA"}}, tok), nil)
+		if c, err := readRepoFile("modA/src/App.java"); err != nil || c != "class App { int v = 1; }\n" {
+			t.Fatalf("expected modA/src/App.java restored to HEAD, got %q (err=%v)", c, err)
+		}
+		if _, err := readRepoFile("modA/src/NewHelper.java"); err == nil {
+			t.Fatalf("expected untracked modA/src/NewHelper.java removed by directory discard")
+		}
+		if c, err := readRepoFile("modB/src/Other.java"); err != nil || c != "class Other { int v = 2; }\n" {
+			t.Fatalf("expected modB/src/Other.java left untouched, got %q (err=%v)", c, err)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/discard", map[string]interface{}{"paths": []string{"modB"}}, tok), nil)
+	})
+
+	t.Run("TC240_GitRemotesTagsGitIgnoreRevisionCompareAndPatch", func(t *testing.T) {
+		// Remotes CRUD
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/remotes", map[string]string{
+			"op": "add", "name": "origin", "url": "https://example.com/org/demo.git",
+		}, tok), nil)
+		var remotes []struct {
+			Name     string `json:"name"`
+			FetchURL string `json:"fetchUrl"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/remotes", nil, tok), &remotes)
+		if len(remotes) != 1 || remotes[0].Name != "origin" {
+			t.Fatalf("expected origin remote, got %#v", remotes)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/remotes", map[string]string{
+			"op": "set-url", "name": "origin", "url": "https://example.com/org/demo2.git",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/remotes", map[string]string{
+			"op": "rename", "name": "origin", "newName": "upstream",
+		}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/remotes", nil, tok), &remotes)
+		if len(remotes) != 1 || remotes[0].Name != "upstream" || remotes[0].FetchURL != "https://example.com/org/demo2.git" {
+			t.Fatalf("expected renamed upstream remote with updated url, got %#v", remotes)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/remotes", map[string]string{
+			"op": "remove", "name": "upstream",
+		}, tok), nil)
+
+		// Tags CRUD
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/tags", map[string]string{
+			"op": "create", "name": "v2.1.0-test", "message": "release test tag",
+		}, tok), nil)
+		var tags []struct {
+			Name string `json:"name"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/tags", nil, tok), &tags)
+		foundTag := false
+		for _, tg := range tags {
+			if tg.Name == "v2.1.0-test" {
+				foundTag = true
+			}
+		}
+		if !foundTag {
+			t.Fatalf("expected v2.1.0-test tag in %#v", tags)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/tags", map[string]string{
+			"op": "delete", "name": "v2.1.0-test",
+		}, tok), nil)
+
+		// .gitignore dedupe
+		var ignRes struct {
+			Pattern string `json:"pattern"`
+			Added   bool   `json:"added"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/gitignore", map[string]interface{}{
+			"path": "modA/target", "isDir": true,
+		}, tok), &ignRes)
+		if ignRes.Pattern != "/modA/target/" || !ignRes.Added {
+			t.Fatalf("unexpected gitignore first add: %#v", ignRes)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/gitignore", map[string]interface{}{
+			"path": "modA/target", "isDir": true,
+		}, tok), &ignRes)
+		if ignRes.Added {
+			t.Fatalf("expected duplicate gitignore entry to report added=false, got %#v", ignRes)
+		}
+
+		// Compare with Revision (directory & single file)
+		if err := os.WriteFile(filepath.Join(gitRepo, "modA", "src", "App.java"), []byte("class App { int v = 99; }\n"), 0o644); err != nil {
+			t.Fatalf("write modA/src/App.java: %v", err)
+		}
+		var dirRev struct {
+			IsDir        bool `json:"isDir"`
+			ChangedFiles []struct {
+				Path string `json:"path"`
+			} `json:"changedFiles"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/compare-revision?ref=HEAD&path=modA", nil, tok), &dirRev)
+		if !dirRev.IsDir || len(dirRev.ChangedFiles) < 1 {
+			t.Fatalf("expected directory revision compare with changed files, got %#v", dirRev)
+		}
+		var fileRev struct {
+			IsDir    bool `json:"isDir"`
+			FileDiff *struct {
+				Original string `json:"original"`
+				Modified string `json:"modified"`
+			} `json:"fileDiff"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/git/compare-revision?ref=HEAD&path=modA/src/App.java", nil, tok), &fileRev)
+		if fileRev.IsDir || fileRev.FileDiff == nil || !strings.Contains(fileRev.FileDiff.Modified, "99") {
+			t.Fatalf("expected file revision compare diff, got %#v", fileRev)
+		}
+
+		// Patch create -> discard -> apply round-trip
+		var patchRes struct {
+			Patch string `json:"patch"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/patch", map[string]interface{}{
+			"op": "create", "paths": []string{"modA"}, "includeUntracked": true,
+		}, tok), &patchRes)
+		if !strings.Contains(patchRes.Patch, "diff --git") || !strings.Contains(patchRes.Patch, "99") {
+			t.Fatalf("expected valid diff --git patch, got:\n%s", patchRes.Patch)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/discard", map[string]interface{}{"paths": []string{"modA"}}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/patch", map[string]interface{}{
+			"op": "apply", "patch": patchRes.Patch,
+		}, tok), nil)
+		b, err := os.ReadFile(filepath.Join(gitRepo, "modA", "src", "App.java"))
+		if err != nil || !strings.Contains(string(b), "99") {
+			t.Fatalf("expected applied patch to restore v = 99, got %q (err=%v)", string(b), err)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/discard", map[string]interface{}{"paths": []string{"modA", ".gitignore"}}, tok), nil)
+	})
 }

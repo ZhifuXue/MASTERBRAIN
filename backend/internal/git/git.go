@@ -405,14 +405,22 @@ func (e *Engine) Stage(dir string, paths []string) error {
 }
 
 func (e *Engine) Unstage(dir string, paths []string) error {
+	if len(paths) == 1 && (strings.TrimSpace(paths[0]) == "." || strings.TrimSpace(paths[0]) == "") {
+		paths = nil
+	}
 	args := append([]string{"restore", "--staged", "--"}, paths...)
 	if len(paths) == 0 {
 		args = []string{"reset", "HEAD"}
 	}
 	_, stderr, err := e.run(nil, dir, "", args...)
 	if err != nil {
-		// Fallback for initial commit with no HEAD
-		args2 := append([]string{"rm", "--cached", "--"}, paths...)
+		// Fallback for initial commit with no HEAD (-r supports directories cleanly)
+		var args2 []string
+		if len(paths) == 0 {
+			args2 = []string{"rm", "-r", "--cached", "."}
+		} else {
+			args2 = append([]string{"rm", "-r", "--cached", "--"}, paths...)
+		}
 		_, stderr2, err2 := e.run(nil, dir, "", args2...)
 		if err2 != nil {
 			return errors.New(strings.TrimSpace(stderr + " " + stderr2))
@@ -458,16 +466,62 @@ func (e *Engine) Discard(dir string, paths []string) error {
 	}
 	hasHead := e.hasValidHead(root)
 	statusByPath := map[string]FileStatus{}
+	var statusFiles []FileStatus
 	if st, err := e.statusSingleRepo(root); err == nil && st != nil {
+		statusFiles = st.Files
 		for _, f := range st.Files {
 			statusByPath[filepath.ToSlash(f.Path)] = f
 		}
 	}
-	for _, rawP := range paths {
-		p := filepath.ToSlash(strings.TrimSpace(rawP))
-		if p == "" {
-			continue
+
+	var targetPaths []string
+	seen := map[string]bool{}
+	addTarget := func(p string) {
+		p = strings.Trim(filepath.ToSlash(strings.TrimSpace(p)), "/")
+		if p != "" && p != "." && !seen[p] {
+			seen[p] = true
+			targetPaths = append(targetPaths, p)
 		}
+	}
+	if len(paths) == 0 {
+		for _, f := range statusFiles {
+			addTarget(f.Path)
+		}
+	} else {
+		for _, rawP := range paths {
+			p := strings.Trim(filepath.ToSlash(strings.TrimSpace(rawP)), "/")
+			if p == "" || p == "." {
+				for _, f := range statusFiles {
+					addTarget(f.Path)
+				}
+				continue
+			}
+			if _, ok := statusByPath[p]; ok {
+				addTarget(p)
+				continue
+			}
+			matched := 0
+			for _, f := range statusFiles {
+				fp := filepath.ToSlash(f.Path)
+				op := filepath.ToSlash(f.OrigPath)
+				if fp == p || strings.HasPrefix(fp, p+"/") || (op != "" && strings.HasPrefix(op, p+"/")) {
+					addTarget(fp)
+					matched++
+				}
+			}
+			if matched == 0 {
+				if abs, err := safeJoinInsideRepo(root, p); err == nil {
+					if info, sErr := os.Stat(abs); sErr == nil && info.IsDir() {
+						// Clean directory: no modified files inside to discard
+						continue
+					}
+				}
+				addTarget(p)
+			}
+		}
+	}
+
+	for _, p := range targetPaths {
 		absTarget, err := safeJoinInsideRepo(root, p)
 		if err != nil {
 			return err
@@ -864,8 +918,41 @@ func (e *Engine) FullWorkingDiffForPaths(dir string, stagedOnly bool, paths []st
 		}
 	}
 	if len(paths) > 0 {
-		for _, p := range paths {
-			addTarget(p)
+		for _, rawP := range paths {
+			p := strings.Trim(filepath.ToSlash(strings.TrimSpace(rawP)), "/")
+			if p == "" || p == "." {
+				for _, f := range allStatusFiles {
+					if stagedOnly && !f.Staged {
+						continue
+					}
+					if !includeUntracked && f.Status == "untracked" {
+						continue
+					}
+					addTarget(f.Path)
+				}
+				continue
+			}
+			if _, exact := statusByPath[p]; exact {
+				addTarget(p)
+				continue
+			}
+			matched := 0
+			for _, f := range allStatusFiles {
+				if stagedOnly && !f.Staged {
+					continue
+				}
+				if !includeUntracked && f.Status == "untracked" {
+					continue
+				}
+				fp := filepath.ToSlash(f.Path)
+				if strings.HasPrefix(fp, p+"/") {
+					addTarget(fp)
+					matched++
+				}
+			}
+			if matched == 0 {
+				addTarget(p)
+			}
 		}
 	} else {
 		for _, f := range allStatusFiles {

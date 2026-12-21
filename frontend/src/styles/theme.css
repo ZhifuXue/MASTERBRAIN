@@ -277,6 +277,8 @@ input, textarea, select, code, pre, .selectable {
   flex-direction: column;
   gap: 1px;
   z-index: 9500;
+  max-height: calc(100vh - 44px);
+  overflow-y: auto;
   -webkit-app-region: no-drag;
   animation: popIn 0.11s var(--ease-out);
 }
@@ -1330,6 +1332,8 @@ input, textarea, select, code, pre, .selectable {
   border-radius: 9px;
   box-shadow: var(--popover-shadow);
   padding: 5px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
 }
 .ctx-submenu.flip-left {
   left: auto;
@@ -1339,7 +1343,8 @@ input, textarea, select, code, pre, .selectable {
   top: auto;
   bottom: -5px;
 }
-.ctx-submenu-wrap:hover > .ctx-submenu {
+.ctx-submenu-wrap:hover > .ctx-submenu,
+.ctx-submenu-wrap.submenu-open > .ctx-submenu {
   display: block;
 }
 

@@ -57,8 +57,10 @@ interface GitCommitPanelProps {
   onSelectRepo?: (repoRoot: string) => void;
   onOpenFile?: (relPath: string) => void;
   onOpenDiff: (relPath: string, staged: boolean) => void;
+  onShowHistory?: (relPath: string) => void;
   onOpenConflictResolver: (relPath?: string) => void;
   onCompareBranch: (targetBranch: string) => void;
+  focusRequest?: { pathPrefix: string; isDir: boolean; nonce: number } | null;
   onBeforeGitReadOrMutate?: (paths?: string[]) => Promise<void>;
   onAfterWorkingTreeChanged?: (paths?: string[], forceOverwriteDirty?: boolean) => Promise<void>;
   onAIGenerateCommit: (
@@ -85,8 +87,10 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
   onSelectRepo,
   onOpenFile,
   onOpenDiff,
+  onShowHistory,
   onOpenConflictResolver,
   onCompareBranch,
+  focusRequest,
   onBeforeGitReadOrMutate,
   onAfterWorkingTreeChanged,
   onAIGenerateCommit,
@@ -217,6 +221,33 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
     });
     seenPathsRef.current = valid;
   }, [repoKey, filesSignature]);
+
+  useEffect(() => {
+    if (!focusRequest || !status?.files) return;
+    const prefix = (focusRequest.pathPrefix || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const matched = new Set<string>();
+    let hasUntracked = false;
+    for (const f of status.files) {
+      const fp = f.path.replace(/\\/g, '/');
+      const hit = !prefix || prefix === '.'
+        ? true
+        : focusRequest.isDir
+          ? (fp === prefix || fp.startsWith(`${prefix}/`))
+          : fp === prefix;
+      if (hit) {
+        matched.add(f.path);
+        if (f.status === 'untracked') hasUntracked = true;
+      }
+    }
+    setChangesOpen(true);
+    if (hasUntracked) setUntrackedOpen(true);
+    if (matched.size > 0) {
+      setCheckedPaths(matched);
+      setNotice(`已聚焦 ${prefix || '仓库'} (${matched.size} 个变更文件)`);
+    } else if (prefix && prefix !== '.') {
+      setNotice(`目录 ${prefix} 下当前无待提交改动`);
+    }
+  }, [focusRequest?.nonce]);
 
   useEffect(() => {
     const onGlobalClose = (ev: Event) => {
@@ -1172,6 +1203,20 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
               <ArrowLeftRight size={13} /> 显示差异 (Show Diff)
             </span>
           </div>
+          {onShowHistory && (
+            <div
+              className="ctx-item"
+              onClick={() => {
+                const f = fileCtxMenu.file;
+                setFileCtxMenu(null);
+                onShowHistory(f.path);
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <GitCommit size={13} /> 查看历史 (Show History)
+              </span>
+            </div>
+          )}
           {onOpenFile && (
             <div
               className="ctx-item"
@@ -1207,6 +1252,26 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
               {fileCtxMenu.file.staged ? '取消暂存 (Unstage)' : '暂存更改 (Stage)'}
             </span>
           </div>
+          {fileCtxMenu.file.status === 'untracked' && (
+            <div
+              className="ctx-item"
+              onClick={() => {
+                const f = fileCtxMenu.file;
+                setFileCtxMenu(null);
+                runAction(async () => {
+                  const res = await api<{ pattern: string; added: boolean }>('/api/git/gitignore', {
+                    method: 'POST',
+                    body: JSON.stringify({ path: f.path, isDir: false }),
+                  });
+                  setNotice(res.added ? `已添加到 .gitignore: ${res.pattern}` : `已在 .gitignore 中: ${res.pattern}`);
+                });
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                <XCircle size={13} /> 添加到 .gitignore
+              </span>
+            </div>
+          )}
           <div
             className="ctx-item"
             onClick={() => {

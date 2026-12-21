@@ -22,11 +22,14 @@ interface ProjectTreeProps {
   gitFiles: GitFileStatus[];
   gitRepos?: GitRepoSummary[];
   activeGitRepo?: string;
+  isWorkspaceGitRepo?: boolean;
+  gitConflictCount?: number;
   projectModel?: ProjectModel | null;
   compileStatus?: { busy: boolean; ok?: boolean; summary?: string; errorCount?: number } | null;
   onCompileProject?: (moduleRelPath?: string) => void;
   onSelectGitRepo?: (repoRoot: string) => void;
   onInitGitInDir?: (dirPath: string) => void;
+  onGitAction?: (action: string, payload: { node: FileNode; repoRoot: string; repoRelPath: string }) => void;
   onRunTarget?: (target: DiscoveredRunTarget) => void;
   onOpenFile: (path: string) => void;
   onOpenSplitFile?: (path: string) => void;
@@ -191,11 +194,14 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   gitFiles,
   gitRepos = [],
   activeGitRepo = '',
+  isWorkspaceGitRepo = false,
+  gitConflictCount = 0,
   projectModel,
   compileStatus,
   onCompileProject,
   onSelectGitRepo,
   onInitGitInDir,
+  onGitAction,
   onRunTarget,
   onOpenFile,
   onOpenSplitFile,
@@ -258,6 +264,98 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     }
     return m;
   }, [gitRepos]);
+
+  const resolveNodeGitRepo = (node: FileNode): {
+    isInsideGitRepo: boolean;
+    isExactRepoRoot: boolean;
+    repoRoot: string;
+    repoRelPath: string;
+    repoSummary?: GitRepoSummary;
+  } => {
+    const normRel = (node.relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const normPath = (node.path || '').replace(/\\/g, '/').replace(/\/+$/g, '');
+    let best: GitRepoSummary | undefined;
+    let bestLen = -1;
+    let bestRel = '';
+
+    for (const r of gitRepos) {
+      const rRel = (r.relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const rRoot = (r.root || '').replace(/\\/g, '/').replace(/\/+$/g, '');
+      if (rRel && rRel !== '.') {
+        if (normRel === rRel) {
+          if (rRel.length > bestLen) { best = r; bestLen = rRel.length; bestRel = '.'; }
+        } else if (normRel.startsWith(`${rRel}/`)) {
+          if (rRel.length > bestLen) { best = r; bestLen = rRel.length; bestRel = normRel.slice(rRel.length + 1); }
+        }
+      } else if (rRoot) {
+        if (normPath === rRoot) {
+          if (0 > bestLen) { best = r; bestLen = 0; bestRel = '.'; }
+        } else if (normPath.startsWith(`${rRoot}/`)) {
+          if (0 > bestLen) { best = r; bestLen = 0; bestRel = normPath.slice(rRoot.length + 1); }
+        }
+      }
+    }
+
+    if (best) {
+      return {
+        isInsideGitRepo: true,
+        isExactRepoRoot: bestRel === '.',
+        repoRoot: best.root,
+        repoRelPath: bestRel,
+        repoSummary: best,
+      };
+    }
+    if (isWorkspaceGitRepo) {
+      const wsRoot = (workspaceRoot || activeGitRepo || '').replace(/\\/g, '/').replace(/\/+$/g, '');
+      const exact = !normRel || normRel === '.' || (wsRoot && normPath === wsRoot);
+      return {
+        isInsideGitRepo: true,
+        isExactRepoRoot: Boolean(exact),
+        repoRoot: activeGitRepo || workspaceRoot,
+        repoRelPath: exact ? '.' : normRel,
+      };
+    }
+    return {
+      isInsideGitRepo: false,
+      isExactRepoRoot: false,
+      repoRoot: '',
+      repoRelPath: normRel || '.',
+    };
+  };
+
+  const clampSubmenuOnEnter = (e: React.MouseEvent<HTMLDivElement>) => {
+    const wrap = e.currentTarget;
+    const sub = wrap.querySelector(':scope > .ctx-submenu') as HTMLElement | null;
+    if (!sub) return;
+    wrap.classList.add('submenu-open');
+    sub.classList.remove('flip-left', 'flip-up');
+    sub.style.bottom = 'auto';
+    sub.style.top = '-5px';
+    const rect = sub.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return;
+    if (rect.right > window.innerWidth - 10) {
+      sub.classList.add('flip-left');
+    }
+    const r2 = sub.getBoundingClientRect();
+    let topPx = -5;
+    if (r2.bottom > window.innerHeight - 10) {
+      topPx -= (r2.bottom - (window.innerHeight - 10));
+    }
+    const projectedTop = r2.top + (topPx + 5);
+    if (projectedTop < 8) {
+      topPx += (8 - projectedTop);
+    }
+    sub.style.top = `${topPx}px`;
+  };
+
+  const resetSubmenuOnLeave = (e: React.MouseEvent<HTMLDivElement>) => {
+    const wrap = e.currentTarget;
+    wrap.classList.remove('submenu-open');
+    const sub = wrap.querySelector(':scope > .ctx-submenu') as HTMLElement | null;
+    if (!sub) return;
+    sub.style.top = '';
+    sub.style.bottom = '';
+  };
 
   const runTargetByPath = useMemo(() => {
     const m = new Map<string, DiscoveredRunTarget>();
@@ -608,29 +706,33 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     }
   };
 
-  const handleGitStagePath = async (node: FileNode) => {
+  const handleGitStagePath = async (node: FileNode, repoInfo?: { repoRoot: string; repoRelPath: string }) => {
+    const rel = repoInfo?.repoRelPath || node.relPath;
+    const repo = repoInfo?.repoRoot || '';
     try {
-      await api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [node.relPath] }) });
+      await api('/api/git/stage', { method: 'POST', body: JSON.stringify({ paths: [rel], repo }) });
       onRefreshGit();
-      notify(`Git Add 已暂存: ${node.relPath}`);
+      notify(`Git Add 已暂存: ${rel}`);
     } catch (e: any) {
       await showAlert({ title: 'Git Add 失败', message: e?.message || String(e) });
     }
   };
 
-  const handleGitRollbackPath = async (node: FileNode) => {
+  const handleGitRollbackPath = async (node: FileNode, repoInfo?: { repoRoot: string; repoRelPath: string }) => {
+    const rel = repoInfo?.repoRelPath || node.relPath;
+    const repo = repoInfo?.repoRoot || '';
     const ok = await showConfirm({
       title: 'Git Rollback · 放弃本地修改',
-      message: `确定放弃 "${node.relPath}" 未提交的修改并恢复到 HEAD 状态吗？此操作不可撤销。`,
+      message: `确定放弃 "${rel}" 未提交的修改并恢复到 HEAD 状态吗？此操作不可撤销。`,
       confirmText: '放弃修改',
       danger: true,
     });
     if (!ok) return;
     try {
-      await api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [node.relPath] }) });
+      await api('/api/git/discard', { method: 'POST', body: JSON.stringify({ paths: [rel], repo }) });
       await loadRoot(true);
       onRefreshGit();
-      notify(`已回滚更改: ${node.relPath}`);
+      notify(`已回滚更改: ${rel}`);
     } catch (e: any) {
       await showAlert({ title: 'Git Rollback 失败', message: e?.message || String(e) });
     }
@@ -1044,7 +1146,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
           onClick={(e) => e.stopPropagation()}
         >
           {/* 1. New ▸ (IntelliJ + PyCharm + WebStorm) */}
-          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-new">
+          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-new" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
             <div className="ctx-item">
               <span style={{ fontWeight: 600 }}>New</span>
               <span style={{ opacity: 0.65 }}>▸</span>
@@ -1171,7 +1273,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
             <span>Duplicate...</span><span className="kbd">{fmtShortcut('⌘D')}</span>
           </div>
 
-          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-copy-path">
+          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-copy-path" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
             <div className="ctx-item">
               <span>Copy Path / Reference</span>
               <span style={{ opacity: 0.65 }}>▸</span>
@@ -1228,66 +1330,198 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
 
           <div className="ctx-sep" />
 
-          {/* 5. Git ▸ */}
-          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-git">
-            <div className="ctx-item">
-              <span>Git</span>
-              <span style={{ opacity: 0.65 }}>▸</span>
-            </div>
-            <div className={subCls}>
-              {onGitCommit && (
-                <div className="ctx-item" onClick={() => { setCtxMenu(null); onGitCommit(); }}>
-                  <span>Commit...</span><span className="kbd">{fmtShortcut('⌘K')}</span>
+          {/* 5. Git ▸ (Full IntelliJ IDEA Suite) */}
+          {(() => {
+            const gInfo = resolveNodeGitRepo(ctxNode);
+            const runGitAct = (act: string) => {
+              const n = ctxNode;
+              setCtxMenu(null);
+              if (onGitAction) {
+                onGitAction(act, { node: n, repoRoot: gInfo.repoRoot, repoRelPath: gInfo.repoRelPath });
+                return;
+              }
+              if (act === 'commit') onGitCommit?.();
+              else if (act === 'add') handleGitStagePath(n, gInfo);
+              else if (act === 'rollback') handleGitRollbackPath(n, gInfo);
+              else if (act === 'diff' && !n.isDir) onGitDiffFile?.(gInfo.repoRelPath);
+              else if (act === 'history') onGitHistoryFile?.(gInfo.repoRelPath);
+              else if (act === 'blame' && !n.isDir) onGitBlameFile?.(n.path);
+              else if (act === 'init') onInitGitInDir?.(n.path);
+              else if (act === 'clone') onOpenGitClone?.();
+              else if (act === 'switch-repo' && gInfo.repoRoot) onSelectGitRepo?.(gInfo.repoRoot);
+            };
+            const showSwitchRepo = Boolean(
+              ctxNode.isDir &&
+              gInfo.isExactRepoRoot &&
+              gInfo.repoSummary &&
+              gitRepos.length > 1 &&
+              gInfo.repoRoot !== activeGitRepo &&
+              onSelectGitRepo,
+            );
+            const showIgnore = !gInfo.isExactRepoRoot && ctxNode.name !== '.gitignore';
+
+            return (
+              <div
+                className="ctx-submenu-wrap"
+                data-testid="ctx-submenu-git"
+                onMouseEnter={clampSubmenuOnEnter}
+                onMouseLeave={resetSubmenuOnLeave}
+              >
+                <div className="ctx-item">
+                  <span>Git</span>
+                  <span style={{ opacity: 0.65 }}>▸</span>
                 </div>
-              )}
-              {!ctxNode.isDir && onGitDiffFile && (
-                <div className="ctx-item" onClick={() => { onGitDiffFile(ctxNode.relPath); setCtxMenu(null); }}>
-                  <span>Show Diff</span>
-                </div>
-              )}
-              {!ctxNode.isDir && onGitHistoryFile && (
-                <div className="ctx-item" onClick={() => { onGitHistoryFile(ctxNode.relPath); setCtxMenu(null); }}>
-                  <span>Show History</span>
-                </div>
-              )}
-              {!ctxNode.isDir && onGitBlameFile && (
-                <div className="ctx-item" onClick={() => { onGitBlameFile(ctxNode.path); setCtxMenu(null); }}>
-                  <span>Annotate with Git Blame</span>
-                </div>
-              )}
-              <div className="ctx-sep" />
-              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleGitStagePath(n); }}>
-                <span>Add (Stage)</span>
-              </div>
-              <div className="ctx-item danger" onClick={() => { const n = ctxNode; setCtxMenu(null); handleGitRollbackPath(n); }}>
-                <span>Rollback Changes...</span>
-              </div>
-              {ctxNode.isDir && (() => {
-                const repoHere = gitRepoByRel.get(ctxNode.relPath) || gitRepoByRel.get(ctxNode.path);
-                if (repoHere && onSelectGitRepo) {
-                  return (
+                <div className={subCls}>
+                  {gInfo.isInsideGitRepo ? (
                     <>
-                      <div className="ctx-sep" />
-                      <div className="ctx-item" onClick={() => { onSelectGitRepo(repoHere.root); setCtxMenu(null); }}>
-                        <span style={{ color: 'var(--green-bright)' }}>Switch Active Repo ({repoHere.branch})</span>
+                      <div className="ctx-item" data-testid="ctx-git-commit" onClick={() => runGitAct('commit')}>
+                        <span>Commit {ctxNode.isDir ? 'Directory...' : 'File...'}</span>
+                        <span className="kbd">{fmtShortcut('⌘K')}</span>
                       </div>
+                      <div className="ctx-item" data-testid="ctx-git-add" onClick={() => runGitAct('add')}>
+                        <span>Add (Stage)</span>
+                      </div>
+                      <div className="ctx-item" data-testid="ctx-git-unstage" onClick={() => runGitAct('unstage')}>
+                        <span>Unstage</span>
+                      </div>
+                      <div className="ctx-item danger" data-testid="ctx-git-rollback" onClick={() => runGitAct('rollback')}>
+                        <span>Rollback Changes...</span>
+                      </div>
+                      <div className="ctx-sep" />
+                      <div className="ctx-item" data-testid="ctx-git-diff" onClick={() => runGitAct('diff')}>
+                        <span>Show Diff</span>
+                      </div>
+                      <div className="ctx-item" data-testid="ctx-git-history" onClick={() => runGitAct('history')}>
+                        <span>Show History</span>
+                      </div>
+                      {!ctxNode.isDir && (
+                        <div className="ctx-item" data-testid="ctx-git-blame" onClick={() => runGitAct('blame')}>
+                          <span>Annotate with Git Blame</span>
+                        </div>
+                      )}
+                      <div className="ctx-item" data-testid="ctx-git-compare-rev" onClick={() => runGitAct('compare-rev')}>
+                        <span>Compare with Revision...</span>
+                      </div>
+                      <div className="ctx-item" data-testid="ctx-git-compare-branch" onClick={() => runGitAct('compare-branch')}>
+                        <span>Compare with Branch...</span>
+                      </div>
+                      <div className="ctx-sep" />
+                      {/* 2nd level: Branches & Merge ▸ */}
+                      <div
+                        className="ctx-submenu-wrap"
+                        data-testid="ctx-git-submenu-branches"
+                        onMouseEnter={clampSubmenuOnEnter}
+                        onMouseLeave={resetSubmenuOnLeave}
+                      >
+                        <div className="ctx-item">
+                          <span>Branches &amp; Merge</span>
+                          <span style={{ opacity: 0.65 }}>▸</span>
+                        </div>
+                        <div className={subCls}>
+                          <div className="ctx-item" data-testid="ctx-git-new-branch" onClick={() => runGitAct('new-branch')}>
+                            <span>New Branch...</span>
+                          </div>
+                          <div className="ctx-item" data-testid="ctx-git-branches" onClick={() => runGitAct('branches')}>
+                            <span>Branches &amp; Log...</span>
+                          </div>
+                          <div className="ctx-sep" />
+                          <div className="ctx-item" data-testid="ctx-git-merge" onClick={() => runGitAct('merge')}>
+                            <span>Merge...</span>
+                          </div>
+                          <div className="ctx-item" data-testid="ctx-git-rebase" onClick={() => runGitAct('rebase')}>
+                            <span>Rebase...</span>
+                          </div>
+                          <div className="ctx-item" data-testid="ctx-git-conflicts" onClick={() => runGitAct('conflicts')}>
+                            <span>{gitConflictCount > 0 ? `Resolve Conflicts (${gitConflictCount})...` : 'Resolve Conflicts...'}</span>
+                          </div>
+                          <div className="ctx-sep" />
+                          <div className="ctx-item" data-testid="ctx-git-reset-head" onClick={() => runGitAct('reset-head')}>
+                            <span>Reset HEAD...</span>
+                          </div>
+                          <div className="ctx-item" data-testid="ctx-git-new-tag" onClick={() => runGitAct('new-tag')}>
+                            <span>New Tag...</span>
+                          </div>
+                        </div>
+                      </div>
+                      {/* 2nd level: Stash & Patch ▸ */}
+                      <div
+                        className="ctx-submenu-wrap"
+                        data-testid="ctx-git-submenu-stash"
+                        onMouseEnter={clampSubmenuOnEnter}
+                        onMouseLeave={resetSubmenuOnLeave}
+                      >
+                        <div className="ctx-item">
+                          <span>Stash &amp; Patch</span>
+                          <span style={{ opacity: 0.65 }}>▸</span>
+                        </div>
+                        <div className={subCls}>
+                          <div className="ctx-item" data-testid="ctx-git-stash-save" onClick={() => runGitAct('stash-save')}>
+                            <span>Stash Changes...</span>
+                          </div>
+                          <div className="ctx-item" data-testid="ctx-git-stash-pop" onClick={() => runGitAct('stash-pop')}>
+                            <span>Unstash / Manage Stash...</span>
+                          </div>
+                          <div className="ctx-sep" />
+                          <div className="ctx-item" data-testid="ctx-git-create-patch" onClick={() => runGitAct('create-patch')}>
+                            <span>Create Patch...</span>
+                          </div>
+                          <div className="ctx-item" data-testid="ctx-git-apply-patch" onClick={() => runGitAct('apply-patch')}>
+                            <span>Apply Patch...</span>
+                          </div>
+                          {showIgnore && (
+                            <>
+                              <div className="ctx-sep" />
+                              <div className="ctx-item" data-testid="ctx-git-ignore" onClick={() => runGitAct('ignore')}>
+                                <span>Add to .gitignore</span>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      <div className="ctx-sep" />
+                      <div className="ctx-item" data-testid="ctx-git-fetch" onClick={() => runGitAct('fetch')}>
+                        <span>Fetch</span>
+                      </div>
+                      <div className="ctx-item" data-testid="ctx-git-pull" onClick={() => runGitAct('pull')}>
+                        <span>Pull / Update Project</span>
+                        <span className="kbd">{fmtShortcut('⌘T')}</span>
+                      </div>
+                      <div className="ctx-item" data-testid="ctx-git-push" onClick={() => runGitAct('push')}>
+                        <span>Push...</span>
+                        <span className="kbd">{fmtShortcut('⌘⇧K')}</span>
+                      </div>
+                      <div className="ctx-item" data-testid="ctx-git-remotes" onClick={() => runGitAct('remotes')}>
+                        <span>Manage Remotes...</span>
+                      </div>
+                      {showSwitchRepo && (
+                        <>
+                          <div className="ctx-sep" />
+                          <div className="ctx-item" data-testid="ctx-git-switch-repo" onClick={() => runGitAct('switch-repo')}>
+                            <span style={{ color: 'var(--green-bright)' }}>
+                              Switch Active Repo ({gInfo.repoSummary?.branch})
+                            </span>
+                          </div>
+                        </>
+                      )}
                     </>
-                  );
-                }
-                if (!repoHere && onInitGitInDir) {
-                  return (
+                  ) : (
                     <>
-                      <div className="ctx-sep" />
-                      <div className="ctx-item" onClick={() => { onInitGitInDir(ctxNode.path); setCtxMenu(null); }}>
-                        <span>Initialize Git Repository Here</span>
-                      </div>
+                      {onInitGitInDir && (
+                        <div className="ctx-item" data-testid="ctx-git-init" onClick={() => runGitAct('init')}>
+                          <span>Initialize Git Repository Here</span>
+                        </div>
+                      )}
+                      {onOpenGitClone && (
+                        <div className="ctx-item" data-testid="ctx-git-clone" onClick={() => runGitAct('clone')}>
+                          <span>Clone Repository...</span>
+                        </div>
+                      )}
                     </>
-                  );
-                }
-                return null;
-              })()}
-            </div>
-          </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* 6. Local History + Compare With */}
           {!ctxNode.isDir && onLocalHistoryFile && (
@@ -1305,7 +1539,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
           )}
 
           {/* 7. Open In ▸ (Embedded Terminal / Finder·Explorer) */}
-          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-open-in">
+          <div className="ctx-submenu-wrap" data-testid="ctx-submenu-open-in" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
             <div className="ctx-item">
               <span>Open In</span>
               <span style={{ opacity: 0.65 }}>▸</span>
@@ -1324,7 +1558,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
 
           {/* 8. Mark Directory as ▸ (IntelliJ + PyCharm + WebStorm) */}
           {ctxNode.isDir && (
-            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-mark-dir">
+            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-mark-dir" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
               <div className="ctx-item">
                 <span>Mark Directory as</span>
                 <span style={{ opacity: 0.65 }}>▸</span>
@@ -1355,7 +1589,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
 
           {/* 9. Maven / npm ▸ (Contextual Build Actions) */}
           {ctxIsMaven && onRunCommand && (
-            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-maven">
+            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-maven" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
               <div className="ctx-item">
                 <span>Maven</span>
                 <span style={{ opacity: 0.65 }}>▸</span>
@@ -1379,7 +1613,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
             </div>
           )}
           {ctxIsNode && onRunCommand && (
-            <div className="ctx-submenu-wrap">
+            <div className="ctx-submenu-wrap" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
               <div className="ctx-item">
                 <span>npm / WebStorm</span>
                 <span style={{ opacity: 0.65 }}>▸</span>
@@ -1409,7 +1643,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
 
           {/* 10. AI Assistant ▸ */}
           {onAiActionOnPath && (
-            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-ai">
+            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-ai" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
               <div className="ctx-item">
                 <span style={{ color: 'var(--cyan)' }}>✦ AI Assistant</span>
                 <span style={{ opacity: 0.65 }}>▸</span>

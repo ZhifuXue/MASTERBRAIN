@@ -47,6 +47,9 @@ interface CodeEditorProps {
   onCompareClipboard?: () => void;
   onToggleBlame?: () => void;
   onOpenCommitDiff?: (hash: string, filePath: string) => void;
+  onShowFileDiff?: () => void;
+  onShowFileHistory?: () => void;
+  onCompareFileRevision?: () => void;
   onScrollChange?: (fraction: number, topLine: number) => void;
 }
 
@@ -137,6 +140,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onCompareClipboard,
   onToggleBlame,
   onOpenCommitDiff,
+  onShowFileDiff,
+  onShowFileHistory,
+  onCompareFileRevision,
   onScrollChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1295,6 +1301,43 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           >
             <span>查看第 {gutterCtxMenu.line} 行 Git Blame 详情</span>
           </div>
+          {(onShowFileDiff || onShowFileHistory || onCompareFileRevision) && <div className="ctx-sep" />}
+          {onShowFileDiff && (
+            <div
+              className="ctx-item"
+              data-testid="gutter-ctx-show-diff"
+              onClick={() => {
+                setGutterCtxMenu(null);
+                onShowFileDiff();
+              }}
+            >
+              <span>Show Diff (当前文件差异)</span>
+            </div>
+          )}
+          {onShowFileHistory && (
+            <div
+              className="ctx-item"
+              data-testid="gutter-ctx-show-history"
+              onClick={() => {
+                setGutterCtxMenu(null);
+                onShowFileHistory();
+              }}
+            >
+              <span>Show History (当前文件历史)</span>
+            </div>
+          )}
+          {onCompareFileRevision && (
+            <div
+              className="ctx-item"
+              data-testid="gutter-ctx-compare-rev"
+              onClick={() => {
+                setGutterCtxMenu(null);
+                onCompareFileRevision();
+              }}
+            >
+              <span>Compare with Revision...</span>
+            </div>
+          )}
           {gutterMenuNav && gutterMenuNav.targets.length > 0 && (
             <>
               <div className="ctx-sep" />

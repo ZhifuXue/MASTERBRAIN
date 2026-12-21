@@ -1,7 +1,7 @@
 /**
  * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro & Geometric Alignment E2E Suite
- * Adds 57 individually named Electron desktop test cases (TC-108..TC-164) on top of the 28 core E2E cases
- * for a total of 85 real Chromium + Go Core desktop verification gates.
+ * Adds 59 individually named Electron desktop test cases (TC-108..TC-166) on top of the 28 core E2E cases
+ * for a total of 87 real Chromium + Go Core desktop verification gates.
  */
 const fs = require('fs');
 const net = require('net');
@@ -303,7 +303,7 @@ function assert(cond, msg) {
 }
 
 async function runMicroSuite(ctx) {
-  const { tmpRoot, step, evalInPage, waitForSelector, apiCall, sleep } = ctx;
+  const { mainWindow, tmpRoot, step, evalInPage, waitForSelector, apiCall, sleep } = ctx;
   const mockMySQL = await startNodeMySQLMock();
 
   const setInputVal = (selector, value) =>
@@ -1183,6 +1183,151 @@ async function runMicroSuite(ctx) {
       await sleep(100);
       await evalInPage(`document.querySelector('[data-testid="feature-matrix-modal"] .modal-header button')?.click()`);
       await sleep(100);
+    });
+
+    await step('TC-165', 'Project Tree Directory Git Submenu — Full IntelliJ Suite, No False Init & Directory History', async () => {
+      await apiCall('/api/workspace/open', 'POST', { path: microWS });
+      await mainWindow.webContents.reloadIgnoringCache();
+      await waitForSelector('[data-testid="ide-menubar"]', 10000);
+      await sleep(450);
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('[data-tree-rel="src"]', 6000);
+      await evalInPage(`(() => {
+        const row = document.querySelector('[data-tree-rel="src"]');
+        if (!row) throw new Error('src directory row not found');
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 200 }));
+      })()`);
+      await waitForSelector('[data-testid="ctx-submenu-git"]', 4000);
+      await evalInPage(`(() => {
+        const wrap = document.querySelector('[data-testid="ctx-submenu-git"]');
+        wrap.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body }));
+        wrap.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
+        wrap.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, relatedTarget: document.body }));
+      })()`);
+      await sleep(150);
+
+      const check = await evalInPage(`(() => {
+        const hasInit = Boolean(document.querySelector('[data-testid="ctx-git-init"]'));
+        const required = [
+          'ctx-git-commit', 'ctx-git-add', 'ctx-git-unstage', 'ctx-git-rollback',
+          'ctx-git-diff', 'ctx-git-history', 'ctx-git-compare-rev', 'ctx-git-compare-branch',
+          'ctx-git-submenu-branches', 'ctx-git-new-branch', 'ctx-git-merge', 'ctx-git-rebase',
+          'ctx-git-reset-head', 'ctx-git-new-tag', 'ctx-git-submenu-stash', 'ctx-git-stash-save',
+          'ctx-git-create-patch', 'ctx-git-apply-patch', 'ctx-git-ignore',
+          'ctx-git-fetch', 'ctx-git-pull', 'ctx-git-push', 'ctx-git-remotes',
+        ];
+        const missing = required.filter((id) => !document.querySelector('[data-testid="' + id + '"]'));
+        const sub = document.querySelector('[data-testid="ctx-submenu-git"] > .ctx-submenu');
+        const r = sub ? sub.getBoundingClientRect() : null;
+        return {
+          hasInit,
+          missing,
+          rect: r ? { top: r.top, bottom: r.bottom, right: r.right, height: r.height, vw: window.innerWidth, vh: window.innerHeight } : null,
+        };
+      })()`);
+      assert(!check.hasInit, 'ctx-git-init must NOT appear inside an existing Git repository!');
+      assert(check.missing.length === 0, `Missing directory Git menu items: ${check.missing.join(', ')}`);
+      assert(check.rect && check.rect.height > 150 && check.rect.top >= 0 && check.rect.bottom <= check.rect.vh + 2 && check.rect.right <= check.rect.vw + 2,
+        `Git submenu hidden or clipped outside viewport: ${JSON.stringify(check.rect)}`);
+
+      await evalInPage(`document.querySelector('[data-testid="ctx-git-history"]').click()`);
+      await sleep(320);
+      const logCheck = await evalInPage(`(() => ({
+        body: document.body.innerText,
+        rows: document.querySelectorAll('[data-testid="git-log-commit-row"]').length,
+      }))()`);
+      assert(logCheck.body.includes('History: src'), 'Expected Git Log History: src filter pill');
+      assert(logCheck.rows >= 1, `Expected >=1 commit row for directory src, got ${logCheck.rows}`);
+    });
+
+    await step('TC-166', 'Expanded Git Modals & Directory Diff — Compare Revision, Branch Selector, Remotes & Patch', async () => {
+      await apiCall('/api/git/checkout', 'POST', { branch: 'feature-cmp', create: true });
+      await apiCall('/api/git/checkout', 'POST', { branch: 'main', create: false });
+      await apiCall('/api/fs/write', 'POST', {
+        path: 'src/PayGateway.java',
+        content: 'public interface PayGateway {\n  void pay(int cents);\n  void refund(int cents);\n}\n',
+      });
+      await openMenuAction('git', 'toggle-git');
+      await sleep(260);
+      await evalInPage(`document.querySelector('[data-testid="git-refresh-btn"], [title*="Refresh"]')?.click()`);
+      await sleep(260);
+
+      // Re-open Project Tree & click directory Show Diff
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('[data-tree-rel="src"]', 5000);
+      await evalInPage(`(() => {
+        const row = document.querySelector('[data-tree-rel="src"]');
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 200 }));
+      })()`);
+      await waitForSelector('[data-testid="ctx-git-diff"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="ctx-git-diff"]').click()`);
+      await sleep(300);
+      const diffTitle = await evalInPage(`document.body.innerText`);
+      assert(diffTitle.includes('PayGateway.java'), 'Expected directory Show Diff to open PayGateway.java diff');
+
+      // Compare with Revision Modal from directory Git menu
+      await evalInPage(`(() => {
+        const row = document.querySelector('[data-tree-rel="src"]');
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 200 }));
+      })()`);
+      await waitForSelector('[data-testid="ctx-git-compare-rev"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="ctx-git-compare-rev"]').click()`);
+      await waitForSelector('[data-testid="git-compare-revision-modal"]', 4000);
+      await sleep(350);
+      const revText = await evalInPage(`document.querySelector('[data-testid="git-compare-revision-modal"]').innerText`);
+      assert(revText.includes('PayGateway.java'), `Expected PayGateway.java in Compare Revision modal, got: ${revText.slice(0, 300)}`);
+      await pressEscape();
+      await sleep(120);
+
+      // Compare with Branch Modal from top Git menu (inline target selector)
+      await openMenuAction('git', 'git-compare-branch');
+      await waitForSelector('[data-testid="branch-compare-modal"]', 4000);
+      await waitForSelector('[data-testid="branch-compare-target-select"]', 4000);
+      await sleep(250);
+      const selectedBranch = await evalInPage(`document.querySelector('[data-testid="branch-compare-target-select"]').value`);
+      assert(selectedBranch === 'feature-cmp', `Expected branch selector to auto-select feature-cmp, got ${selectedBranch}`);
+      await pressEscape();
+      await sleep(120);
+
+      // Manage Remotes Modal from top Git menu
+      await openMenuAction('git', 'git-remotes');
+      await waitForSelector('[data-testid="git-remotes-modal"]', 4000);
+      await evalInPage(`(() => {
+        const setVal = (sel, v) => {
+          const el = document.querySelector(sel);
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(el, v);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        setVal('[data-testid="git-remote-name-input"]', 'origin');
+        setVal('[data-testid="git-remote-url-input"]', 'https://example.com/demo/repo.git');
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="git-remote-save-btn"]').click()`);
+      await sleep(300);
+      const remotesList = await apiCall('/api/git/remotes');
+      assert(Array.isArray(remotesList) && remotesList.some((r) => r.name === 'origin'),
+        `Expected origin remote persisted, got ${JSON.stringify(remotesList)}`);
+      await pressEscape();
+      await sleep(120);
+
+      // Create Patch Modal from top Git menu
+      await openMenuAction('git', 'git-patch');
+      await waitForSelector('[data-testid="git-patch-modal"]', 4000);
+      await sleep(350);
+      const patchOut = await evalInPage(`document.querySelector('[data-testid="git-patch-output"]')?.value || ''`);
+      assert(patchOut.includes('diff --git'), `Expected generated patch to include diff --git, got: ${patchOut.slice(0, 200)}`);
+      await pressEscape();
+      await sleep(120);
+
+      // Restore clean working tree
+      await apiCall('/api/git/discard', 'POST', { paths: ['src'] });
+      await apiCall('/api/git/remotes', 'POST', { op: 'remove', name: 'origin' });
     });
   } finally {
     await mockMySQL.close().catch(() => {});
