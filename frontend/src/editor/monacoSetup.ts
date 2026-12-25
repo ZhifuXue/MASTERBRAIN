@@ -6,6 +6,7 @@ import htmlWorker from 'monaco-editor/esm/vs/language/html/html.worker?worker';
 import tsWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker?worker';
 import { ImportedTheme, LiveTemplate } from '../types';
 import { bindMonacoRegistry } from './monacoRegistry';
+import { registerSemanticHighlighter } from './semanticHighlighter';
 
 let initialized = false;
 let liveTemplatesRegistered = false;
@@ -24,7 +25,7 @@ export function initMonaco() {
     },
   };
 
-  // JetBrains New UI Dark — Calm Studio Graphite & Authentic Darcula/Islands Syntax
+  // JetBrains New UI Dark — Authentic Rich Darcula/Islands Semantic Highlighting
   monaco.editor.defineTheme('jetlite-darcula', {
     base: 'vs-dark',
     inherit: true,
@@ -33,15 +34,33 @@ export function initMonaco() {
       { token: 'keyword', foreground: 'CF8E6D' },
       { token: 'string', foreground: '6AAB73' },
       { token: 'number', foreground: '2AACB8' },
-      { token: 'type', foreground: 'BCBEC4' },
-      { token: 'class', foreground: 'BCBEC4' },
+      { token: 'type', foreground: 'E5C07B' },
+      { token: 'class', foreground: 'E5C07B' },
+      { token: 'interface', foreground: '4EC9B0' },
+      { token: 'enum', foreground: 'D19A66' },
+      { token: 'typeParameter', foreground: '50B8C8' },
+      { token: 'namespace', foreground: '9DA8C8' },
       { token: 'function', foreground: '56A8F5' },
+      { token: 'function.declaration', foreground: '56A8F5', fontStyle: 'bold' },
+      { token: 'method', foreground: '79C0FF' },
+      { token: 'method.declaration', foreground: '56A8F5', fontStyle: 'bold' },
+      { token: 'decorator', foreground: 'D5B778' },
+      { token: 'annotation', foreground: 'D5B778' },
+      { token: 'property', foreground: 'C77DBB' },
+      { token: 'parameter', foreground: 'E8A87C' },
+      { token: 'variable.readonly', foreground: 'D78CD0', fontStyle: 'bold italic' },
+      { token: 'constant', foreground: 'D78CD0', fontStyle: 'italic' },
       { token: 'identifier', foreground: 'BCBEC4' },
-      { token: 'annotation', foreground: 'B3AE60' },
-      { token: 'constant', foreground: 'C77DBB', fontStyle: 'italic' },
       { token: 'tag', foreground: 'D5B778' },
       { token: 'attribute.name', foreground: 'BABABA' },
       { token: 'attribute.value', foreground: '6AAB73' },
+      // JetBrains Semantic Local Variable 6-Hue Palette
+      { token: 'varHue0', foreground: '6EE7B7' },
+      { token: 'varHue1', foreground: '93C5FD' },
+      { token: 'varHue2', foreground: 'FCD34D' },
+      { token: 'varHue3', foreground: 'F9A8D4' },
+      { token: 'varHue4', foreground: 'C4B5FD' },
+      { token: 'varHue5', foreground: '67E8F9' },
     ],
     colors: {
       'editor.background': '#16181d',
@@ -60,7 +79,7 @@ export function initMonaco() {
     },
   });
 
-  // Obsidian Studio — Deeper Neutral Low-Glare Dark
+  // Obsidian Studio — Deeper Neutral Low-Glare Dark with Rich Semantic Colors
   monaco.editor.defineTheme('jetlite-islands', {
     base: 'vs-dark',
     inherit: true,
@@ -69,10 +88,28 @@ export function initMonaco() {
       { token: 'keyword', foreground: 'D49573' },
       { token: 'string', foreground: '70B37A' },
       { token: 'number', foreground: '39B5C2' },
+      { token: 'type', foreground: 'EAC884' },
+      { token: 'class', foreground: 'EAC884' },
+      { token: 'interface', foreground: '54D6BC' },
+      { token: 'enum', foreground: 'DAA472' },
+      { token: 'typeParameter', foreground: '5EC4D4' },
+      { token: 'namespace', foreground: 'A5B0D0' },
       { token: 'function', foreground: '61AEF7' },
-      { token: 'type', foreground: 'C5C8CE' },
-      { token: 'annotation', foreground: 'C0BA68' },
+      { token: 'function.declaration', foreground: '61AEF7', fontStyle: 'bold' },
+      { token: 'method', foreground: '86C8FF' },
+      { token: 'method.declaration', foreground: '61AEF7', fontStyle: 'bold' },
+      { token: 'decorator', foreground: 'DFC282' },
+      { token: 'annotation', foreground: 'DFC282' },
+      { token: 'property', foreground: 'CE85C2' },
+      { token: 'parameter', foreground: 'EEB086' },
+      { token: 'variable.readonly', foreground: 'DF95D8', fontStyle: 'bold italic' },
       { token: 'constant', foreground: 'CE85C2', fontStyle: 'italic' },
+      { token: 'varHue0', foreground: '6EE7B7' },
+      { token: 'varHue1', foreground: '93C5FD' },
+      { token: 'varHue2', foreground: 'FCD34D' },
+      { token: 'varHue3', foreground: 'F9A8D4' },
+      { token: 'varHue4', foreground: 'C4B5FD' },
+      { token: 'varHue5', foreground: '67E8F9' },
     ],
     colors: {
       'editor.background': '#12141a',
@@ -89,7 +126,7 @@ export function initMonaco() {
     },
   });
 
-  // IntelliJ Light
+  // IntelliJ Light — Crisp Semantic Colors for Daylight Coding
   monaco.editor.defineTheme('jetlite-light', {
     base: 'vs',
     inherit: true,
@@ -98,9 +135,28 @@ export function initMonaco() {
       { token: 'keyword', foreground: '0033B3', fontStyle: 'bold' },
       { token: 'string', foreground: '067D17' },
       { token: 'number', foreground: '1750EB' },
+      { token: 'type', foreground: '1D5D9B' },
+      { token: 'class', foreground: '1D5D9B' },
+      { token: 'interface', foreground: '137E75' },
+      { token: 'enum', foreground: '9A5B13' },
+      { token: 'typeParameter', foreground: '0E7490' },
+      { token: 'namespace', foreground: '5B6478' },
       { token: 'function', foreground: '00627A' },
+      { token: 'function.declaration', foreground: '00627A', fontStyle: 'bold' },
+      { token: 'method', foreground: '0550AE' },
+      { token: 'method.declaration', foreground: '00627A', fontStyle: 'bold' },
+      { token: 'decorator', foreground: '9E880D' },
       { token: 'annotation', foreground: '9E880D' },
+      { token: 'property', foreground: '871094' },
+      { token: 'parameter', foreground: '9F4D00' },
+      { token: 'variable.readonly', foreground: '871094', fontStyle: 'bold italic' },
       { token: 'constant', foreground: '871094', fontStyle: 'italic' },
+      { token: 'varHue0', foreground: '047857' },
+      { token: 'varHue1', foreground: '1D4ED8' },
+      { token: 'varHue2', foreground: 'B45309' },
+      { token: 'varHue3', foreground: 'BE185D' },
+      { token: 'varHue4', foreground: '6D28D9' },
+      { token: 'varHue5', foreground: '0E7490' },
     ],
     colors: {
       'editor.background': '#ffffff',
@@ -112,6 +168,9 @@ export function initMonaco() {
       'editorGutter.background': '#ffffff',
     },
   });
+
+  // Register JetBrains-grade multi-language semantic tokens provider
+  registerSemanticHighlighter();
 
   // Flush any themes, live templates, or SQL schema queued before Monaco loaded
   bindMonacoRegistry({
@@ -174,6 +233,24 @@ export function registerLiveTemplates(templates: LiveTemplate[]) {
   }
 }
 
+let sqlCompletionRegistered = false;
+let liveSQLSchema: { tables?: { name: string; type: string }[]; columns?: Record<string, { name: string; type: string; primaryKey?: boolean }[]> } | null = null;
+
+function parseSQLTableAliases(fullSQL: string): Map<string, string> {
+  const aliases = new Map<string, string>();
+  const re = /\b(?:FROM|JOIN|UPDATE|INTO)\s+[`"']?([A-Za-z_][A-Za-z0-9_]*)[`"']?(?:\s+(?:AS\s+)?[`"']?([A-Za-z_][A-Za-z0-9_]*)[`"']?)?/gi;
+  const reserved = new Set(['WHERE', 'ON', 'SET', 'INNER', 'LEFT', 'RIGHT', 'OUTER', 'CROSS', 'JOIN', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'VALUES', 'SELECT']);
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(fullSQL)) !== null) {
+    const tbl = m[1];
+    const alias = m[2];
+    if (tbl && alias && !reserved.has(alias.toUpperCase())) {
+      aliases.set(alias.toLowerCase(), tbl);
+    }
+  }
+  return aliases;
+}
+
 export function updateSQLSchemaCompletions(
   schema: { tables?: { name: string; type: string }[]; columns?: Record<string, { name: string; type: string; primaryKey?: boolean }[]> } | null
 ) {
@@ -185,8 +262,10 @@ export function updateSQLSchemaCompletions(
   const sqlKeywords = [
     'SELECT', 'FROM', 'WHERE', 'INNER JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'ON',
     'GROUP BY', 'HAVING', 'ORDER BY', 'LIMIT', 'OFFSET', 'INSERT INTO', 'VALUES',
-    'UPDATE', 'SET', 'DELETE FROM', 'CREATE TABLE', 'ALTER TABLE', 'INDEX',
-    'DISTINCT', 'COUNT(*)', 'EXPLAIN', 'AND', 'OR', 'IN', 'IS NULL', 'IS NOT NULL',
+    'UPDATE', 'SET', 'DELETE FROM', 'CREATE TABLE', 'ALTER TABLE', 'CREATE INDEX',
+    'DISTINCT', 'COUNT(*)', 'SUM(', 'AVG(', 'MIN(', 'MAX(', 'COALESCE(', 'EXPLAIN',
+    'AND', 'OR', 'IN (', 'NOT IN (', 'BETWEEN', 'LIKE', 'IS NULL', 'IS NOT NULL',
+    'CASE WHEN', 'THEN', 'ELSE', 'END', 'WITH', 'AS', 'UNION ALL',
   ];
 
   monaco.languages.registerCompletionItemProvider('sql', {
@@ -202,17 +281,19 @@ export function updateSQLSchemaCompletions(
       const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
       const suggestions: monaco.languages.CompletionItem[] = [];
 
-      // Table.Column dot-completion
+      // Table.Column OR Alias.Column dot-completion (e.g. SELECT u. FROM users u)
       const dotMatch = linePrefix.match(/([A-Za-z_][A-Za-z0-9_]*)\.\w*$/);
       if (dotMatch && liveSQLSchema?.columns) {
-        const tbl = dotMatch[1];
-        const cols = liveSQLSchema.columns[tbl] ||
-          Object.entries(liveSQLSchema.columns).find(([k]) => k.toLowerCase() === tbl.toLowerCase())?.[1] || [];
+        const rawRef = dotMatch[1];
+        const aliasMap = parseSQLTableAliases(model.getValue());
+        const resolvedTbl = aliasMap.get(rawRef.toLowerCase()) || rawRef;
+        const cols = liveSQLSchema.columns[resolvedTbl] ||
+          Object.entries(liveSQLSchema.columns).find(([k]) => k.toLowerCase() === resolvedTbl.toLowerCase())?.[1] || [];
         for (const c of cols) {
           suggestions.push({
             label: c.name,
             kind: c.primaryKey ? monaco.languages.CompletionItemKind.Constant : monaco.languages.CompletionItemKind.Field,
-            detail: `${tbl}.${c.name} (${c.type}${c.primaryKey ? ' PK' : ''})`,
+            detail: `${resolvedTbl}.${c.name} (${c.type}${c.primaryKey ? ' PK' : ''})`,
             insertText: c.name,
             range,
           });
@@ -254,8 +335,5 @@ export function updateSQLSchemaCompletions(
     },
   });
 }
-
-let sqlCompletionRegistered = false;
-let liveSQLSchema: { tables?: { name: string; type: string }[]; columns?: Record<string, { name: string; type: string; primaryKey?: boolean }[]> } | null = null;
 
 export { monaco };

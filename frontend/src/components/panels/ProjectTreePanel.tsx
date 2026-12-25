@@ -6,8 +6,9 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
-  DiscoveredRunTarget, FileNode, GitFileStatus, GitRepoSummary, ProjectModel,
+  DiscoveredRunTarget, FileNode, GitFileStatus, GitRepoSummary, ProjectModel, RoleColorRule,
 } from '../../types';
+import { detectFileRole } from '../../editor/roleColorizer';
 import { fmtShortcut } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
 
@@ -26,6 +27,8 @@ interface ProjectTreeProps {
   gitConflictCount?: number;
   projectModel?: ProjectModel | null;
   compileStatus?: { busy: boolean; ok?: boolean; summary?: string; errorCount?: number } | null;
+  scopeFileColors?: boolean;
+  roleRules?: RoleColorRule[];
   onCompileProject?: (moduleRelPath?: string) => void;
   onSelectGitRepo?: (repoRoot: string) => void;
   onInitGitInDir?: (dirPath: string) => void;
@@ -198,6 +201,8 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   gitConflictCount = 0,
   projectModel,
   compileStatus,
+  scopeFileColors = true,
+  roleRules,
   onCompileProject,
   onSelectGitRepo,
   onInitGitInDir,
@@ -912,6 +917,25 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
               >
                 {label}
               </span>
+              {scopeFileColors && !node.isDir && (() => {
+                const fRole = detectFileRole(node.relPath, undefined, roleRules);
+                if (!fRole) return null;
+                return (
+                  <span
+                    data-tree-role-color={fRole.id}
+                    title={`代码职能: ${fRole.name}`}
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: fRole.color,
+                      boxShadow: `0 0 0 1px rgba(0,0,0,0.22)`,
+                      flexShrink: 0,
+                      marginRight: 2,
+                    }}
+                  />
+                );
+              })()}
               {modBadge === 'Spring Boot' && (
                 <span className="pill pill-green" style={{ fontSize: 9, padding: '0 4px', height: 15, flexShrink: 0 }}>
                   Spring Boot

@@ -703,4 +703,22 @@ export interface TestRunReport {
   rawOutput: string;
 }
 
+export interface RoleColorRule {
+  id: string;
+  name: string;
+  color: string;
+  keywords: string[];
+  enabled: boolean;
+}
+
+export interface CodeHighlightConfig {
+  semanticHighlighting: boolean;
+  semanticVarColors: boolean;
+  roleHighlightEnabled: boolean;
+  roleHighlightStyle: 'gutter' | 'tint' | 'both';
+  scopeFileColors: boolean;
+  customRoleColors: RoleColorRule[];
+}
+
+
 

@@ -1,6 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { initMonaco, monaco, monacoThemeForApp } from '../../editor/monacoSetup';
-import { DiagnosticItem, GitBlameLine, GutterNavItem, GutterRunItem, SymbolItem } from '../../types';
+import { setSemanticHighlighterOptions } from '../../editor/semanticHighlighter';
+import { analyzeCodeRoleBlocks, hexToRgba, resolveRoleRules } from '../../editor/roleColorizer';
+import { DiagnosticItem, GitBlameLine, GutterNavItem, GutterRunItem, RoleColorRule, SymbolItem } from '../../types';
 import { fmtShortcut, isMacPlatform } from '../../utils/platform';
 import { InlineAiOverlay, InlineEditRange } from './InlineAiOverlay';
 
@@ -26,6 +28,11 @@ interface CodeEditorProps {
   stickyScroll?: boolean;
   bracketColorization?: boolean;
   showLineNumbers?: boolean;
+  semanticHighlighting?: boolean;
+  semanticVarColors?: boolean;
+  roleHighlightEnabled?: boolean;
+  roleHighlightStyle?: 'gutter' | 'tint' | 'both';
+  roleRules?: RoleColorRule[];
   jumpLine?: number;
   jumpCol?: number;
   jumpNonce?: number;
@@ -132,6 +139,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   stickyScroll = true,
   bracketColorization = true,
   showLineNumbers = true,
+  semanticHighlighting = true,
+  semanticVarColors = false,
+  roleHighlightEnabled = true,
+  roleHighlightStyle = 'both',
+  roleRules,
   jumpLine,
   jumpCol,
   jumpNonce,
@@ -178,6 +190,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const blameLineDecRef = useRef<string[]>([]);
   const gutterNavDecsRef = useRef<string[]>([]);
   const gutterRunDecsRef = useRef<string[]>([]);
+  const roleDecsRef = useRef<string[]>([]);
   const cmdHoverDecRef = useRef<string[]>([]);
   const jumpFlashDecRef = useRef<string[]>([]);
   const jumpFlashTimerRef = useRef<number | null>(null);
@@ -563,6 +576,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       scrollBeyondLastLine: false,
       smoothScrolling: true,
       bracketPairColorization: { enabled: bracketColorization },
+      'semanticHighlighting.enabled': semanticHighlighting,
       renderWhitespace: 'selection',
       cursorBlinking: 'smooth',
       folding: true,
@@ -1228,8 +1242,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       stickyScroll: { enabled: stickyScroll },
       lineNumbers: showLineNumbers ? 'on' : 'off',
       bracketPairColorization: { enabled: bracketColorization },
+      'semanticHighlighting.enabled': semanticHighlighting,
     });
-  }, [fontSize, resolvedFont, lineHeight, fontLigatures, tabSize, insertSpaces, wordWrap, minimap, stickyScroll, showLineNumbers, bracketColorization]);
+    setSemanticHighlighterOptions({ enabled: semanticHighlighting, varColors: semanticVarColors });
+  }, [fontSize, resolvedFont, lineHeight, fontLigatures, tabSize, insertSpaces, wordWrap, minimap, stickyScroll, showLineNumbers, bracketColorization, semanticHighlighting, semanticVarColors]);
 
   useEffect(() => {
     const ed = editorRef.current;
@@ -1356,6 +1372,51 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     gutterRunDecsRef.current = ed.deltaDecorations(gutterRunDecsRef.current, decs);
   }, [gutterRunItems, blameReady, path]);
 
+  // Architectural / Functional Role Code Coloring (API / Service / DAO-SQL / Config / Test / UI + custom rules)
+  const resolvedRoleRules = useMemo(() => resolveRoleRules(roleRules), [roleRules]);
+  const roleBlocks = useMemo(() => {
+    if (!roleHighlightEnabled) return [];
+    return analyzeCodeRoleBlocks(value || '', language || '', fileRelPath || path, resolvedRoleRules);
+  }, [roleHighlightEnabled, value, language, fileRelPath, path, resolvedRoleRules]);
+
+  const roleCss = useMemo(() => {
+    const isLight = theme === 'intellij-light';
+    return resolvedRoleRules.map((r) => {
+      const safeId = r.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const tintAlpha = isLight ? 0.06 : 0.055;
+      return `.mb-role-bar-${safeId} { border-left: 3px solid ${r.color} !important; margin-left: 1px; } .mb-role-tint-${safeId} { background: ${hexToRgba(r.color, tintAlpha)} !important; }`;
+    }).join('\n');
+  }, [resolvedRoleRules, theme]);
+
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !blameReady) return;
+    if (!roleHighlightEnabled || roleBlocks.length === 0) {
+      roleDecsRef.current = ed.deltaDecorations(roleDecsRef.current, []);
+      return;
+    }
+    const model = ed.getModel();
+    const maxLine = model ? model.getLineCount() : 0;
+    const useBar = roleHighlightStyle === 'gutter' || roleHighlightStyle === 'both';
+    const useTint = roleHighlightStyle === 'tint' || roleHighlightStyle === 'both';
+    const decs: monaco.editor.IModelDeltaDecoration[] = roleBlocks
+      .filter((b) => b.startLine >= 1 && (maxLine === 0 || b.startLine <= maxLine))
+      .map((b) => {
+        const safeId = b.roleId.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const endLine = maxLine > 0 ? Math.min(b.endLine, maxLine) : b.endLine;
+        return {
+          range: new monaco.Range(b.startLine, 1, Math.max(b.startLine, endLine), 1),
+          options: {
+            isWholeLine: true,
+            linesDecorationsClassName: useBar ? `mb-role-bar-${safeId}` : undefined,
+            className: useTint ? `mb-role-tint-${safeId}` : undefined,
+            hoverMessage: { value: `**职能着色 · ${b.roleName}**` },
+          },
+        };
+      });
+    roleDecsRef.current = ed.deltaDecorations(roleDecsRef.current, decs);
+  }, [roleBlocks, roleHighlightEnabled, roleHighlightStyle, blameReady, path]);
+
   const activeLineBlame = blamePopover
     ? activeBlameRows.find((r) => r.line === blamePopover.line) || null
     : null;
@@ -1400,8 +1461,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   };
 
   return (
-    <div style={{ width: '100%', height: '100%', position: 'relative', display: 'flex', overflow: 'hidden' }}>
+    <div data-role-blocks-count={roleBlocks.length} style={{ width: '100%', height: '100%', position: 'relative', display: 'flex', overflow: 'hidden' }}>
       <style>{`
+        ${roleCss}
         .git-blame-inline { color: var(--text-muted) !important; font-style: italic; opacity: 0.78; font-size: 11px; }
         .git-blame-selected-line { background: rgba(53, 116, 240, 0.12) !important; }
         .git-blame-selected-gutter { border-left: 3px solid #3574f0; margin-left: 2px; }

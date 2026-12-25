@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"jetlite-core/internal/ai"
+	"jetlite-core/internal/db"
 	"jetlite-core/internal/jetbrains"
 	"jetlite-core/internal/toolchain"
 	"jetlite-core/internal/workspace"
@@ -535,3 +536,120 @@ func (s *Server) handleSymbolsGutterRun(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, workspace.ComputeGutterRunTargets(s.WS.Root(), abs, rel, string(b)))
 }
+
+// ==================== DATABASE PRO WORKBENCH EXTENSIONS ====================
+
+func (s *Server) handleDBTableOps(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	var req db.TableOpRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := s.DB.TableOp(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleDBImportData(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	var req db.DataImportRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	res, err := s.DB.ImportTableData(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, res)
+}
+
+func (s *Server) handleDBSchemaDiff(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	var req db.SchemaDiffRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	rep, err := s.DB.DiffSchemas(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleDBSearchData(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	var req db.DataSearchRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	hits, err := s.DB.SearchDataAcrossTables(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, hits)
+}
+
+func (s *Server) handleDBColumnStats(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ConnectionID string `json:"connectionId"`
+		Schema       string `json:"schema"`
+		Table        string `json:"table"`
+		Column       string `json:"column"`
+	}
+	if r.Method == http.MethodGet {
+		body.ConnectionID = r.URL.Query().Get("id")
+		body.Schema = r.URL.Query().Get("schema")
+		body.Table = r.URL.Query().Get("table")
+		body.Column = r.URL.Query().Get("column")
+	} else if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	rep, err := s.DB.GetColumnStats(body.ConnectionID, body.Schema, body.Table, body.Column)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, rep)
+}
+
+func (s *Server) handleDBBatchEdit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	var req db.BatchEditRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	n, err := s.DB.BatchEditRows(req)
+	if err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "affected": n})
+}
+

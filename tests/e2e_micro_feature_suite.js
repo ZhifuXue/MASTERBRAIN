@@ -1,7 +1,7 @@
 /**
- * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro, JetBrains JCEF/JoyCode, Settings & PyCharm/WebStorm E2E Suite
- * Adds 66 individually named Electron desktop test cases (TC-108..TC-173) on top of the 28 core E2E cases
- * for a total of 94 real Chromium + Go Core desktop verification gates.
+ * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro, Semantic/Role Coloring, JetBrains JCEF/JoyCode, Settings & PyCharm/WebStorm E2E Suite
+ * Adds 69 individually named Electron desktop test cases (TC-108..TC-176) on top of the 28 core E2E cases
+ * for a total of 97 real Chromium + Go Core desktop verification gates.
  */
 const fs = require('fs');
 const net = require('net');
@@ -491,21 +491,20 @@ async function runMicroSuite(ctx) {
       await sleep(80);
     });
 
-    await step('TC-111', 'All 8 Top Menus Open Without Viewport Clipping & Dismiss Cleanly', async () => {
-      const keys = ['file', 'edit', 'navigate', 'git', 'tools', 'ai', 'view', 'help'];
+    await step('TC-111', 'All 12 Canonical JetBrains Top Menus Open Without Viewport Clipping & Dismiss Cleanly', async () => {
+      const keys = ['file', 'edit', 'view', 'navigate', 'code', 'refactor', 'build', 'run', 'tools', 'git', 'ai', 'help'];
       for (const k of keys) {
         await evalInPage(`document.querySelector('[data-testid="menubar-${k}"]').click()`);
-        await sleep(90);
+        await sleep(75);
         const rect = await evalInPage(`(() => {
-          const dd = document.querySelector('[data-testid="ide-menubar"] .popover, .menu-dropdown');
+          const dd = document.querySelector('[data-testid="ide-menubar"] .menubar-dropdown');
           if (!dd) return null;
           const r = dd.getBoundingClientRect();
           return { right: r.right, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight };
         })()`);
-        if (rect) {
-          assert(rect.right <= rect.vw + 2, `Menu ${k} clipped right: ${rect.right} > ${rect.vw}`);
-          assert(rect.bottom <= rect.vh + 2, `Menu ${k} clipped bottom: ${rect.bottom} > ${rect.vh}`);
-        }
+        assert(rect !== null, `Menu ${k} dropdown failed to open`);
+        assert(rect.right <= rect.vw + 2, `Menu ${k} clipped right: ${rect.right} > ${rect.vw}`);
+        assert(rect.bottom <= rect.vh + 2, `Menu ${k} clipped bottom: ${rect.bottom} > ${rect.vh}`);
       }
       await evalInPage(`document.body.click()`);
       await sleep(80);
@@ -1710,6 +1709,240 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
       // Clean up custom E2E template & restore default optimizeImportsOnSave=false
       await apiCall('/api/jetbrains/live-templates?language=java&abbrev=e2etpl', 'DELETE').catch(() => {});
       await apiCall('/api/workspace/state', 'POST', { optimizeImportsOnSave: false });
+    });
+
+    await step('TC-174', 'Database Pro Workbench: Resizable/Collapsible Console, Inline Index CRUD, CSV Import, Schema Diff, Global Search, Column Stats, Batch Bar & Transpose View', async () => {
+      await selectConn(sqliteConnId);
+      await waitForSelector('[data-testid="db-table-row"][data-table-name="t_items"]', 6000);
+
+      // 1. Verify SQL Resizer & Collapse/Expand SQL Console
+      const hasResizer = await evalInPage(`Boolean(document.querySelector('[data-testid="db-sql-resizer"]'))`);
+      assert(hasResizer, 'Expected db-sql-resizer handle to be rendered');
+      await evalInPage(`document.querySelector('[data-testid="db-toggle-editor-btn"]').click()`);
+      await sleep(100);
+      const collapsedDisp = await evalInPage(`getComputedStyle(document.querySelector('[data-testid="db-sql-console-wrap"]')).display`);
+      assert(collapsedDisp === 'none', `Expected SQL console collapsed (display:none), got ${collapsedDisp}`);
+      await evalInPage(`document.querySelector('[data-testid="db-toggle-editor-btn"]').click()`);
+      await sleep(100);
+      const expandedDisp = await evalInPage(`getComputedStyle(document.querySelector('[data-testid="db-sql-console-wrap"]')).display`);
+      assert(expandedDisp === 'flex', `Expected SQL console restored (display:flex), got ${expandedDisp}`);
+
+      // 2. Click t_items -> wait for data grid -> Structure View -> Inline Create Index & Drop Index
+      await evalInPage(`document.querySelector('[data-testid="db-table-row"][data-table-name="t_items"]').click()`);
+      await waitForSelector('[data-testid="db-cell-0-0"]', 6000);
+      await waitForSelector('[data-testid="db-view-structure-tab"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-view-structure-tab"]').click()`);
+      await waitForSelector('[data-testid="db-create-index-btn"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-create-index-btn"]').click()`);
+      await waitForSelector('[data-testid="db-new-index-name"]', 3000);
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="db-new-index-name"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(el, 'idx_e2e_items_sku');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await waitForSelector('[data-testid="db-new-index-submit"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="db-new-index-submit"]').click()`);
+      await waitForSelector('[data-testid="db-index-row-idx_e2e_items_sku"]', 6000);
+      await waitForSelector('[data-testid="db-drop-index-btn-idx_e2e_items_sku"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="db-drop-index-btn-idx_e2e_items_sku"]').click()`);
+      await waitForSelector('[data-testid="ide-dialog-confirm"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="ide-dialog-confirm"]').click()`);
+      let idxDropped = false;
+      for (let i = 0; i < 20; i++) {
+        idxDropped = await evalInPage(`!document.querySelector('[data-testid="db-index-row-idx_e2e_items_sku"]')`);
+        if (idxDropped) break;
+        await sleep(150);
+      }
+      assert(idxDropped, 'Expected idx_e2e_items_sku to be dropped from Structure view');
+
+      // 3. Right-click t_items -> CSV Data Import Modal (Dry-run Preview -> Execute Import)
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="db-table-row"][data-table-name="t_items"]');
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 30, clientY: r.top + 10 }));
+      })()`);
+      await waitForSelector('[data-testid="db-ctx-import-data"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-ctx-import-data"]').click()`);
+      await waitForSelector('[data-testid="db-import-data-modal"]', 4000);
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="db-import-textarea"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(el, 'sku,price,status\\nSKU-IMP-1,99.5,imported\\nSKU-IMP-2,120.0,imported\\n');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="db-import-preview-btn"]').click()`);
+      await waitForSelector('[data-testid="db-import-preview"]', 5000);
+      const previewTxt = await evalInPage(`document.querySelector('[data-testid="db-import-preview"]').innerText`);
+      assert(previewTxt.includes('解析 2 行') && previewTxt.includes('SKU-IMP-1'), `Unexpected CSV import preview: ${previewTxt}`);
+      await evalInPage(`document.querySelector('[data-testid="db-import-exec-btn"]').click()`);
+      let importedVisible = false;
+      for (let i = 0; i < 25; i++) {
+        importedVisible = await evalInPage(`(document.body.innerText || '').includes('SKU-IMP-1') && !document.querySelector('[data-testid="db-import-data-modal"]')`);
+        if (importedVisible) break;
+        await sleep(150);
+      }
+      assert(importedVisible, 'Expected imported row SKU-IMP-1 visible in Data Grid');
+
+      // 4. Global Cross-Table Data Search Modal
+      await evalInPage(`document.querySelector('[data-testid="db-global-search-btn"]').click()`);
+      await waitForSelector('[data-testid="db-search-data-modal"]', 4000);
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="db-search-data-input"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(el, 'SKU-IMP-2');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="db-search-data-submit"]').click()`);
+      await waitForSelector('[data-testid="db-search-hit-t_items"]', 5000);
+      await pressEscape();
+
+      // 5. Schema Diff Modal
+      await evalInPage(`document.querySelector('[data-testid="db-schema-diff-btn"]').click()`);
+      await waitForSelector('[data-testid="db-schema-diff-modal"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-diff-run-btn"]').click()`);
+      await waitForSelector('[data-testid="db-schema-diff-result"]', 5000);
+      await pressEscape();
+
+      // 6. Column Quick Statistics Modal
+      await waitForSelector('[data-testid="db-col-stats-trigger-status"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="db-col-stats-trigger-status"]').click()`);
+      await waitForSelector('[data-testid="db-col-stats-modal"]', 4000);
+      let statsText = '';
+      for (let i = 0; i < 20; i++) {
+        statsText = await evalInPage(`document.querySelector('[data-testid="db-col-stats-modal"]')?.innerText || ''`);
+        if (statsText.includes('总行数') && statsText.includes('去重值')) break;
+        await sleep(120);
+      }
+      assert(statsText.includes('总行数') && statsText.includes('去重值'), `Unexpected Column Stats text: ${statsText}`);
+      await pressEscape();
+
+      // 7. Transpose Wide-Table View + Multi-Row Selection Batch Bar + Query History Drawer
+      await evalInPage(`document.querySelector('[data-testid="db-transpose-btn"]').click()`);
+      await waitForSelector('[data-testid="db-transpose-view"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-transpose-btn"]').click()`);
+      await waitForSelector('[data-testid="db-row-check-0"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="db-row-check-0"]').click()`);
+      await waitForSelector('[data-testid="db-batch-bar"]', 4000);
+      const batchTxt = await evalInPage(`document.querySelector('[data-testid="db-batch-bar"]').innerText`);
+      assert(batchTxt.includes('已选 1 行') && batchTxt.includes('批量删除'), `Unexpected batch action bar: ${batchTxt}`);
+      await evalInPage(`document.querySelector('[data-testid="db-row-check-0"]').click()`);
+
+      await evalInPage(`document.querySelector('[data-testid="db-history-btn"]').click()`);
+      await waitForSelector('[data-testid="db-history-drawer"]', 4000);
+      await pressEscape();
+    });
+
+    await step('TC-175', 'Semantic Syntax Highlighting & Multi-Role Functional Code Coloring (Editor Blocks, Tabs, Tree & Highlight Studio Popover)', async () => {
+      const multiRoleCode = [
+        'public class FullStackModule {',
+        '  @GetMapping("/api/orders")',
+        '  public String getOrderEndpoint() {',
+        '    return "ok";',
+        '  }',
+        '',
+        '  @Service',
+        '  public void processOrderService() {',
+        '    int subtotal = 42;',
+        '  }',
+        '',
+        '  @Repository',
+        '  public String queryOrdersDao() {',
+        '    return "SELECT * FROM orders";',
+        '  }',
+        '',
+        '  @Test',
+        '  public void testOrderWorkflow() {',
+        '    assert true;',
+        '  }',
+        '}',
+      ].join('\n');
+      await apiCall('/api/fs/write', 'POST', {
+        path: path.join(microWS, 'FullStackModule.java'),
+        content: multiRoleCode,
+      });
+
+      // Open FullStackModule.java via Project Tree
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="project-refresh-btn"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="project-refresh-btn"]').click()`);
+      await waitForSelector('[data-tree-rel="FullStackModule.java"]', 5000);
+      await evalInPage(`document.querySelector('[data-tree-rel="FullStackModule.java"]').click()`);
+      await waitForSelector('.monaco-editor', 6000);
+
+      // 1. Verify CodeEditor detected >= 3 distinct architectural role blocks in the same file
+      let roleCount = 0;
+      for (let i = 0; i < 20; i++) {
+        roleCount = await evalInPage(`Number(document.querySelector('[data-role-blocks-count]')?.getAttribute('data-role-blocks-count') || 0)`);
+        if (roleCount >= 3) break;
+        await sleep(150);
+      }
+      assert(roleCount >= 3, `Expected >= 3 colored functional role blocks in FullStackModule.java, got ${roleCount}`);
+
+      // 2. Verify Editor Tab renders role color dot (File Colors)
+      const tabDot = await evalInPage(`Boolean(document.querySelector('[data-testid="editor-tab-item"][data-tab-title="FullStackModule.java"] [data-testid="tab-role-dot"]'))`);
+      assert(tabDot, 'Expected FullStackModule.java editor tab to display architectural role color dot');
+
+      // 3. Open Highlight Studio Popover, toggle 6-hue semantic variable coloring & add custom MQ role
+      await waitForSelector('[data-testid="editor-highlight-btn"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="editor-highlight-btn"]').click()`);
+      await waitForSelector('[data-testid="code-highlight-popover"]', 4000);
+      await evalInPage(`(() => {
+        const cb = document.querySelector('[data-testid="hl-pop-varcolors"]');
+        if (cb && !cb.checked) cb.click();
+      })()`);
+      await evalInPage(`(() => {
+        const setVal = (sel, val) => {
+          const el = document.querySelector(sel);
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        setVal('[data-testid="hl-pop-new-name"]', '消息队列 MQ');
+        setVal('[data-testid="hl-pop-new-keywords"]', '@KafkaListener, Consumer');
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="hl-pop-add-btn"]').click()`);
+      await sleep(300);
+
+      const st = await apiCall('/api/workspace/state');
+      assert(st && st.semanticVarColors === true, `Expected semanticVarColors persisted true, got ${JSON.stringify(st)}`);
+      assert(
+        Array.isArray(st.customRoleColors) && st.customRoleColors.some((r) => r.name === '消息队列 MQ'),
+        `Expected custom MQ role persisted in customRoleColors: ${JSON.stringify(st.customRoleColors)}`
+      );
+
+      // Dismiss popover & restore default highlight state
+      await pressEscape();
+      await apiCall('/api/workspace/state', 'POST', { semanticVarColors: false, customRoleColors: [] });
+    });
+
+    await step('TC-176', 'Unmistakable Topbar Update Button & 12-Menu JetBrains Canonical Top-Left MenuBar Order', async () => {
+      // 1. Always-visible unmistakable Topbar Update Button opens Update Center Modal
+      await waitForSelector('[data-testid="topbar-update-btn"]', 4000);
+      const updText = await evalInPage(`document.querySelector('[data-testid="topbar-update-btn"]').innerText`);
+      assert(
+        updText.includes('检查更新') || updText.includes('发现新版本'),
+        `Expected clear topbar update button label, got: ${updText}`
+      );
+      await evalInPage(`document.querySelector('[data-testid="topbar-update-btn"]').click()`);
+      await waitForSelector('[data-testid="update-center-modal"]', 4000);
+      await pressEscape();
+
+      // 2. Verify exact 12-menu JetBrains canonical top-left order: File..Help
+      const labels = await evalInPage(`Array.from(document.querySelectorAll('[data-testid="ide-menubar"] .menubar-items .menubar-btn')).map(b => b.innerText.trim())`);
+      const expected = ['File', 'Edit', 'View', 'Navigate', 'Code', 'Refactor', 'Build', 'Run', 'Tools', 'Git', 'AI', 'Help'];
+      assert(
+        JSON.stringify(labels) === JSON.stringify(expected),
+        `Expected canonical JetBrains menu order ${JSON.stringify(expected)}, got ${JSON.stringify(labels)}`
+      );
+
+      // 3. Verify Code -> open-highlight-settings jumps directly into Editor -> Color Scheme panel
+      await openMenuAction('code', 'open-highlight-settings');
+      await waitForSelector('[data-testid="settings-color-scheme-panel"]', 5000);
+      await pressEscape();
     });
   } finally {
     await mockMySQL.close().catch(() => {});

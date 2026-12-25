@@ -224,6 +224,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/db/saved-queries", s.handleDBSavedQueries)
 	mux.HandleFunc("/api/db/schema-summary", s.handleDBSchemaSummary)
 	mux.HandleFunc("/api/db/check-safety", s.handleDBCheckSafety)
+	mux.HandleFunc("/api/db/table-ops", s.handleDBTableOps)
+	mux.HandleFunc("/api/db/import-data", s.handleDBImportData)
+	mux.HandleFunc("/api/db/schema-diff", s.handleDBSchemaDiff)
+	mux.HandleFunc("/api/db/search-data", s.handleDBSearchData)
+	mux.HandleFunc("/api/db/column-stats", s.handleDBColumnStats)
+	mux.HandleFunc("/api/db/batch-edit", s.handleDBBatchEdit)
 
 	// Maven, Gradle, Python Pro, WebStorm Node/npm, Test Runner, Run Configurations, Terminal PTY, LSP, Local Ports
 	mux.HandleFunc("/api/maven/inspect", s.handleMavenInspect)
@@ -602,9 +608,15 @@ func (s *Server) handleWorkspaceState(w http.ResponseWriter, r *http.Request) {
 		DefaultTestRunner     *string            `json:"defaultTestRunner"`
 		NodePath              *string            `json:"nodePath"`
 		PackageManager        *string            `json:"packageManager"`
-		SQLDefaultLimit       *int               `json:"sqlDefaultLimit"`
-		MarkdownDefaultView   *string            `json:"markdownDefaultView"`
-		CompactUI             *bool              `json:"compactUi"`
+		SQLDefaultLimit       *int                      `json:"sqlDefaultLimit"`
+		MarkdownDefaultView   *string                   `json:"markdownDefaultView"`
+		CompactUI             *bool                     `json:"compactUi"`
+		SemanticHighlighting  *bool                     `json:"semanticHighlighting"`
+		SemanticVarColors     *bool                     `json:"semanticVarColors"`
+		RoleHighlightEnabled  *bool                     `json:"roleHighlightEnabled"`
+		RoleHighlightStyle    *string                   `json:"roleHighlightStyle"`
+		ScopeFileColors       *bool                     `json:"scopeFileColors"`
+		CustomRoleColors      *[]workspace.RoleColorRule `json:"customRoleColors"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
@@ -769,6 +781,27 @@ func (s *Server) handleWorkspaceState(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.CompactUI != nil {
 			cur.CompactUI = *body.CompactUI
+		}
+		if body.SemanticHighlighting != nil {
+			v := *body.SemanticHighlighting
+			cur.SemanticHighlighting = &v
+		}
+		if body.SemanticVarColors != nil {
+			cur.SemanticVarColors = *body.SemanticVarColors
+		}
+		if body.RoleHighlightEnabled != nil {
+			v := *body.RoleHighlightEnabled
+			cur.RoleHighlightEnabled = &v
+		}
+		if body.RoleHighlightStyle != nil && strings.TrimSpace(*body.RoleHighlightStyle) != "" {
+			cur.RoleHighlightStyle = strings.TrimSpace(*body.RoleHighlightStyle)
+		}
+		if body.ScopeFileColors != nil {
+			v := *body.ScopeFileColors
+			cur.ScopeFileColors = &v
+		}
+		if body.CustomRoleColors != nil {
+			cur.CustomRoleColors = *body.CustomRoleColors
 		}
 	})
 	writeJSON(w, st)

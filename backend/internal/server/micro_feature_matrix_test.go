@@ -1556,4 +1556,173 @@ x`,
 			t.Fatalf("unexpected reset defaults state: %#v", resetSt)
 		}
 	})
+
+	t.Run("TC246_DBProSuite_TableOpsImportSchemaDiffSearchStatsBatchEdit", func(t *testing.T) {
+		dbFile := filepath.Join(t.TempDir(), "pro_suite.sqlite")
+		var savedConn struct {
+			ID string `json:"id"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/connections", map[string]any{
+			"name":     "SQLite Pro Suite",
+			"driver":   "sqlite",
+			"database": dbFile,
+		}, tok), &savedConn)
+		defer reqJSON(t, h, http.MethodDelete, "/api/db/connections?id="+savedConn.ID, nil, tok)
+
+		// Create 2 tables for testing DDL ops, import, diff, search, stats, and batch-edit
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/query", map[string]any{
+			"connectionId": savedConn.ID,
+			"query": `
+				CREATE TABLE users_src (id INTEGER PRIMARY KEY, name TEXT, role TEXT, score INTEGER);
+				CREATE TABLE users_dst (id INTEGER PRIMARY KEY, name TEXT);
+			`,
+		}, tok), nil)
+
+		// 1. Import Data (CSV dry-run -> CSV real insert -> JSON real insert)
+		var impDry db.DataImportResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/import-data", map[string]any{
+			"connectionId": savedConn.ID,
+			"table":        "users_src",
+			"format":       "csv",
+			"content":      "id,name,role,score\n1,Alice,admin,95\n2,Bob,dev,88\n3,Carol,dev,91\n",
+			"dryRun":       true,
+		}, tok), &impDry)
+		if impDry.TotalRows != 3 || impDry.Inserted != 0 || len(impDry.PreviewRows) != 3 {
+			t.Fatalf("unexpected CSV dry-run result: %+v", impDry)
+		}
+
+		var impCSV db.DataImportResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/import-data", map[string]any{
+			"connectionId": savedConn.ID,
+			"table":        "users_src",
+			"format":       "csv",
+			"content":      "id,name,role,score\n1,Alice,admin,95\n2,Bob,dev,88\n3,Carol,dev,91\n",
+		}, tok), &impCSV)
+		if impCSV.Inserted != 3 {
+			t.Fatalf("expected 3 CSV rows inserted, got %+v", impCSV)
+		}
+
+		var impJSON db.DataImportResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/import-data", map[string]any{
+			"connectionId": savedConn.ID,
+			"table":        "users_src",
+			"format":       "json",
+			"content":      `[{"id":4,"name":"Dave","role":null,"score":77}]`,
+		}, tok), &impJSON)
+		if impJSON.Inserted != 1 {
+			t.Fatalf("expected 1 JSON row inserted, got %+v", impJSON)
+		}
+
+		// 2. Column Quick Statistics (nullCount, distinctCount, topValues)
+		var stats db.ColumnStatsReport
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/column-stats", map[string]any{
+			"connectionId": savedConn.ID,
+			"table":        "users_src",
+			"column":       "role",
+		}, tok), &stats)
+		if stats.TotalRows != 4 || stats.NonNullCount != 3 || stats.NullCount != 1 || stats.DistinctCount != 2 || len(stats.TopValues) == 0 || stats.TopValues[0].Value != "dev" {
+			t.Fatalf("unexpected column stats for users_src.role: %+v", stats)
+		}
+
+		// 3. Global Cross-Table Data Search
+		var hits []db.DataSearchHit
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/search-data", map[string]any{
+			"connectionId": savedConn.ID,
+			"keyword":      "Carol",
+		}, tok), &hits)
+		if len(hits) != 1 || hits[0].Table != "users_src" || hits[0].MatchCount != 1 {
+			t.Fatalf("expected 1 search hit in users_src for Carol, got %+v", hits)
+		}
+
+		// 4. Schema Diff & Migration SQL Generation
+		var diffRep db.SchemaDiffReport
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/schema-diff", map[string]any{
+			"sourceConnectionId": savedConn.ID,
+			"sourceTable":        "users_src",
+			"targetConnectionId": savedConn.ID,
+			"targetTable":        "users_dst",
+		}, tok), &diffRep)
+		if diffRep.Identical || !strings.Contains(diffRep.MigrationSQL, "ADD COLUMN") || !strings.Contains(diffRep.MigrationSQL, "role") {
+			t.Fatalf("expected schema diff migration SQL adding role/score, got %+v", diffRep)
+		}
+
+		// 5. Table Ops: create-index, drop-index, duplicate (with data), rename, truncate, drop
+		var opRes db.TableOpResult
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/table-ops", map[string]any{
+			"connectionId": savedConn.ID, "op": "create-index", "table": "users_src",
+			"indexName": "idx_users_role", "columns": []string{"role"},
+		}, tok), &opRes)
+		if !opRes.OK {
+			t.Fatalf("create-index failed: %+v", opRes)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/table-ops", map[string]any{
+			"connectionId": savedConn.ID, "op": "drop-index", "table": "users_src", "indexName": "idx_users_role",
+		}, tok), &opRes)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/table-ops", map[string]any{
+			"connectionId": savedConn.ID, "op": "duplicate", "table": "users_src", "newName": "users_bak", "withData": true,
+		}, tok), &opRes)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/table-ops", map[string]any{
+			"connectionId": savedConn.ID, "op": "rename", "table": "users_bak", "newName": "users_archive",
+		}, tok), &opRes)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/table-ops", map[string]any{
+			"connectionId": savedConn.ID, "op": "truncate", "table": "users_archive",
+		}, tok), &opRes)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/table-ops", map[string]any{
+			"connectionId": savedConn.ID, "op": "drop", "table": "users_archive",
+		}, tok), &opRes)
+
+		// 6. Batch Edit (multi-row delete)
+		var batchRes struct {
+			OK       bool  `json:"ok"`
+			Affected int64 `json:"affected"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/db/batch-edit", map[string]any{
+			"connectionId": savedConn.ID,
+			"operations": []map[string]any{
+				{"table": "users_src", "op": "delete", "keys": map[string]any{"id": 1}},
+				{"table": "users_src", "op": "delete", "keys": map[string]any{"id": 2}},
+			},
+		}, tok), &batchRes)
+		if !batchRes.OK || batchRes.Affected != 2 {
+			t.Fatalf("expected 2 rows batch-deleted, got %+v", batchRes)
+		}
+	})
+
+	t.Run("TC247_SemanticAndRoleCodeColoringPersistence", func(t *testing.T) {
+		var saved map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/state", map[string]any{
+			"semanticHighlighting": true,
+			"semanticVarColors":    true,
+			"roleHighlightEnabled": true,
+			"roleHighlightStyle":   "gutter",
+			"scopeFileColors":      true,
+			"customRoleColors": []map[string]any{
+				{
+					"id":       "mq",
+					"name":     "消息队列 (MQ)",
+					"color":    "#fb7185",
+					"keywords": []string{"@KafkaListener", "Consumer", "Producer"},
+					"enabled":  true,
+				},
+			},
+		}, tok), &saved)
+
+		if saved["semanticVarColors"] != true || saved["roleHighlightStyle"] != "gutter" || saved["scopeFileColors"] != true {
+			t.Fatalf("expected highlight preferences persisted, got %#v", saved)
+		}
+		rules, ok := saved["customRoleColors"].([]any)
+		if !ok || len(rules) != 1 {
+			t.Fatalf("expected customRoleColors persisted with 1 custom rule, got %#v", saved["customRoleColors"])
+		}
+
+		// Reset back to clean defaults
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/state", map[string]any{
+			"semanticHighlighting": true,
+			"semanticVarColors":    false,
+			"roleHighlightEnabled": true,
+			"roleHighlightStyle":   "both",
+			"scopeFileColors":      true,
+			"customRoleColors":     []any{},
+		}, tok), nil)
+	})
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
-  DownloadCloud, FilePlus, FolderOpen, FolderPlus, GitBranch,
-  GitMerge, Layers, Play, Rocket, Settings, Sparkles, Terminal, Zap,
+  Code2, DownloadCloud, FilePlus, FolderOpen, FolderPlus, GitBranch,
+  GitMerge, Layers, Palette, Play, Rocket, Settings, Sparkles, Terminal, Wrench, Zap,
 } from 'lucide-react';
 import { fmtShortcut } from '../utils/platform';
 import { BrandLogo } from './BrandLogo';
@@ -11,6 +11,7 @@ export interface MenuBarProps {
   workspaceRoot: string;
   recentWorkspaces: string[];
   theme: string;
+  updateAvailable?: boolean;
   onAction: (actionId: string) => void;
   onOpenRecent: (folderPath: string) => void;
 }
@@ -21,6 +22,7 @@ interface MenuEntry {
   label?: string;
   shortcut?: string;
   accent?: boolean;
+  badge?: string;
   icon?: React.ReactNode;
   onClick?: () => void;
 }
@@ -30,6 +32,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   workspaceRoot,
   recentWorkspaces,
   theme,
+  updateAvailable = false,
   onAction,
   onOpenRecent,
 }) => {
@@ -66,48 +69,25 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     onAction(actionId);
   };
 
+  // Authentic JetBrains (IntelliJ IDEA / PyCharm / WebStorm) Canonical Top-Left Menu Bar Order
   const menus: { key: string; label: string; items: MenuEntry[] }[] = [
     {
       key: 'file',
       label: 'File',
       items: [
-        {
-          id: 'new-project',
-          label: '新建项目 (New Project...)',
-          accent: true,
-          icon: <Rocket size={13} color="var(--accent-text)" />,
-        },
-        {
-          id: 'new-file',
-          label: '新建文件 (New File...)',
-          shortcut: fmtShortcut('⌘⌥N'),
-          icon: <FilePlus size={13} color="var(--green-bright)" />,
-        },
-        {
-          id: 'new-folder',
-          label: '新建目录 / 包 (New Directory...)',
-          icon: <FolderPlus size={13} color="var(--yellow)" />,
-        },
+        { id: 'new-project', label: 'New Project... (新建项目)', accent: true, icon: <Rocket size={13} color="var(--accent-text)" /> },
+        { id: 'new-file', label: 'New File... (新建文件)', shortcut: fmtShortcut('⌘⌥N'), icon: <FilePlus size={13} color="var(--green-bright)" /> },
+        { id: 'new-folder', label: 'New Directory... (新建目录/包)', icon: <FolderPlus size={13} color="var(--yellow)" /> },
         { type: 'sep' },
-        {
-          id: 'open-folder',
-          label: '打开本地工程 (Open Project Folder...)',
-          shortcut: fmtShortcut('⌘O'),
-          icon: <FolderOpen size={13} color="var(--yellow)" />,
-        },
-        {
-          id: 'git-clone',
-          label: '从 Git 克隆 / 拉取工程 (Get from Version Control...)',
-          accent: true,
-          icon: <DownloadCloud size={13} color="var(--accent-text)" />,
-        },
+        { id: 'open-folder', label: 'Open... (打开本地工程)', shortcut: fmtShortcut('⌘O'), icon: <FolderOpen size={13} color="var(--yellow)" /> },
+        { id: 'git-clone', label: 'Get from Version Control... (Git 克隆)', accent: true, icon: <DownloadCloud size={13} color="var(--accent-text)" /> },
         ...(recentWorkspaces.length > 0
           ? [
               { type: 'sep' as const },
               ...recentWorkspaces.slice(0, 3).map((w) => {
                 const base = w.split(/[\\/]/).pop() || w;
                 return {
-                  label: `最近工程: ${base}`,
+                  label: `Recent: ${base}`,
                   shortcut: w === workspaceRoot ? '当前' : '',
                   onClick: () => {
                     setOpenMenu(null);
@@ -118,38 +98,22 @@ export const MenuBar: React.FC<MenuBarProps> = ({
             ]
           : []),
         { type: 'sep' },
-        {
-          id: 'open-settings',
-          label: 'Settings... (偏好设置)',
-          shortcut: fmtShortcut('Ctrl+Alt+S'),
-          accent: true,
-          icon: <Settings size={13} color="var(--accent-text)" />,
-        },
-        {
-          id: 'open-project-structure',
-          label: 'Project Structure... (项目结构与 SDK)',
-          shortcut: fmtShortcut('⌘;'),
-          icon: <FolderOpen size={13} color="var(--yellow)" />,
-        },
-        {
-          id: 'open-migrate',
-          label: 'Manage IDE Settings · 导入配置与插件...',
-          icon: <Layers size={13} color="var(--cyan)" />,
-        },
+        { id: 'open-settings', label: 'Settings... (偏好设置)', shortcut: fmtShortcut('Ctrl+Alt+S'), accent: true, icon: <Settings size={13} color="var(--accent-text)" /> },
+        { id: 'open-project-structure', label: 'Project Structure... (项目结构)', shortcut: fmtShortcut('⌘;'), icon: <FolderOpen size={13} color="var(--yellow)" /> },
+        { id: 'open-migrate', label: 'Manage IDE Settings · 导入配置与插件...', icon: <Layers size={13} color="var(--cyan)" /> },
         { type: 'sep' },
-        { id: 'new-scratch-sql', label: '新建临时草稿 (New Scratch File · SQL)' },
-        { id: 'new-scratch-http', label: '新建 HTTP 接口请求草稿 (.http)' },
+        { id: 'new-scratch-sql', label: 'New Scratch File · SQL' },
+        { id: 'new-scratch-http', label: 'New Scratch File · HTTP (.http)' },
         { type: 'sep' },
-        { id: 'save-file', label: '保存当前文件 (Save File)', shortcut: fmtShortcut('⌘S') },
-        { id: 'close-tab', label: '关闭当前标签页 (Close Tab)', shortcut: fmtShortcut('⌘W') },
-        ...(workspaceRoot
-          ? [{ id: 'close-project', label: '关闭当前工程 (Close Project · 返回欢迎页)' }]
-          : []),
+        { id: 'save-file', label: 'Save All / Save File', shortcut: fmtShortcut('⌘S') },
+        { id: 'close-tab', label: 'Close Tab', shortcut: fmtShortcut('⌘W') },
+        ...(workspaceRoot ? [{ id: 'close-project', label: 'Close Project (关闭工程)' }] : []),
         { type: 'sep' },
         {
           id: 'check-updates',
-          label: '检查更新与无感升级 (Check for Updates...)',
+          label: updateAvailable ? '发现新版本 · 立即无感更新!' : 'Check for Updates... (检查更新)',
           accent: true,
+          badge: updateAvailable ? 'NEW' : undefined,
           icon: <Rocket size={13} color="var(--green-bright)" />,
         },
       ],
@@ -158,190 +122,166 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       key: 'edit',
       label: 'Edit',
       items: [
-        {
-          label: '撤销 (Undo)',
-          shortcut: fmtShortcut('⌘Z'),
-          onClick: () => { setOpenMenu(null); document.execCommand('undo'); },
-        },
-        {
-          label: '重做 (Redo)',
-          shortcut: fmtShortcut('⌘⇧Z'),
-          onClick: () => { setOpenMenu(null); document.execCommand('redo'); },
-        },
+        { label: 'Undo (撤销)', shortcut: fmtShortcut('⌘Z'), onClick: () => { setOpenMenu(null); document.execCommand('undo'); } },
+        { label: 'Redo (重做)', shortcut: fmtShortcut('⌘⇧Z'), onClick: () => { setOpenMenu(null); document.execCommand('redo'); } },
         { type: 'sep' },
-        { id: 'global-search', label: '全局搜索与替换 (Find & Replace in Files...)', shortcut: fmtShortcut('⌘⇧F') },
-        { id: 'format-file', label: '格式化代码 (Reformat Code)', shortcut: fmtShortcut('⌘⌥L') },
-        { id: 'optimize-imports', label: '优化导入 (Optimize Imports)', shortcut: fmtShortcut('⌃⌥O') },
-        { id: 'compare-clipboard', label: '与剪贴板对比 (Compare with Clipboard)' },
-      ],
-    },
-    {
-      key: 'navigate',
-      label: 'Navigate',
-      items: [
-        { id: 'search-everywhere', label: '随处搜索 (Search Everywhere)', shortcut: fmtShortcut('⇧⇧') },
-        { id: 'goto-class', label: '跳转到类 (Go to Class...)', shortcut: fmtShortcut('⌘O') },
-        { id: 'quick-open-file', label: '跳转到文件 (Go to File...)', shortcut: fmtShortcut('⌘⇧O') },
-        { id: 'goto-symbol', label: '跳转到符号 (Go to Symbol...)', shortcut: fmtShortcut('⌘⌥O') },
-        { id: 'command-palette', label: '查找操作 / 命令面板 (Find Action...)', shortcut: fmtShortcut('⌘⇧A') },
-        { id: 'goto-line', label: '跳转到指定行 (Go to Line...)', shortcut: fmtShortcut('⌘L') },
+        { label: 'Cut (剪切)', shortcut: fmtShortcut('⌘X'), onClick: () => { setOpenMenu(null); document.execCommand('cut'); } },
+        { label: 'Copy (复制)', shortcut: fmtShortcut('⌘C'), onClick: () => { setOpenMenu(null); document.execCommand('copy'); } },
+        { label: 'Paste (粘贴)', shortcut: fmtShortcut('⌘V'), onClick: () => { setOpenMenu(null); document.execCommand('paste'); } },
+        { label: 'Select All (全选)', shortcut: fmtShortcut('⌘A'), onClick: () => { setOpenMenu(null); document.execCommand('selectAll'); } },
         { type: 'sep' },
-        { id: 'file-structure', label: '文件结构大纲 (File Structure Popup)', shortcut: fmtShortcut('⌘F12') },
-        { id: 'recent-files', label: '最近打开的文件 (Recent Files)', shortcut: fmtShortcut('⌘E') },
-        { id: 'last-edit-location', label: '上次编辑位置 (Last Edit Location)', shortcut: fmtShortcut('⌘⇧⌫') },
-        { id: 'locate-in-tree', label: '在目录树定位当前文件 (Select in Tree)', shortcut: 'Alt+F1' },
-      ],
-    },
-    {
-      key: 'git',
-      label: 'Git',
-      items: [
-        {
-          id: 'git-clone',
-          label: '从 Git 克隆 / 拉取工程 (Clone / Pull Project...)',
-          accent: true,
-          icon: <DownloadCloud size={13} color="var(--accent-text)" />,
-        },
-        { id: 'git-fetch', label: '获取远端变更 (Fetch)' },
-        {
-          id: 'git-pull',
-          label: '拉取远程更新 (Update Project / Git Pull)',
-          shortcut: fmtShortcut('⌘T'),
-          icon: <GitBranch size={13} color="var(--cyan)" />,
-        },
-        { id: 'toggle-git', label: '提交本地改动 (Commit...)', shortcut: fmtShortcut('⌘K') },
-        { id: 'git-push', label: '推送到远端 (Push...)', shortcut: fmtShortcut('⌘⇧K') },
-        { type: 'sep' },
-        { id: 'vcs-popup', label: 'VCS 快捷操作面板 (VCS Operations Popup...)', shortcut: 'Alt+`' },
-        { id: 'git-new-branch', label: '新建分支 (New Branch...)' },
-        { id: 'git-compare-branch', label: '分支对比 (Compare with Branch...)' },
-        { id: 'git-merge', label: '合并分支 (Merge...)' },
-        { id: 'git-rebase', label: '变基分支 (Rebase...)' },
-        {
-          id: 'resolve-conflicts',
-          label: '三路合并冲突解决器 (Resolve Conflicts...)',
-          icon: <GitMerge size={13} color="var(--orange)" />,
-        },
-        { type: 'sep' },
-        { id: 'git-stash-save', label: '暂存当前改动 (Stash Changes...)' },
-        { id: 'toggle-git-stash', label: 'Git Stash 暂存区管理' },
-        { id: 'git-patch', label: '创建 / 应用补丁 (Create / Apply Patch...)' },
-        { type: 'sep' },
-        { id: 'git-current-diff', label: '当前文件差异 (Show Diff)' },
-        { id: 'git-current-history', label: '当前文件历史 (Show History)' },
-        { id: 'git-compare-rev', label: '与历史版本对比 (Compare with Revision...)' },
-        { id: 'toggle-git-log', label: 'Git 提交图谱与分支管理 (Log & Branches)', shortcut: 'Alt+9' },
-        { id: 'toggle-blame', label: '切换全文件 Git Blame 行注解 (Annotate)' },
-        { id: 'local-history', label: '本地历史快照 (Local History...)' },
-        { type: 'sep' },
-        { id: 'git-remotes', label: '管理远端仓库 (Manage Remotes...)' },
-      ],
-    },
-    {
-      key: 'tools',
-      label: 'Tools',
-      items: [
-        {
-          id: 'build-project',
-          label: '编译 / 识别当前工程 (Build Project)',
-          shortcut: fmtShortcut('⌘F9'),
-          accent: true,
-          icon: <Zap size={13} color="var(--cyan)" />,
-        },
-        {
-          id: 'edit-run-configs',
-          label: '运行与调试配置管理 (Edit Run/Debug Configurations...)',
-          accent: true,
-          icon: <Play size={13} color="var(--green-bright)" />,
-        },
-        {
-          id: 'open-maven-settings',
-          label: 'Maven 路径与 settings.xml 配置...',
-          icon: <Settings size={13} color="var(--orange)" />,
-        },
-        { type: 'sep' },
-        {
-          id: 'open-feature-hub',
-          label: '全景功能矩阵 (All Features & Tools Hub...)',
-          accent: true,
-          icon: <Sparkles size={13} color="var(--accent-text)" />,
-        },
-        { id: 'open-migrate', label: '一键迁移 IntelliJ / VS Code / Eclipse 配置与插件...' },
-        { id: 'open-marketplace', label: '插件市场 (JetBrains & Open VSX Marketplace)...' },
-        { type: 'sep' },
-        { id: 'toggle-pyconsole', label: 'PyCharm Python Console & SciView 变量探索器', accent: true },
-        { id: 'toggle-tests', label: '可视化单元测试运行器 (Pytest / Go / Vitest / JUnit)' },
-        { id: 'toggle-web-preview', label: 'WebStorm 内置浏览器与实时网页预览 (Live Browser Preview)' },
-        { id: 'toggle-file-preview', label: '切换当前文件分屏 / 纯预览 (Markdown / HTML / SVG / CSV)' },
-        { id: 'toggle-compare', label: 'Beyond Compare 目录 / 文本 / 十六进制对比' },
-        { id: 'toggle-db', label: 'Database 数据库客户端与 SQL 控制台 (MySQL / PG / SQLite)' },
-        { id: 'toggle-maven', label: 'Maven / Gradle / Python / npm 工具面板' },
-        { id: 'show-ports', label: '本机监听端口诊断与释放 (Local Listening Ports)' },
-        { id: 'open-doctor', label: '环境体检与多 IDE 生态兼容中心 (Doctor)' },
-        {
-          id: 'toggle-terminal',
-          label: '内置终端 (Embedded Terminal)',
-          shortcut: fmtShortcut('⌘`'),
-          icon: <Terminal size={13} />,
-        },
-        {
-          id: 'trim-memory',
-          label: '立即释放空闲内存与缓存 (Trim Memory & GC)',
-          icon: <Zap size={13} color="var(--green-bright)" />,
-        },
-      ],
-    },
-    {
-      key: 'ai',
-      label: 'AI',
-      items: [
-        {
-          id: 'inline-ai-edit',
-          label: '编辑器内联可视化改写 / 生成代码 (Inline AI Edit)',
-          shortcut: fmtShortcut('⌘I'),
-          accent: true,
-          icon: <Sparkles size={13} color="var(--accent-text)" />,
-        },
-        {
-          id: 'toggle-ai',
-          label: '打开 / 收起右侧 AI Hub (DeepSeek / 豆包 / MiniMax / Claude / Codex)',
-          shortcut: fmtShortcut('⌘⇧I'),
-        },
-        {
-          id: 'activate-joycode',
-          label: '打开 JoyCode 独立插件工作台 (Agent / Plan / Ask · JCEF)',
-          accent: true,
-        },
+        { id: 'global-search', label: 'Find in Files... (全局搜索与替换)', shortcut: fmtShortcut('⌘⇧F') },
+        { id: 'format-file', label: 'Reformat Code (格式化代码)', shortcut: fmtShortcut('⌘⌥L') },
+        { id: 'optimize-imports', label: 'Optimize Imports (优化导入)', shortcut: fmtShortcut('⌃⌥O') },
+        { id: 'compare-clipboard', label: 'Compare with Clipboard (与剪贴板对比)' },
       ],
     },
     {
       key: 'view',
       label: 'View',
       items: [
-        {
-          id: 'open-feature-hub',
-          label: '打开全景功能矩阵 (Command & Feature Hub)',
-          accent: true,
-        },
-        {
-          id: 'toggle-file-preview',
-          label: '切换 Markdown / WebStorm 实时预览视图 (Code / Split / Preview)',
-          accent: true,
-        },
-        {
-          id: 'toggle-web-preview',
-          label: '打开 WebStorm 内置浏览器预览台 (Built-in Browser)',
-        },
+        { id: 'toggle-project', label: 'Tool Windows · Project (项目树)', shortcut: 'Alt+1' },
+        { id: 'toggle-git', label: 'Tool Windows · Commit (Git)', shortcut: fmtShortcut('⌘K') },
+        { id: 'toggle-db', label: 'Tool Windows · Database (数据库)' },
+        { id: 'toggle-terminal', label: 'Tool Windows · Terminal (终端)', shortcut: fmtShortcut('⌘`') },
+        { id: 'toggle-pyconsole', label: 'Tool Windows · Python Console' },
+        { id: 'toggle-tests', label: 'Tool Windows · Visual Tests' },
+        { type: 'sep' },
+        { id: 'open-highlight-settings', label: '代码语义与职能分层着色 (Code Highlighting)...', accent: true, icon: <Palette size={13} color="var(--cyan)" /> },
         {
           id: 'cycle-theme',
-          label: `切换外观主题 (当前: ${theme === 'intellij-light' ? '极昼实验室 Polar Light' : theme === 'islands-dark' ? '战术黑曜石 Onyx' : '赛博极简碳黑 Cyber Carbon'})`,
+          label: `Appearance · Theme (${theme === 'intellij-light' ? 'Light' : theme === 'islands-dark' ? 'Obsidian' : 'Darcula'})`,
         },
-        { id: 'toggle-split', label: '左右分屏编辑器 (Split Editor Right)', shortcut: fmtShortcut('⌘\\') },
-        { id: 'toggle-project', label: '显示 / 隐藏左侧项目树 (Project)', shortcut: 'Alt+1' },
+        { id: 'toggle-file-preview', label: 'Editor Preview (Code / Split / Preview)', accent: true },
+        { id: 'toggle-web-preview', label: 'WebStorm Built-in Browser Preview' },
+        { id: 'toggle-split', label: 'Split Editor Right (左右分屏)', shortcut: fmtShortcut('⌘\\') },
         { type: 'sep' },
-        { id: 'font-increase', label: '放大编辑器字号 (Increase Font Size)' },
-        { id: 'font-decrease', label: '缩小编辑器字号 (Decrease Font Size)' },
-        { id: 'font-reset', label: '恢复默认字号 (Reset Font Size · 13px)' },
+        { id: 'font-increase', label: 'Increase Font Size (放大字号)' },
+        { id: 'font-decrease', label: 'Decrease Font Size (缩小字号)' },
+        { id: 'font-reset', label: 'Reset Font Size (恢复 13px)' },
+      ],
+    },
+    {
+      key: 'navigate',
+      label: 'Navigate',
+      items: [
+        { id: 'search-everywhere', label: 'Search Everywhere (随处搜索)', shortcut: fmtShortcut('⇧⇧') },
+        { id: 'goto-class', label: 'Class... (跳转到类)', shortcut: fmtShortcut('⌘O') },
+        { id: 'quick-open-file', label: 'File... (跳转到文件)', shortcut: fmtShortcut('⌘⇧O') },
+        { id: 'goto-symbol', label: 'Symbol... (跳转到符号)', shortcut: fmtShortcut('⌘⌥O') },
+        { id: 'command-palette', label: 'Find Action... (命令面板)', shortcut: fmtShortcut('⌘⇧A') },
+        { id: 'goto-line', label: 'Line / Column... (跳转到行)', shortcut: fmtShortcut('⌘L') },
+        { type: 'sep' },
+        { id: 'file-structure', label: 'File Structure (文件结构大纲)', shortcut: fmtShortcut('⌘F12') },
+        { id: 'recent-files', label: 'Recent Files (最近打开的文件)', shortcut: fmtShortcut('⌘E') },
+        { id: 'last-edit-location', label: 'Last Edit Location (上次编辑位置)', shortcut: fmtShortcut('⌘⇧⌫') },
+        { id: 'locate-in-tree', label: 'Select in Project View (定位文件)', shortcut: 'Alt+F1' },
+      ],
+    },
+    {
+      key: 'code',
+      label: 'Code',
+      items: [
+        { id: 'format-file', label: 'Reformat Code (格式化代码)', shortcut: fmtShortcut('⌘⌥L'), icon: <Code2 size={13} color="var(--accent-text)" /> },
+        { id: 'optimize-imports', label: 'Optimize Imports (优化导入)', shortcut: fmtShortcut('⌃⌥O') },
+        { type: 'sep' },
+        { id: 'open-highlight-settings', label: '代码职能着色与语义高亮配置...', accent: true, icon: <Palette size={13} color="var(--cyan)" /> },
+        { id: 'inline-ai-edit', label: 'AI Generate / Edit at Cursor...', shortcut: fmtShortcut('⌘I'), icon: <Sparkles size={13} color="var(--accent-text)" /> },
+        { id: 'compare-clipboard', label: 'Compare with Clipboard' },
+      ],
+    },
+    {
+      key: 'refactor',
+      label: 'Refactor',
+      items: [
+        { id: 'rename-symbol', label: 'Rename... (跨文件安全重命名)', shortcut: 'Shift+F6' },
+        { id: 'optimize-imports', label: 'Optimize Imports (清理未用导入)', shortcut: fmtShortcut('⌃⌥O') },
+        { id: 'format-file', label: 'Reformat Code', shortcut: fmtShortcut('⌘⌥L') },
+      ],
+    },
+    {
+      key: 'build',
+      label: 'Build',
+      items: [
+        { id: 'build-project', label: 'Build Project (编译当前工程)', shortcut: fmtShortcut('⌘F9'), accent: true, icon: <Zap size={13} color="var(--cyan)" /> },
+        { id: 'open-maven-settings', label: 'Maven Home & settings.xml...', icon: <Wrench size={13} color="var(--orange)" /> },
+        { id: 'toggle-maven', label: 'Maven / Gradle / Python / npm Panel' },
+      ],
+    },
+    {
+      key: 'run',
+      label: 'Run',
+      items: [
+        { id: 'run-selected', label: 'Run Selected Configuration', shortcut: fmtShortcut('⌃R'), accent: true, icon: <Play size={13} color="var(--green-bright)" /> },
+        { id: 'edit-run-configs', label: 'Edit Configurations... (运行配置管理)' },
+        { id: 'add-run-config', label: 'Add New Configuration...' },
+        { type: 'sep' },
+        { id: 'toggle-tests', label: 'Run Tests (Pytest / Go / Vitest)' },
+        { id: 'toggle-pyconsole', label: 'Python Console & SciView' },
+        { id: 'show-ports', label: 'Local Listening Ports (端口诊断)' },
+      ],
+    },
+    {
+      key: 'tools',
+      label: 'Tools',
+      items: [
+        { id: 'build-project', label: 'Build Project (编译工程)', shortcut: fmtShortcut('⌘F9'), icon: <Zap size={13} color="var(--cyan)" /> },
+        { id: 'edit-run-configs', label: 'Edit Run/Debug Configurations...', icon: <Play size={13} color="var(--green-bright)" /> },
+        { id: 'open-maven-settings', label: 'Maven 路径与 settings.xml...', icon: <Settings size={13} color="var(--orange)" /> },
+        { type: 'sep' },
+        { id: 'open-feature-hub', label: 'All Features & Tools Hub...', accent: true, icon: <Sparkles size={13} color="var(--accent-text)" /> },
+        { id: 'open-migrate', label: '一键迁移 IntelliJ / VS Code / Eclipse...' },
+        { id: 'open-marketplace', label: 'Plugin Marketplace...' },
+        { type: 'sep' },
+        { id: 'toggle-pyconsole', label: 'PyCharm Python Console & SciView', accent: true },
+        { id: 'toggle-tests', label: 'Visual Test Runner (Pytest / Go / Vitest)' },
+        { id: 'toggle-web-preview', label: 'WebStorm Live Browser Preview' },
+        { id: 'toggle-compare', label: 'Beyond Compare Suite (目录/文本/Hex)' },
+        { id: 'toggle-db', label: 'Database Client & SQL Pro' },
+        { id: 'open-http-client', label: 'HTTP Client (.http)' },
+        { id: 'open-doctor', label: 'Environment Doctor (环境体检)' },
+        { id: 'toggle-terminal', label: 'Embedded Terminal', shortcut: fmtShortcut('⌘`'), icon: <Terminal size={13} /> },
+        { id: 'trim-memory', label: 'Trim Memory & GC (<100MB)', icon: <Zap size={13} color="var(--green-bright)" /> },
+      ],
+    },
+    {
+      key: 'git',
+      label: 'Git',
+      items: [
+        { id: 'git-clone', label: 'Clone / Pull Project...', accent: true, icon: <DownloadCloud size={13} color="var(--accent-text)" /> },
+        { id: 'git-fetch', label: 'Fetch' },
+        { id: 'git-pull', label: 'Update Project (Pull)', shortcut: fmtShortcut('⌘T'), icon: <GitBranch size={13} color="var(--cyan)" /> },
+        { id: 'toggle-git', label: 'Commit...', shortcut: fmtShortcut('⌘K') },
+        { id: 'git-push', label: 'Push...', shortcut: fmtShortcut('⌘⇧K') },
+        { type: 'sep' },
+        { id: 'vcs-popup', label: 'VCS Operations Popup...', shortcut: 'Alt+`' },
+        { id: 'git-new-branch', label: 'New Branch...' },
+        { id: 'git-compare-branch', label: 'Compare with Branch...' },
+        { id: 'git-merge', label: 'Merge...' },
+        { id: 'git-rebase', label: 'Rebase...' },
+        { id: 'resolve-conflicts', label: 'Resolve Conflicts...', icon: <GitMerge size={13} color="var(--orange)" /> },
+        { type: 'sep' },
+        { id: 'git-stash-save', label: 'Stash Changes...' },
+        { id: 'toggle-git-stash', label: 'Unstash / Manage Stashes' },
+        { id: 'git-patch', label: 'Create / Apply Patch...' },
+        { type: 'sep' },
+        { id: 'git-current-diff', label: 'Show Diff' },
+        { id: 'git-current-history', label: 'Show History' },
+        { id: 'git-compare-rev', label: 'Compare with Revision...' },
+        { id: 'toggle-git-log', label: 'Git Log & Branches', shortcut: 'Alt+9' },
+        { id: 'toggle-blame', label: 'Annotate with Git Blame' },
+        { id: 'local-history', label: 'Local History...' },
+        { type: 'sep' },
+        { id: 'git-remotes', label: 'Manage Remotes...' },
+      ],
+    },
+    {
+      key: 'ai',
+      label: 'AI',
+      items: [
+        { id: 'inline-ai-edit', label: 'Inline AI Edit / Generate Code', shortcut: fmtShortcut('⌘I'), accent: true, icon: <Sparkles size={13} color="var(--accent-text)" /> },
+        { id: 'toggle-ai', label: 'Toggle AI Hub (Claude / Codex / DeepSeek / 豆包)', shortcut: fmtShortcut('⌘⇧I') },
+        { id: 'activate-joycode', label: 'JoyCode Plugin Tool Window (Agent / Plan / Ask)', accent: true },
       ],
     },
     {
@@ -350,25 +290,16 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       items: [
         {
           id: 'check-updates',
-          label: '检查更新与一键无感升级 (版本 + 构建时间戳双校验)...',
+          label: updateAvailable ? '⬆ 发现新版本 · 立即一键无感更新!' : 'Check for Updates... (检查更新与无感升级)',
           accent: true,
+          badge: updateAvailable ? 'NEW' : undefined,
           icon: <Rocket size={13} color="var(--green-bright)" />,
         },
-        {
-          id: 'open-download-portal',
-          label: '官方安装包下载门户 (evergreen-8b.vercel.app/masterbrain)',
-          icon: <DownloadCloud size={13} color="var(--accent-text)" />,
-        },
+        { id: 'open-download-portal', label: '官方安装包下载门户 (evergreen-8b.vercel.app/masterbrain)', icon: <DownloadCloud size={13} color="var(--accent-text)" /> },
         { type: 'sep' },
-        {
-          id: 'open-feature-hub',
-          label: 'MASTERBRAIN 全景功能矩阵 (All 30+ Modules)',
-          icon: <Sparkles size={13} color="var(--accent-text)" />,
-        },
-        {
-          id: 'open-doctor',
-          label: '开发环境体检与生态诊断 (Environment Doctor)',
-        },
+        { id: 'open-keymap-settings', label: 'Keymap Reference (快捷键速查)' },
+        { id: 'open-feature-hub', label: 'All Features Matrix Hub', icon: <Sparkles size={13} color="var(--accent-text)" /> },
+        { id: 'open-doctor', label: 'Environment Doctor (环境诊断)' },
       ],
     },
   ];
@@ -383,15 +314,15 @@ export const MenuBar: React.FC<MenuBarProps> = ({
       }}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Ultra-HD MASTERBRAIN Cyber-Minimalist Brand Mark */}
-      <div className="menubar-brand" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginRight: 5 }}>
-        <BrandLogo size={17} />
-        <span style={{ fontSize: 10.8, fontWeight: 800, letterSpacing: '0.11em', color: 'var(--text-primary)' }}>
+      {/* Ultra-HD MASTERBRAIN Brand Mark */}
+      <div className="menubar-brand" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginRight: 4, flexShrink: 0 }}>
+        <BrandLogo size={16} />
+        <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: '0.1em', color: 'var(--text-primary)' }}>
           MASTERBRAIN
         </span>
       </div>
 
-      {/* Interactive Menu Triggers */}
+      {/* Authentic JetBrains Canonical Menu Bar (File..Help) */}
       <div className="menubar-items" role="menubar">
         {menus.map((m) => {
           const isOpen = openMenu === m.key;
@@ -402,6 +333,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                 role="menuitem"
                 data-testid={`menubar-${m.key}`}
                 className={`menubar-btn ${isOpen ? 'open' : ''}`}
+                style={{ padding: '0 6.5px', fontSize: 11.5 }}
                 onClick={() => setOpenMenu(isOpen ? null : m.key)}
                 onMouseEnter={() => {
                   if (openMenu && openMenu !== m.key) setOpenMenu(m.key);
@@ -429,6 +361,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                       >
                         <span className="menubar-item-icon">{item.icon || null}</span>
                         <span className="menubar-item-label">{item.label}</span>
+                        {item.badge && <span className="pill pill-green" style={{ fontSize: 9, padding: '0 5px', marginLeft: 4 }}>{item.badge}</span>}
                         {item.shortcut && <span className="kbd">{item.shortcut}</span>}
                       </button>
                     )

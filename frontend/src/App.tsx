@@ -5,10 +5,11 @@ import {
   X, Check, FileCode, Eye, ChevronDown, ChevronRight, Download, DownloadCloud, Upload, RefreshCw,
   Plus, GitMerge, Zap, Clock, AlertCircle, AlertTriangle, History, Wand2, ListChecks,
   Sun, Moon, StickyNote, ArrowLeft, ArrowRight, ArrowLeftRight, Radio, Trash2, Send, Crosshair,
-  ShieldCheck, Layers, MoreHorizontal, Rocket, LayoutGrid, Globe, Code2, Keyboard,
+  ShieldCheck, Layers, MoreHorizontal, Rocket, LayoutGrid, Globe, Code2, Keyboard, Palette,
 } from 'lucide-react';
 import { api, streamSSE } from './api/client';
 import { queueImportedTheme, queueLiveTemplates, queueSQLSchema } from './editor/monacoRegistry';
+import { DEFAULT_ROLE_COLOR_RULES, detectFileRole, resolveRoleRules } from './editor/roleColorizer';
 import { BrandLogo } from './components/BrandLogo';
 import { MenuBar } from './components/MenuBar';
 import { ProjectTreePanel } from './components/panels/ProjectTreePanel';
@@ -18,7 +19,7 @@ import { fmtShortcut, defaultKeymapForPlatform } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
   AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, GutterRunItem, ImportedTheme,
-  LiveTemplate, OpenTab, PluginManifest, PortProcess, ProjectModel, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
+  LiveTemplate, OpenTab, PluginManifest, PortProcess, ProjectModel, RenameReport, RoleColorRule, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
 } from './types';
 
 // Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, AI Hub, Git/Maven/Search/Preview/Pro panels out of cold-boot entry!)
@@ -219,7 +220,19 @@ export const App: React.FC = () => {
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [gitBranches, setGitBranches] = useState<any[]>([]);
   const [gitHistoryFile, setGitHistoryFile] = useState('');
-  const [openPopover, setOpenPopover] = useState<'project' | 'git' | 'run' | 'settings' | 'leftMore' | 'bottomMore' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'project' | 'git' | 'run' | 'settings' | 'highlight' | 'leftMore' | 'bottomMore' | null>(null);
+  const [newRolePopover, setNewRolePopover] = useState<{ name: string; color: string; keywords: string }>({ name: '', color: '#fb7185', keywords: '' });
+  const resolvedRoleRules = useMemo<RoleColorRule[]>(() => resolveRoleRules(appState?.customRoleColors), [appState?.customRoleColors]);
+  const updateHighlightConfig = async (patch: Record<string, any>) => {
+    setAppState((prev: any) => ({ ...(prev || {}), ...patch }));
+    try {
+      const saved = await api<any>('/api/workspace/state', {
+        method: 'POST',
+        body: JSON.stringify(patch),
+      });
+      if (saved) setAppState(saved);
+    } catch {}
+  };
   const [branchFilter, setBranchFilter] = useState('');
   const [newBranchInput, setNewBranchInput] = useState('');
 
@@ -2376,10 +2389,20 @@ export const App: React.FC = () => {
       case 'toggle-blame': setShowBlame((v) => !v); break;
       case 'new-project': setShowNewProject(true); break;
       case 'open-settings': setSettingsSection(undefined); setShowSettings(true); break;
+      case 'open-highlight-settings': setSettingsSection('color-scheme'); setShowSettings(true); break;
       case 'open-project-structure': setSettingsSection('project-structure'); setShowSettings(true); break;
       case 'open-plugins-settings': setSettingsSection('plugins'); setShowSettings(true); break;
       case 'open-keymap-settings': setSettingsSection('keymap'); setShowSettings(true); break;
       case 'open-maven-settings': setSettingsSection('maven'); setShowSettings(true); break;
+      case 'rename-symbol': {
+        const seed = selectedCode.trim().match(/^[A-Za-z_][A-Za-z0-9_]*$/) ? selectedCode.trim() : '';
+        setRenameTarget(seed || '');
+        break;
+      }
+      case 'run-selected':
+        if (quickRunTargets.length === 0) setRunConfigModal({ open: true, createNew: true });
+        else runSelectedTarget();
+        break;
       case 'build-project':
         if (workspaceRoot) triggerProjectCompile(undefined, false);
         else showToast('请先打开本地工程再执行编译');
@@ -2667,6 +2690,7 @@ export const App: React.FC = () => {
         workspaceRoot={workspaceRoot}
         recentWorkspaces={recentWorkspaces}
         theme={theme}
+        updateAvailable={Boolean(updateStatus?.hasUpdate)}
         onAction={handleAction}
         onOpenRecent={(folder) => openWorkspaceFolder(folder)}
       />
@@ -2805,36 +2829,10 @@ export const App: React.FC = () => {
             <LayoutGrid size={12.5} />
             <span>功能中心</span>
           </button>
-
-          {updateStatus?.hasUpdate && (
-            <button
-              type="button"
-              data-testid="topbar-update-pill"
-              onClick={() => setShowUpdateModal(true)}
-              style={{
-                height: 25,
-                padding: '0 10px',
-                borderRadius: 999,
-                border: '1px solid rgba(63, 178, 115, 0.36)',
-                background: 'var(--green-soft)',
-                color: 'var(--green-bright)',
-                fontSize: 11.2,
-                fontWeight: 700,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 5,
-                cursor: 'pointer',
-              }}
-              title="检测到新版本或最新构建安装包，点击一键无感更新（100% 保留配置与已打开项目状态）"
-            >
-              <Rocket size={12} />
-              <span>发现新版本 · 无感更新</span>
-            </button>
-          )}
         </div>
 
-        {/* Right: Build Project + Run/Debug Configuration Widget + Theme & Settings */}
-        <div className="topbar-group" style={{ gap: 7 }}>
+        {/* Right: Build Project + Run/Debug Configuration Widget + Unmistakable Update Button + Theme & Settings */}
+        <div className="topbar-group" style={{ gap: 6 }}>
           {workspaceRoot && (
             <button
               type="button"
@@ -2886,7 +2884,7 @@ export const App: React.FC = () => {
                   padding: '0 8px',
                   fontSize: 11.5,
                   fontWeight: 500,
-                  maxWidth: 195,
+                  maxWidth: 185,
                   gap: 5,
                 }}
               >
@@ -2924,6 +2922,47 @@ export const App: React.FC = () => {
               </button>
             )}
           </div>
+
+          {/* Unmistakable Dedicated Update Button — always clearly visible in topbar right */}
+          <button
+            type="button"
+            data-testid="topbar-update-btn"
+            onClick={() => setShowUpdateModal(true)}
+            title="打开 MASTERBRAIN 检查更新与无感热升级中心（自动清理旧安装包，100% 保留配置与项目状态）"
+            style={{
+              height: 26,
+              padding: '0 9px',
+              borderRadius: 999,
+              border: updateStatus?.hasUpdate
+                ? '1px solid rgba(52, 211, 153, 0.58)'
+                : '1px solid var(--border-strong)',
+              background: updateStatus?.hasUpdate
+                ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(56, 189, 248, 0.16))'
+                : 'var(--bg-surface-2)',
+              color: updateStatus?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)',
+              fontSize: 11.2,
+              fontWeight: updateStatus?.hasUpdate ? 700 : 600,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              boxShadow: updateStatus?.hasUpdate ? '0 0 12px rgba(52, 211, 153, 0.22)' : 'none',
+            }}
+          >
+            {updateStatus?.hasUpdate ? (
+              <>
+                <Rocket size={12} color="var(--green-bright)" />
+                <span>发现新版本 · 立即更新</span>
+              </>
+            ) : (
+              <>
+                <DownloadCloud size={12.5} color="var(--accent-text)" />
+                <span>检查更新</span>
+              </>
+            )}
+          </button>
 
           <div className="toolbar-capsule">
             <button
@@ -3501,6 +3540,8 @@ export const App: React.FC = () => {
                   workspaceRoot={workspaceRoot}
                   defaultProjectsDir={defaultProjectsDir}
                   activePath={activeTab?.path}
+                  scopeFileColors={appState?.scopeFileColors !== false}
+                  roleRules={resolvedRoleRules}
                   locateSignal={locateTreeSignal}
                   newItemSignal={newItemSignal}
                   gitFiles={gitStatus?.workspaceFiles?.length ? gitStatus.workspaceFiles : (gitStatus?.files || [])}
@@ -3798,13 +3839,19 @@ export const App: React.FC = () => {
           <div className="editor-area">
             {tabs.length > 0 && (
               <div className="tabbar">
-                {tabs.map((t) => (
+                {tabs.map((t) => {
+                  const tabRole = appState?.scopeFileColors !== false && t.kind === 'file'
+                    ? detectFileRole(t.relPath || t.title, t.content, resolvedRoleRules)
+                    : null;
+                  return (
                   <div
                     key={t.id}
                     data-testid="editor-tab-item"
                     data-tab-title={t.title}
+                    data-tab-role={tabRole?.id || undefined}
                     className={`tab-item ${t.id === activeTabId ? 'active' : ''} ${t.pinned ? 'pinned' : ''}`}
-                    title={t.relPath || t.path || t.title}
+                    style={tabRole ? { boxShadow: `inset 0 2px 0 ${tabRole.color}` } : undefined}
+                    title={tabRole ? `${t.relPath || t.path || t.title} · 职能: ${tabRole.name}` : (t.relPath || t.path || t.title)}
                     onClick={() => {
                       if (t.id !== activeTabId && t.kind === 'file' && t.path) {
                         pushNavEntry(t.path, t.jumpLine);
@@ -3831,6 +3878,20 @@ export const App: React.FC = () => {
                     }}
                   >
                     {t.pinned && <span style={{ fontSize: 10, color: 'var(--accent-text)' }} title="Pinned">📌</span>}
+                    {tabRole && (
+                      <span
+                        data-testid="tab-role-dot"
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          background: tabRole.color,
+                          flexShrink: 0,
+                          boxShadow: `0 0 6px ${tabRole.color}`,
+                        }}
+                        title={`代码职能: ${tabRole.name}`}
+                      />
+                    )}
                     {renderTabIcon(t)}
                     <span>{t.title}</span>
                     {t.dirty && <span className="dirty-dot" />}
@@ -3838,7 +3899,8 @@ export const App: React.FC = () => {
                       <X size={12} />
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 
@@ -4115,6 +4177,212 @@ export const App: React.FC = () => {
                     <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px' }} onClick={() => setShowHistory(true)} title="IntelliJ Local History (Revisions & Revert)">
                       <History size={11.5} /> History
                     </button>
+                    <div style={{ position: 'relative' }}>
+                      <button
+                        type="button"
+                        className={`btn btn-ghost btn-sm ${openPopover === 'highlight' ? 'active' : ''}`}
+                        data-testid="editor-highlight-btn"
+                        style={{
+                          padding: '2px 6px',
+                          ...(appState?.roleHighlightEnabled !== false
+                            ? { color: 'var(--cyan)', background: openPopover === 'highlight' ? 'var(--bg-active-soft)' : undefined }
+                            : {}),
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenPopover(openPopover === 'highlight' ? null : 'highlight');
+                        }}
+                        title="语义语法高亮与不同职能代码分层着色配置"
+                      >
+                        <Palette size={11.5} /> 职能着色
+                      </button>
+
+                      {openPopover === 'highlight' && (
+                        <div
+                          className="popover"
+                          data-testid="code-highlight-popover"
+                          style={{
+                            position: 'absolute',
+                            top: 'calc(100% + 6px)',
+                            right: 0,
+                            width: 368,
+                            maxHeight: 520,
+                            overflowY: 'auto',
+                            padding: 12,
+                            zIndex: 9600,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 10,
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-bright)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <Palette size={13} color="var(--cyan)" /> 代码语义与职能分层着色
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ fontSize: 11, padding: '1px 6px' }}
+                              onClick={() => {
+                                setOpenPopover(null);
+                                setSettingsSection('color-scheme');
+                                setShowSettings(true);
+                              }}
+                            >
+                              完整设置...
+                            </button>
+                          </div>
+
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                data-testid="hl-pop-semantic"
+                                checked={appState?.semanticHighlighting !== false}
+                                onChange={(e) => updateHighlightConfig({ semanticHighlighting: e.target.checked })}
+                              />
+                              <span>语义语法高亮</span>
+                            </label>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                data-testid="hl-pop-varcolors"
+                                checked={Boolean(appState?.semanticVarColors)}
+                                onChange={(e) => updateHighlightConfig({ semanticVarColors: e.target.checked })}
+                              />
+                              <span>变量 6 色独立着色</span>
+                            </label>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                data-testid="hl-pop-role-enabled"
+                                checked={appState?.roleHighlightEnabled !== false}
+                                onChange={(e) => updateHighlightConfig({ roleHighlightEnabled: e.target.checked })}
+                              />
+                              <span>代码块职能分层</span>
+                            </label>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                data-testid="hl-pop-scope-colors"
+                                checked={appState?.scopeFileColors !== false}
+                                onChange={(e) => updateHighlightConfig({ scopeFileColors: e.target.checked })}
+                              />
+                              <span>文件树/标签页着色</span>
+                            </label>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>着色样式</span>
+                            <select
+                              className="select"
+                              data-testid="hl-pop-style"
+                              style={{ flex: 1, height: 25, fontSize: 11.5 }}
+                              value={appState?.roleHighlightStyle || 'both'}
+                              onChange={(e) => updateHighlightConfig({ roleHighlightStyle: e.target.value })}
+                            >
+                              <option value="both">左侧职能色条 + 柔和背景微晕</option>
+                              <option value="gutter">仅左侧 3px 职能色条</option>
+                              <option value="tint">仅柔和背景微晕</option>
+                            </select>
+                          </div>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            {resolvedRoleRules.map((rule, idx) => (
+                              <div
+                                key={rule.id}
+                                data-testid={`hl-pop-role-${rule.id}`}
+                                style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: '16px 22px 1fr',
+                                  alignItems: 'center',
+                                  gap: 7,
+                                  padding: '3px 6px',
+                                  borderRadius: 6,
+                                  background: 'var(--bg-surface-2)',
+                                  border: '1px solid var(--border)',
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={rule.enabled !== false}
+                                  onChange={(e) => {
+                                    const next = resolvedRoleRules.map((r, i) => (i === idx ? { ...r, enabled: e.target.checked } : r));
+                                    updateHighlightConfig({ customRoleColors: next });
+                                  }}
+                                />
+                                <input
+                                  type="color"
+                                  value={rule.color}
+                                  onChange={(e) => {
+                                    const next = resolvedRoleRules.map((r, i) => (i === idx ? { ...r, color: e.target.value } : r));
+                                    updateHighlightConfig({ customRoleColors: next });
+                                  }}
+                                  style={{ width: 20, height: 18, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                                />
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {rule.name}
+                                  </div>
+                                  <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {(rule.keywords || []).slice(0, 5).join(', ')}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-secondary)' }}>快速新增自定义代码职能</div>
+                            <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                              <input
+                                type="color"
+                                value={newRolePopover.color}
+                                onChange={(e) => setNewRolePopover((p) => ({ ...p, color: e.target.value }))}
+                                style={{ width: 24, height: 24, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                              />
+                              <input
+                                className="input"
+                                data-testid="hl-pop-new-name"
+                                style={{ width: 110, height: 24, fontSize: 11 }}
+                                placeholder="职能名如 MQ"
+                                value={newRolePopover.name}
+                                onChange={(e) => setNewRolePopover((p) => ({ ...p, name: e.target.value }))}
+                              />
+                              <input
+                                className="input mono"
+                                data-testid="hl-pop-new-keywords"
+                                style={{ flex: 1, height: 24, fontSize: 10.5 }}
+                                placeholder="关键词如 @Kafka, Consumer"
+                                value={newRolePopover.keywords}
+                                onChange={(e) => setNewRolePopover((p) => ({ ...p, keywords: e.target.value }))}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-primary btn-sm"
+                                data-testid="hl-pop-add-btn"
+                                style={{ height: 24, padding: '0 7px' }}
+                                onClick={() => {
+                                  const name = newRolePopover.name.trim();
+                                  const kws = newRolePopover.keywords.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+                                  if (!name || kws.length === 0) return;
+                                  const next: RoleColorRule[] = [
+                                    ...resolvedRoleRules,
+                                    { id: `custom_${Date.now().toString(36)}`, name, color: newRolePopover.color || '#fb7185', keywords: kws, enabled: true },
+                                  ];
+                                  updateHighlightConfig({ customRoleColors: next });
+                                  setNewRolePopover({ name: '', color: '#fb7185', keywords: '' });
+                                  showToast(`已新增自定义代码职能着色规则：${name}`);
+                                }}
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                     <button
                       className={`btn btn-ghost btn-sm ${showBlame ? 'active' : ''}`}
                       data-testid="editor-blame-toggle-btn"
@@ -4397,6 +4665,11 @@ export const App: React.FC = () => {
                             stickyScroll={appState?.stickyScroll !== false}
                             bracketColorization={appState?.bracketColorization !== false}
                             showLineNumbers={appState?.showLineNumbers !== false}
+                            semanticHighlighting={appState?.semanticHighlighting !== false}
+                            semanticVarColors={Boolean(appState?.semanticVarColors)}
+                            roleHighlightEnabled={appState?.roleHighlightEnabled !== false}
+                            roleHighlightStyle={(appState?.roleHighlightStyle as 'both' | 'gutter' | 'tint') || 'both'}
+                            roleRules={resolvedRoleRules}
                             jumpLine={activeTab.jumpLine}
                             jumpCol={activeTab.jumpCol}
                             jumpNonce={activeTab.jumpNonce}
@@ -4560,6 +4833,11 @@ export const App: React.FC = () => {
                             stickyScroll={appState?.stickyScroll !== false}
                             bracketColorization={appState?.bracketColorization !== false}
                             showLineNumbers={appState?.showLineNumbers !== false}
+                            semanticHighlighting={appState?.semanticHighlighting !== false}
+                            semanticVarColors={Boolean(appState?.semanticVarColors)}
+                            roleHighlightEnabled={appState?.roleHighlightEnabled !== false}
+                            roleHighlightStyle={(appState?.roleHighlightStyle as 'both' | 'gutter' | 'tint') || 'both'}
+                            roleRules={resolvedRoleRules}
                             gutterRefreshNonce={gutterRefreshNonce}
                             onToggleBlame={() => setShowBlame((v) => !v)}
                             onOpenCommitDiff={handleOpenCommitDiff}
@@ -5417,8 +5695,8 @@ export const App: React.FC = () => {
             title={`MASTERBRAIN 无感热更新中心（每 1 小时自动比对版本号 + 构建时间戳，覆盖升级自动清理旧安装包并 100% 保留配置与打开项目状态）${updateStatus?.localCommit ? ` · Build ${updateStatus.localCommit}` : ''}`}
           >
             {updateStatus?.hasUpdate
-              ? '⬆ 可无感更新'
-              : `v${updateStatus?.localVersion || '2.0.0'}${updateStatus?.localCommit ? ` (${updateStatus.localCommit.slice(0, 7)})` : ''} · 更新`}
+              ? '⬆ 发现新版本 · 点击更新'
+              : `v${updateStatus?.localVersion || '2.0.0'}${updateStatus?.localCommit ? ` (${updateStatus.localCommit.slice(0, 7)})` : ''} · 检查更新`}
           </span>
           <span
             className="mem-indicator"

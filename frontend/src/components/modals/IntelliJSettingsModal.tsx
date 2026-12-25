@@ -6,7 +6,8 @@ import {
   Settings, Sparkles, Terminal, Trash2, Type, Upload, Wrench, X,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import { ImportedTheme, LiveTemplate, NodeProjectInfo, PluginManifest, ProjectModel } from '../../types';
+import { ImportedTheme, LiveTemplate, NodeProjectInfo, PluginManifest, ProjectModel, RoleColorRule } from '../../types';
+import { DEFAULT_ROLE_COLOR_RULES, resolveRoleRules } from '../../editor/roleColorizer';
 import { fmtShortcut } from '../../utils/platform';
 
 interface MavenSettingsInfo {
@@ -186,6 +187,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
   const [newAssocExt, setNewAssocExt] = useState('');
   const [newAssocLang, setNewAssocLang] = useState('html');
   const [newGlob, setNewGlob] = useState('');
+  const [newRoleDraft, setNewRoleDraft] = useState<{ name: string; color: string; keywords: string }>({ name: '', color: '#fb7185', keywords: '' });
   const [pipPkgName, setPipPkgName] = useState('');
   const [pipBusy, setPipBusy] = useState(false);
   const [venvBusy, setVenvBusy] = useState(false);
@@ -223,7 +225,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
       children: [
         { id: 'editor', label: 'General', breadcrumb: 'Editor › General', keywords: 'editor wrap minimap autosave sticky scroll line numbers brackets 编辑器 换行 缩略图 行号', icon: <Code2 size={12.5} color="#34d399" /> },
         { id: 'editor-font', label: 'Font', breadcrumb: 'Editor › Font', keywords: 'font family size line height ligatures monospace jetbrains mono 字体 字号 连字 行高', icon: <Type size={12.5} color="#60a5fa" /> },
-        { id: 'color-scheme', label: 'Color Scheme', breadcrumb: 'Editor › Color Scheme', keywords: 'color scheme syntax theme icls 配色 语法高亮', icon: <Palette size={12.5} color="#f472b6" /> },
+        { id: 'color-scheme', label: 'Color Scheme', breadcrumb: 'Editor › Color Scheme', keywords: 'color scheme syntax theme icls semantic role highlight scope 配色 语法高亮 语义 职能 着色 分层', icon: <Palette size={12.5} color="#f472b6" /> },
         { id: 'code-style', label: 'Code Style', breadcrumb: 'Editor › Code Style', keywords: 'code style tab spaces indent eol lf crlf format 代码风格 缩进 换行符', icon: <FileCode2 size={12.5} color="#38bdf8" /> },
         { id: 'file-encodings', label: 'File Encodings', breadcrumb: 'Editor › File Encodings', keywords: 'encoding utf-8 gbk bom charset 文件编码', icon: <FileText size={12.5} color="#fbbf24" /> },
         { id: 'file-types', label: 'File Types', breadcrumb: 'Editor › File Types', keywords: 'file types association extension ignore excluded globs 文件类型 关联 排除', icon: <FileCode2 size={12.5} color="#94a3b8" /> },
@@ -333,6 +335,12 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
     sqlDefaultLimit: st?.sqlDefaultLimit || 500,
     markdownDefaultView: st?.markdownDefaultView || 'split',
     compactUi: Boolean(st?.compactUi),
+    semanticHighlighting: st?.semanticHighlighting !== false,
+    semanticVarColors: Boolean(st?.semanticVarColors),
+    roleHighlightEnabled: st?.roleHighlightEnabled !== false,
+    roleHighlightStyle: st?.roleHighlightStyle || 'both',
+    scopeFileColors: st?.scopeFileColors !== false,
+    customRoleColors: resolveRoleRules(st?.customRoleColors),
   });
 
   const refreshPlugins = () => api<PluginManifest[]>('/api/jetbrains/plugins').then((l) => setPlugins(l || [])).catch(() => {});
@@ -1200,32 +1208,217 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
               )}
 
               {/* ==================== EDITOR -> COLOR SCHEME ==================== */}
-              {activeNode === 'color-scheme' && (
-                <>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>Scheme (当前语法配色方案)</span>
-                    <select
-                      className="select"
-                      value={draft.activeTheme || 'darcula'}
-                      onChange={(e) => {
-                        setDraft({ ...draft, activeTheme: e.target.value });
-                        onThemeChange(e.target.value);
-                      }}
-                    >
-                      <option value="darcula">Darcula (JetBrains Classic Dark)</option>
-                      <option value="islands-dark">Midnight Obsidian (High-Contrast Dark)</option>
-                      <option value="intellij-light">IntelliJ Light (Daylight)</option>
-                      {importedThemes.map((t) => (
-                        <option key={t.id} value={t.id}>{t.name}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="btn btn-sm" style={{ alignSelf: 'flex-start', cursor: 'pointer' }}>
-                    <Upload size={12} /> Import Scheme (.icls / .theme.json)
-                    <input type="file" accept=".icls,.xml,.json" style={{ display: 'none' }} onChange={(e) => e.target.files?.[0] && onImportThemeFile(e.target.files[0])} />
-                  </label>
-                </>
-              )}
+              {activeNode === 'color-scheme' && (() => {
+                const roleList: RoleColorRule[] = Array.isArray(draft.customRoleColors) && draft.customRoleColors.length > 0
+                  ? draft.customRoleColors
+                  : resolveRoleRules(null);
+                const builtInIds = new Set(DEFAULT_ROLE_COLOR_RULES.map((r) => r.id));
+                const updateRoleAt = (idx: number, patch: Partial<RoleColorRule>) => {
+                  const next = roleList.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+                  setDraft({ ...draft, customRoleColors: next });
+                };
+                const removeRoleAt = (idx: number) => {
+                  setDraft({ ...draft, customRoleColors: roleList.filter((_, i) => i !== idx) });
+                };
+                const addCustomRole = () => {
+                  const name = newRoleDraft.name.trim();
+                  const kws = newRoleDraft.keywords.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+                  if (!name || kws.length === 0) return;
+                  const id = `custom_${Date.now().toString(36)}`;
+                  setDraft({
+                    ...draft,
+                    customRoleColors: [...roleList, { id, name, color: newRoleDraft.color || '#fb7185', keywords: kws, enabled: true }],
+                  });
+                  setNewRoleDraft({ name: '', color: '#fb7185', keywords: '' });
+                };
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }} data-testid="settings-color-scheme-panel">
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
+                      <label style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: 1 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600 }}>Scheme (语法配色方案)</span>
+                        <select
+                          className="select"
+                          value={draft.activeTheme || 'darcula'}
+                          onChange={(e) => {
+                            setDraft({ ...draft, activeTheme: e.target.value });
+                            onThemeChange(e.target.value);
+                          }}
+                        >
+                          <option value="darcula">Darcula (JetBrains Classic Dark)</option>
+                          <option value="islands-dark">Midnight Obsidian (High-Contrast Dark)</option>
+                          <option value="intellij-light">IntelliJ Light (Daylight)</option>
+                          {importedThemes.map((t) => (
+                            <option key={t.id} value={t.id}>{t.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="btn btn-sm" style={{ cursor: 'pointer', height: 30 }}>
+                        <Upload size={12} /> Import (.icls / .theme.json)
+                        <input type="file" accept=".icls,.xml,.json" style={{ display: 'none' }} onChange={(e) => e.target.files?.[0] && onImportThemeFile(e.target.files[0])} />
+                      </label>
+                    </div>
+
+                    {/* Semantic Syntax Highlighting */}
+                    <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-surface-2)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-bright)' }}>
+                        Semantic Syntax Highlighting (语义语法增强高亮)
+                      </div>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          data-testid="settings-semantic-highlight-toggle"
+                          checked={draft.semanticHighlighting !== false}
+                          onChange={(e) => setDraft({ ...draft, semanticHighlighting: e.target.checked })}
+                        />
+                        <span>区分接口 / 类 / 枚举 / 注解 / 方法声明 / 字段 / 常量 / 泛型参数着色</span>
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          data-testid="settings-semantic-var-toggle"
+                          checked={Boolean(draft.semanticVarColors)}
+                          onChange={(e) => setDraft({ ...draft, semanticVarColors: e.target.checked })}
+                        />
+                        <span>Semantic Highlighting · 局部变量与参数按名称分配 6 色独立着色</span>
+                      </label>
+                    </div>
+
+                    {/* Architectural / Functional Role-Based Code Coloring */}
+                    <div style={{ padding: 12, borderRadius: 8, background: 'var(--bg-surface-2)', border: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-bright)' }}>
+                          Functional Role Code Coloring (不同职能代码分层着色)
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ fontSize: 11 }}
+                          onClick={() => setDraft({ ...draft, customRoleColors: resolveRoleRules(null) })}
+                        >
+                          <RotateCcw size={11} /> 恢复默认配色
+                        </button>
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 14 }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            data-testid="settings-role-highlight-toggle"
+                            checked={draft.roleHighlightEnabled !== false}
+                            onChange={(e) => setDraft({ ...draft, roleHighlightEnabled: e.target.checked })}
+                          />
+                          <span>按代码职能着装编辑器代码块</span>
+                        </label>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 12, cursor: 'pointer' }}>
+                          <input
+                            type="checkbox"
+                            data-testid="settings-scope-colors-toggle"
+                            checked={draft.scopeFileColors !== false}
+                            onChange={(e) => setDraft({ ...draft, scopeFileColors: e.target.checked })}
+                          />
+                          <span>同步着色项目树与编辑器标签页 (File Colors)</span>
+                        </label>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}>
+                          <span style={{ color: 'var(--text-muted)' }}>着色风格</span>
+                          <select
+                            className="select"
+                            data-testid="settings-role-style-select"
+                            style={{ height: 26, fontSize: 11.5, padding: '0 8px' }}
+                            value={draft.roleHighlightStyle || 'both'}
+                            onChange={(e) => setDraft({ ...draft, roleHighlightStyle: e.target.value })}
+                          >
+                            <option value="both">左侧职能色条 + 柔和背景微晕</option>
+                            <option value="gutter">仅左侧 3px 职能色条</option>
+                            <option value="tint">仅柔和职能背景色</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {roleList.map((rule, idx) => (
+                          <div
+                            key={rule.id}
+                            data-testid={`settings-role-row-${rule.id}`}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: '20px 28px 185px 1fr 24px',
+                              alignItems: 'center',
+                              gap: 7,
+                              padding: '5px 8px',
+                              borderRadius: 6,
+                              background: 'var(--bg-surface)',
+                              border: '1px solid var(--border)',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={rule.enabled !== false}
+                              onChange={(e) => updateRoleAt(idx, { enabled: e.target.checked })}
+                            />
+                            <input
+                              type="color"
+                              value={rule.color}
+                              onChange={(e) => updateRoleAt(idx, { color: e.target.value })}
+                              style={{ width: 24, height: 22, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                            />
+                            <input
+                              className="input"
+                              style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
+                              value={rule.name}
+                              onChange={(e) => updateRoleAt(idx, { name: e.target.value })}
+                            />
+                            <input
+                              className="input mono"
+                              style={{ height: 24, fontSize: 11, padding: '0 6px' }}
+                              value={(rule.keywords || []).join(', ')}
+                              placeholder="逗号分隔注解/类后缀/路径关键词"
+                              onChange={(e) =>
+                                updateRoleAt(idx, {
+                                  keywords: e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean),
+                                })
+                              }
+                            />
+                            {!builtInIds.has(rule.id) ? (
+                              <button type="button" className="btn btn-ghost btn-sm" style={{ padding: 2 }} onClick={() => removeRoleAt(idx)} title="删除自定义职能">
+                                <Trash2 size={12} color="var(--red)" />
+                              </button>
+                            ) : <span />}
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Add Custom Role Row */}
+                      <div style={{ display: 'grid', gridTemplateColumns: '28px 170px 1fr auto', gap: 6, alignItems: 'center', paddingTop: 4 }}>
+                        <input
+                          type="color"
+                          value={newRoleDraft.color}
+                          onChange={(e) => setNewRoleDraft((p) => ({ ...p, color: e.target.value }))}
+                          style={{ width: 24, height: 24, padding: 0, border: 'none', background: 'transparent', cursor: 'pointer' }}
+                        />
+                        <input
+                          className="input"
+                          data-testid="settings-new-role-name"
+                          style={{ height: 26, fontSize: 11.5 }}
+                          placeholder="新增职能名，如 消息队列/MQ"
+                          value={newRoleDraft.name}
+                          onChange={(e) => setNewRoleDraft((p) => ({ ...p, name: e.target.value }))}
+                        />
+                        <input
+                          className="input mono"
+                          data-testid="settings-new-role-keywords"
+                          style={{ height: 26, fontSize: 11 }}
+                          placeholder="匹配关键词，如 @KafkaListener, Consumer, Producer, mq/"
+                          value={newRoleDraft.keywords}
+                          onChange={(e) => setNewRoleDraft((p) => ({ ...p, keywords: e.target.value }))}
+                        />
+                        <button type="button" className="btn btn-primary btn-sm" data-testid="settings-add-role-btn" style={{ height: 26 }} onClick={addCustomRole}>
+                          <Plus size={12} /> 添加职能
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* ==================== EDITOR -> CODE STYLE ==================== */}
               {activeNode === 'code-style' && (

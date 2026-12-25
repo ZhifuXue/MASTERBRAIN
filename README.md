@@ -50,7 +50,7 @@
 你可以直接访问 **[MASTERBRAIN 官方安装包门户 (`https://evergreen-8b.vercel.app/masterbrain`)](https://evergreen-8b.vercel.app/masterbrain)**（自动识别当前操作系统一键下载）、[**Releases 页面**](https://github.com/ZhifuXue/MASTERBRAIN/releases) 或同步云盘目录获取预编译好的开箱即用安装包，也可以按照下方第二节从源码 1 分钟编译。
 
 > **🛡️ 无感热更新与 100% 配置/工程状态保护**：
-> - **程序内每小时双校验自动巡检**：客户端内置后台每 `60 分钟` 自动拉取远端 `manifest.json`，对 **「语义版本号 + 构建时间戳 (`buildTimestamp`)」** 执行双重比对（即使版本号未变、仅重新打包上传也能自动识别最新构建包），也可随时点击底部状态栏 `v2.0.0 · 更新` 或菜单 `Help → 检查更新与一键无感升级...` 一键拉取并自动重启升级。
+> - **右上角独立「检查更新」按钮 + 每小时自动巡检**：顶部工具栏右上角常驻清晰的 **`检查更新`** 按钮（检测到新版本时高亮为 **`发现新版本 · 立即更新`**，底部状态栏与 `Help` / `File` 菜单同步带 `NEW` 徽标）；后台每 `60 分钟` 自动比对 **「语义版本号 + 构建时间戳 (`buildTimestamp`)」**，一键拉取并自动清理旧安装包无感重启升级。
 > - **覆盖安装零数据丢失**：无论在程序内一键无感升级，还是下载新版 `.exe` / `.zip` 安装包直接覆盖安装，你的全部 IDE 设置、Maven `settings.xml`、AI 服务商密钥、数据库连接、已迁移插件，以及**当前打开的工程、编辑标签页、光标行号与未保存代码草稿**（独立持久化于 `~/.jetlite` 并带 `.bak` 原子防损备份）均 **100% 自动保留并原样恢复**。
 
 ### 1. Windows 10 / 11 (64-bit)
@@ -320,13 +320,18 @@ cd backend && go test -race -v ./...
 - **人性化分支切换与对比**：底部状态栏点击当前分支名即可呼出 **VCS Popup**，支持脏工作区 **Smart Checkout（自动暂存未提交修改 → 切换分支 → 自动恢复修改）**、跨分支差异对比以及可视化 Stash 管理。
 - **三栏可视化冲突解决器 (`Git → Resolve Merge Conflicts...`)**：遇到 Merge / Pull 冲突时打开左（Ours）/ 中（合并结果）/ 右（Theirs）三栏视图，支持逐块一键采纳左/右/双方或调用 **AI 智能合并冲突**。
 
-### 7. 内置超越 DBeaver 的数据库工作台（MySQL 置顶 · SSH/SSL · ER 图 · 执行计划 · 服务监控）
+### 7. 内置超越 DBeaver 的数据库工作台（MySQL 置顶 · SSH/SSL · 结构对比 · CSV/JSON 导入 · 全库查数 · 列统计）
 - 点击右侧栏 **数据** 图标 → `+ 新建连接`（三标签弹窗：**`常规` | `SSH / SSL` | `高级参数`**）：
   - **MySQL / MariaDB 位于第 1 位默认选中**（同时内置纯 Go PostgreSQL、SQLite、**Redis / Elasticsearch**，**零外部驱动下载**）。
   - **双向 JDBC URL 实时同步与多格式粘贴**：粘贴 `jdbc:mysql://...`、`mysql://...`、Go DSN、`p6spy:` / `replication://` / `loadbalance://` / 多行 YAML / XML / properties 片段即刻填充表单；反向修改主机/端口/库名/时区/字符集也会实时同步回 URL 栏，支持含 `@`/`:`/`?`/`#`/`!` 复杂密码与 JDBC 参数自动过滤翻译。
   - **免保存库探测与企业级连接安全**：内置 **`刷新库` (`SHOW DATABASES`)** 免保存探测、`测试连接` 实时返回版本号与延迟 `ms`、**SSH 跳板机端口转发隧道**、**TLS/SSL（CA/客户端证书）**、IANA 时区 / 字符集设置以及 **`Dev/Test/Stage/Prod` 环境标签与生产写操作保护弹窗**。
   - **工程多格式配置自动扫描**：打开工程自动触发两阶段扫描（也可点击 **「工程配置雷达」** 手动重扫），覆盖 `application*.yml`/`.properties`、Druid/Hikari/ShardingSphere 多数据源、XML、`pom.xml`、`.env*`、`docker-compose.yml` 与 Django 配置。
-  - **全套 DataGrip 级开发与运维视图**：支持库表侧栏内联展开字段、**表/视图/存储过程/触发器** 分类浏览、多标签 SQL 控制台、**多语句多结果集标签页**、**手动事务（`BEGIN` / `COMMIT` / `ROLLBACK`）**、服务端 `WHERE` 过滤栏、双击单元格直改、单元格/表右键菜单、**单行 Pretty-JSON 检视抽屉**、**可视化表设计器（`CREATE`/`ALTER` DDL 预览与执行）**、**可视化 `EXPLAIN` 执行计划与索引优化建议**、**交互式 SVG ER 图（物理外键 + `*_id` 智能推断虚线）**、**服务监控（`SHOW FULL PROCESSLIST` + `KILL` + 参数搜索）**、**SQL Dump 导出与多语句脚本导入**、**一键模拟测试数据生成**、4 格式导出（CSV/JSON/Markdown/SQL）及 **8 种 ORM/实体类代码生成**（MyBatis-Plus/XML/JPA/Record/SQLAlchemy/Pydantic/Go Struct/TypeScript）。
+  - **全套 DataGrip / Navicat 级开发与运维视图**：支持**可拖拽调节左侧导航树与 SQL 控制台/结果表比例（一键收起/展开 SQL 编辑器全屏浏览结果）**、**表别名智能点号补全 (`SELECT u. FROM users u`)**、**完整库表生命周期管理**（新建库、重命名表、复制表结构/含数据、清空表、删表、结构页内联**新建/删除索引**）、**CSV / JSON 数据导入向导（含 Dry-Run 预检）**、**跨表/跨库 Schema 结构对比并自动生成 Migration SQL**、**全库跨表关键词查数**、**单列快速数据分布统计（空值/去重/Min/Max/Top-8 柱状分布）**、**多行勾选浮动批处理条（批量删除 / 复制 `IN (...)` / `INSERT` / `JSON` / `CSV`）**、**自定义分页条数 (`50~1000`) / 列显隐控制 / 宽表转置视图**、**可检索 SQL 执行历史抽屉**、**单行 Pretty-JSON 检视**、**可视化表设计器**、**可视化 `EXPLAIN` 执行计划**、**交互式 SVG ER 图**、**服务监控**、**SQL Dump 与 4 格式直接下载导出**及 **8 种 ORM/实体类代码生成**。
+
+### 7.5 语义语法增强高亮、不同职能代码分层着色 & JetBrains 标准 12 项顶部菜单栏
+- **语义语法高亮 + 变量 6 色区分**：编辑器内置多语言语义分析引擎，自动区分**接口、类/结构体、枚举、注解/装饰器、方法声明与调用、成员变量、参数、常量与泛型类型参数**，并支持一键开启 JetBrains 风格 **6 色局部变量独立着色**。
+- **不同职能代码显示不同颜色（Functional Role Coloring）**：开箱内置 6 大架构职能配色（**接口/路由 `#38bdf8`**、**业务逻辑 Service `#34d399`**、**数据/DAO/SQL `#f59e0b`**、**配置/安全/工具 `#a78bfa`**、**测试/断言 `#f472b6`**、**UI/视图组件 `#2dd4bf`**），即使**同一个文件内混写 Controller/Service/DAO/Test**，也能通过左侧 3px 职能色条与柔和背景微晕清晰区分，并同步在**项目目录树与编辑器标签页**显示职能色点；点击编辑器面包屑栏 **`职能着色`** 或 `Settings → Editor → Color Scheme` 即可实时调整颜色、切换样式或新增自定义职能（如消息队列 `MQ` / 定时任务 `Job`）。
+- **macOS 与 Windows 1:1 对齐 JetBrains 标准左上角下拉菜单栏**：系统原生菜单栏（macOS）与窗口内顶部菜单栏（Windows / macOS / Linux）统一采用 JetBrains 官方 12 项标准顺序 **`File | Edit | View | Navigate | Code | Refactor | Build | Run | Tools | Git | AI | Help`**，开箱零学习成本。
 
 ### 8. 内置 Beyond Compare 全功能对比套件
 - 点击左侧栏 **Beyond Compare Suite** 图标（或菜单 `Tools → Beyond Compare Suite`）：

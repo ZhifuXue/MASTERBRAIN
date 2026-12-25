@@ -165,6 +165,20 @@ type AppState struct {
 	SQLDefaultLimit       int                          `json:"sqlDefaultLimit,omitempty"`
 	MarkdownDefaultView   string                       `json:"markdownDefaultView,omitempty"` // "split" | "editor" | "preview"
 	CompactUI             bool                         `json:"compactUi,omitempty"`
+	SemanticHighlighting  *bool                        `json:"semanticHighlighting,omitempty"`
+	SemanticVarColors     bool                         `json:"semanticVarColors,omitempty"`
+	RoleHighlightEnabled  *bool                        `json:"roleHighlightEnabled,omitempty"`
+	RoleHighlightStyle    string                       `json:"roleHighlightStyle,omitempty"` // "gutter" | "tint" | "both"
+	ScopeFileColors       *bool                        `json:"scopeFileColors,omitempty"`
+	CustomRoleColors      []RoleColorRule              `json:"customRoleColors,omitempty"`
+}
+
+type RoleColorRule struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Color    string   `json:"color"`
+	Keywords []string `json:"keywords"`
+	Enabled  bool     `json:"enabled"`
 }
 
 type Manager struct {
