@@ -5,7 +5,7 @@ import {
   X, Check, FileCode, Eye, ChevronDown, ChevronRight, Download, DownloadCloud, Upload, RefreshCw,
   Plus, GitMerge, Zap, Clock, AlertCircle, AlertTriangle, History, Wand2, ListChecks,
   Sun, Moon, StickyNote, ArrowLeft, ArrowRight, ArrowLeftRight, Radio, Trash2, Send, Crosshair,
-  ShieldCheck, Layers, MoreHorizontal, Rocket, LayoutGrid, Globe, Code2,
+  ShieldCheck, Layers, MoreHorizontal, Rocket, LayoutGrid, Globe, Code2, Keyboard,
 } from 'lucide-react';
 import { api, streamSSE } from './api/client';
 import { queueImportedTheme, queueLiveTemplates, queueSQLSchema } from './editor/monacoRegistry';
@@ -219,7 +219,7 @@ export const App: React.FC = () => {
   const [gitStatus, setGitStatus] = useState<GitStatusReport | null>(null);
   const [gitBranches, setGitBranches] = useState<any[]>([]);
   const [gitHistoryFile, setGitHistoryFile] = useState('');
-  const [openPopover, setOpenPopover] = useState<'project' | 'git' | 'run' | 'leftMore' | 'bottomMore' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'project' | 'git' | 'run' | 'settings' | 'leftMore' | 'bottomMore' | null>(null);
   const [branchFilter, setBranchFilter] = useState('');
   const [newBranchInput, setNewBranchInput] = useState('');
 
@@ -1450,6 +1450,15 @@ export const App: React.FC = () => {
     if (appState?.trimTrailingWhitespace) {
       finalContent = finalContent.replace(/[ \t]+(\r?\n)/g, '$1');
     }
+    if (appState?.optimizeImportsOnSave) {
+      try {
+        const r = await api<{ content: string; changed: boolean }>('/api/workspace/code-action', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'optimize-imports', path: t.path, language: t.language, content: finalContent }),
+        });
+        if (r?.changed && r?.content) finalContent = r.content;
+      } catch {}
+    }
     if (appState?.formatOnSave) {
       try {
         const r = await api<{ content: string }>('/api/fs/format', {
@@ -2367,6 +2376,9 @@ export const App: React.FC = () => {
       case 'toggle-blame': setShowBlame((v) => !v); break;
       case 'new-project': setShowNewProject(true); break;
       case 'open-settings': setSettingsSection(undefined); setShowSettings(true); break;
+      case 'open-project-structure': setSettingsSection('project-structure'); setShowSettings(true); break;
+      case 'open-plugins-settings': setSettingsSection('plugins'); setShowSettings(true); break;
+      case 'open-keymap-settings': setSettingsSection('keymap'); setShowSettings(true); break;
       case 'open-maven-settings': setSettingsSection('maven'); setShowSettings(true); break;
       case 'build-project':
         if (workspaceRoot) triggerProjectCompile(undefined, false);
@@ -2560,6 +2572,7 @@ export const App: React.FC = () => {
       else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); runQuickGitOp('pull'); }
       else if (mod && !e.shiftKey && k === 'w') { e.preventDefault(); if (activeTabId) closeTab(activeTabId); }
       else if (mod && e.key === ',') { e.preventDefault(); setSettingsSection(undefined); setShowSettings(true); }
+      else if ((mod && e.key === ';') || (e.ctrlKey && e.altKey && e.shiftKey && k === 's')) { e.preventDefault(); setSettingsSection('project-structure'); setShowSettings(true); }
       else if (mod && !e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); goToLinePrompt(); }
       else if (mod && !e.shiftKey && !e.altKey && k === 'g' && keymap === 'intellij-win') { e.preventDefault(); goToLinePrompt(); }
       else if (e.key === '[' && !e.altKey && !e.shiftKey && ((isMac && e.metaKey) || (keymap === 'intellij-mac' && mod))) { e.preventDefault(); navigateBack(); }
@@ -2922,10 +2935,13 @@ export const App: React.FC = () => {
               {theme === 'intellij-light' ? <Sun size={13.5} color="var(--orange)" /> : <Moon size={13.5} color="var(--accent-text)" />}
             </button>
             <button
-              className="jb-widget"
+              className={`jb-widget ${openPopover === 'settings' ? 'open' : ''}`}
               data-testid="topbar-settings-btn"
-              onClick={() => { setSettingsSection(undefined); setShowSettings(true); }}
-              title={`Settings 设置 (${fmtShortcut('Ctrl+Alt+S')})`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenPopover(openPopover === 'settings' ? null : 'settings');
+              }}
+              title={`Settings 菜单 (${fmtShortcut('Ctrl+Alt+S')})`}
             >
               <Settings size={13.5} color="var(--text-secondary)" />
             </button>
@@ -2933,7 +2949,125 @@ export const App: React.FC = () => {
         </div>
       </div>
 
-      {/* ==================== TOPBAR FLOATING POPOVERS (PROJECT, RUN CONFIGS & GIT BRANCHES) ==================== */}
+      {/* ==================== TOPBAR FLOATING POPOVERS (PROJECT, RUN CONFIGS, SETTINGS GEAR & GIT BRANCHES) ==================== */}
+      {openPopover === 'settings' && (
+        <div
+          className="popover"
+          data-testid="topbar-settings-menu"
+          style={{ top: 73, right: 12, width: 258, padding: 4 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="tree-row"
+            data-testid="gear-open-settings"
+            style={{ height: 29, padding: '0 9px', justifyContent: 'space-between' }}
+            onClick={() => { setOpenPopover(null); setSettingsSection(undefined); setShowSettings(true); }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600 }}>
+              <Settings size={12.5} color="var(--accent-text)" /> Settings...
+            </span>
+            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{fmtShortcut('⌘,')}</span>
+          </div>
+          <div
+            className="tree-row"
+            data-testid="gear-open-plugins"
+            style={{ height: 29, padding: '0 9px', justifyContent: 'space-between' }}
+            onClick={() => { setOpenPopover(null); setSettingsSection('plugins'); setShowSettings(true); }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Puzzle size={12.5} color="var(--cyan)" /> Plugins...
+            </span>
+          </div>
+          <div
+            className="tree-row"
+            data-testid="gear-open-project-structure"
+            style={{ height: 29, padding: '0 9px', justifyContent: 'space-between' }}
+            onClick={() => { setOpenPopover(null); setSettingsSection('project-structure'); setShowSettings(true); }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <FolderOpen size={12.5} color="var(--yellow)" /> Project Structure...
+            </span>
+            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{fmtShortcut('⌘;')}</span>
+          </div>
+          <div
+            className="tree-row"
+            data-testid="gear-open-keymap"
+            style={{ height: 29, padding: '0 9px', justifyContent: 'space-between' }}
+            onClick={() => { setOpenPopover(null); setSettingsSection('keymap'); setShowSettings(true); }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Keyboard size={12.5} color="#a78bfa" /> Keymap...
+            </span>
+          </div>
+          <div style={{ height: 1, background: 'var(--border)', margin: '4px 2px' }} />
+          <div style={{ padding: '4px 9px 2px', fontSize: 10, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+            Theme
+          </div>
+          <div style={{ display: 'flex', gap: 4, padding: '2px 7px 5px' }}>
+            {[
+              { id: 'darcula', label: 'Darcula' },
+              { id: 'islands-dark', label: 'Obsidian' },
+              { id: 'intellij-light', label: 'Light' },
+            ].map((th) => (
+              <button
+                key={th.id}
+                type="button"
+                className={`btn btn-sm ${theme === th.id ? 'btn-primary' : 'btn-ghost'}`}
+                style={{ flex: 1, justifyContent: 'center', fontSize: 10.5, height: 23, padding: '0 4px' }}
+                onClick={() => {
+                  setTheme(th.id);
+                  applyThemeToDOM(th.id, importedThemes);
+                  api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ activeTheme: th.id }) }).catch(() => {});
+                  setOpenPopover(null);
+                }}
+              >
+                {th.label}
+              </button>
+            ))}
+          </div>
+          <div style={{ height: 1, background: 'var(--border)', margin: '4px 2px' }} />
+          <div
+            className="tree-row"
+            data-testid="gear-open-maven"
+            style={{ height: 29, padding: '0 9px' }}
+            onClick={() => { setOpenPopover(null); setSettingsSection('maven'); setShowSettings(true); }}
+          >
+            <Hammer size={12.5} color="var(--orange)" /> Build Tools › Maven / JDK...
+          </div>
+          <div
+            className="tree-row"
+            data-testid="gear-open-python"
+            style={{ height: 29, padding: '0 9px' }}
+            onClick={() => { setOpenPopover(null); setSettingsSection('python'); setShowSettings(true); }}
+          >
+            <TermIcon size={12.5} color="var(--cyan)" /> Python Interpreter...
+          </div>
+          <div
+            className="tree-row"
+            data-testid="gear-open-migrate"
+            style={{ height: 29, padding: '0 9px' }}
+            onClick={() => { setOpenPopover(null); openMigrate('auto'); }}
+          >
+            <Layers size={12.5} color="var(--accent-text)" /> Manage IDE Settings / Import...
+          </div>
+          <div style={{ height: 1, background: 'var(--border)', margin: '4px 2px' }} />
+          <div
+            className="tree-row"
+            style={{ height: 29, padding: '0 9px' }}
+            onClick={() => { setOpenPopover(null); setShowUpdateModal(true); }}
+          >
+            <Rocket size={12.5} color="var(--green-bright)" /> Check for Updates...
+          </div>
+          <div
+            className="tree-row"
+            style={{ height: 29, padding: '0 9px' }}
+            onClick={() => { setOpenPopover(null); trimAllMemory(); }}
+          >
+            <Zap size={12.5} color="var(--green-bright)" /> Trim Memory (&lt;100MB)
+          </div>
+        </div>
+      )}
+
       {openPopover === 'run' && (
         <div
           className="popover"
@@ -4259,6 +4393,10 @@ export const App: React.FC = () => {
                             insertSpaces={appState?.insertSpaces !== false}
                             wordWrap={appState?.wordWrap || 'off'}
                             minimap={!!appState?.minimap}
+                            fontLigatures={appState?.fontLigatures !== false}
+                            stickyScroll={appState?.stickyScroll !== false}
+                            bracketColorization={appState?.bracketColorization !== false}
+                            showLineNumbers={appState?.showLineNumbers !== false}
                             jumpLine={activeTab.jumpLine}
                             jumpCol={activeTab.jumpCol}
                             jumpNonce={activeTab.jumpNonce}
@@ -4418,6 +4556,10 @@ export const App: React.FC = () => {
                             insertSpaces={appState?.insertSpaces !== false}
                             wordWrap={appState?.wordWrap || 'off'}
                             minimap={!!appState?.minimap}
+                            fontLigatures={appState?.fontLigatures !== false}
+                            stickyScroll={appState?.stickyScroll !== false}
+                            bracketColorization={appState?.bracketColorization !== false}
+                            showLineNumbers={appState?.showLineNumbers !== false}
                             gutterRefreshNonce={gutterRefreshNonce}
                             onToggleBlame={() => setShowBlame((v) => !v)}
                             onOpenCommitDiff={handleOpenCommitDiff}
@@ -5439,6 +5581,9 @@ export const App: React.FC = () => {
             initialSection={settingsSection}
             appState={appState}
             importedThemes={importedThemes}
+            workspaceName={workspaceName}
+            workspaceRoot={workspaceRoot}
+            projectModel={projectModel}
             onClose={() => setShowSettings(false)}
             onStateSaved={async (st) => {
               setAppState(st);
@@ -5479,6 +5624,24 @@ export const App: React.FC = () => {
             }}
             onOpenFileInEditor={(p) => openFile(p)}
             onTrimMemory={trimAllMemory}
+            onOpenMigrate={() => openMigrate('auto')}
+            onOpenUpdates={() => setShowUpdateModal(true)}
+            onOpenPluginWindow={(pid) => setRightTool(`plugin:${pid}`)}
+            onActivateJoyCode={handleActivateJoyCode}
+            onOpenAiHub={() => setRightTool('ai')}
+            onOpenPythonConsole={() => setBottomTool('pyconsole')}
+            onOpenTestRunner={() => setBottomTool('tests')}
+            onImportDbFromJetBrains={async () => {
+              await api('/api/db/import-jetbrains', { method: 'POST', body: '{}' }).catch(() => {});
+              openSingletonTab('database', 'Database');
+              showToast('✓ 已扫描并同步 IntelliJ / DataGrip 数据源');
+            }}
+            onPluginsChanged={() => {
+              api<PluginManifest[]>('/api/jetbrains/plugins').then((l) => setInstalledPlugins(l || [])).catch(() => {});
+            }}
+            onTemplatesChanged={() => {
+              api<LiveTemplate[]>('/api/jetbrains/live-templates').then((l) => queueLiveTemplates(l || [])).catch(() => {});
+            }}
           />
         )}
 

@@ -143,12 +143,28 @@ type AppState struct {
 	GitPath             string            `json:"gitPath,omitempty"`
 	DefaultCloneDir     string            `json:"defaultCloneDir,omitempty"`
 	HTTPProxy           string            `json:"httpProxy,omitempty"`
-	ExcludedGlobs       []string          `json:"excludedGlobs,omitempty"`
-	CustomKeybindings   []KeybindingRule  `json:"customKeybindings,omitempty"`
-	ImportedSDKs        []ImportedSDK                `json:"importedSdks,omitempty"`
-	FileAssociations    map[string]string            `json:"fileAssociations,omitempty"`
-	DirectoryMarks      map[string]map[string]string `json:"directoryMarks,omitempty"` // workspaceRoot -> relPath -> role
-	LastMigratedFrom    string                       `json:"lastMigratedFrom,omitempty"`
+	ExcludedGlobs         []string                     `json:"excludedGlobs,omitempty"`
+	CustomKeybindings     []KeybindingRule             `json:"customKeybindings,omitempty"`
+	ImportedSDKs          []ImportedSDK                `json:"importedSdks,omitempty"`
+	FileAssociations      map[string]string            `json:"fileAssociations,omitempty"`
+	DirectoryMarks        map[string]map[string]string `json:"directoryMarks,omitempty"` // workspaceRoot -> relPath -> role
+	LastMigratedFrom      string                       `json:"lastMigratedFrom,omitempty"`
+	FontLigatures         *bool                        `json:"fontLigatures,omitempty"`
+	StickyScroll          *bool                        `json:"stickyScroll,omitempty"`
+	BracketColorization   *bool                        `json:"bracketColorization,omitempty"`
+	ShowLineNumbers       *bool                        `json:"showLineNumbers,omitempty"`
+	OptimizeImportsOnSave bool                         `json:"optimizeImportsOnSave,omitempty"`
+	ReopenLastProject     *bool                        `json:"reopenLastProject,omitempty"`
+	AutoCheckUpdates      *bool                        `json:"autoCheckUpdates,omitempty"`
+	DefaultCommitStyle    string                       `json:"defaultCommitStyle,omitempty"` // "jd-devhelper" | "joycode" | "zh-short" | "conventional"
+	CommitReformat        bool                         `json:"commitReformat,omitempty"`
+	CommitOptimizeImports bool                         `json:"commitOptimizeImports,omitempty"`
+	DefaultTestRunner     string                       `json:"defaultTestRunner,omitempty"` // "auto" | "pytest" | "unittest"
+	NodePath              string                       `json:"nodePath,omitempty"`
+	PackageManager        string                       `json:"packageManager,omitempty"` // "auto" | "npm" | "pnpm" | "yarn" | "bun"
+	SQLDefaultLimit       int                          `json:"sqlDefaultLimit,omitempty"`
+	MarkdownDefaultView   string                       `json:"markdownDefaultView,omitempty"` // "split" | "editor" | "preview"
+	CompactUI             bool                         `json:"compactUi,omitempty"`
 }
 
 type Manager struct {
@@ -346,6 +362,56 @@ func (m *Manager) UpdateState(fn func(s *AppState)) AppState {
 	m.mu.Unlock()
 	m.saveState()
 	return cp
+}
+
+// ResetSettingsDefaults restores JetBrains-aligned IDE preferences while preserving recent projects, session & bookmarks.
+func (m *Manager) ResetSettingsDefaults() AppState {
+	insSpaces := true
+	showMini := false
+	ligatures := true
+	sticky := true
+	brackets := true
+	lineNums := true
+	reopen := true
+	autoUpd := true
+	return m.UpdateState(func(cur *AppState) {
+		recent := cur.RecentWorkspaces
+		lastWS := cur.LastActiveWorkspace
+		sess := cur.Session
+		bms := cur.Bookmarks
+		sdks := cur.ImportedSDKs
+		marks := cur.DirectoryMarks
+		*cur = AppState{
+			RecentWorkspaces:    recent,
+			LastActiveWorkspace: lastWS,
+			Session:             sess,
+			Bookmarks:           bms,
+			ImportedSDKs:        sdks,
+			DirectoryMarks:      marks,
+			ActiveTheme:         "darcula",
+			Keymap:              "intellij-mac",
+			FontSize:            13,
+			FontFamily:          "JetBrains Mono",
+			LineHeight:          1.5,
+			TabSize:             4,
+			InsertSpaces:        &insSpaces,
+			WordWrap:            "off",
+			Minimap:             &showMini,
+			Encoding:            "UTF-8",
+			DefaultEOL:          "LF",
+			FontLigatures:       &ligatures,
+			StickyScroll:        &sticky,
+			BracketColorization: &brackets,
+			ShowLineNumbers:     &lineNums,
+			ReopenLastProject:   &reopen,
+			AutoCheckUpdates:    &autoUpd,
+			DefaultCommitStyle:  "jd-devhelper",
+			DefaultTestRunner:   "auto",
+			PackageManager:      "auto",
+			SQLDefaultLimit:     500,
+			MarkdownDefaultView: "split",
+		}
+	})
 }
 
 func (m *Manager) loadState() {

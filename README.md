@@ -355,14 +355,17 @@ cd backend && go test -race -v ./...
   - **原生 Jupyter Notebook (`.ipynb`) 编辑器**：打开 `.ipynb` 自动进入单元格可视化编辑与实时执行视图（支持 Code/Markdown 单元格增删重排、逐格运行与 Run All）。
   - **可视化测试运行器 (`Tests`) & 行号绿色 `▶` 一键运行**：支持 Pytest / Unittest / Go Test / Vitest / Jest 自动发现、通过/失败树状过滤与失败堆栈定位；编辑器装订区对 `main()`、`@Test`、`def test_*`、`it()` 显示可点击绿色 `▶` 图标。
   - **状态栏 PyCharm 解释器快切 + Conda/Poetry/Pyenv/venv 管理 + WebStorm `npm` 面板**：底部状态栏点击 Python 解释器即时弹出切换器（支持一键创建 `.venv` 与 `pip` 包管理）；右侧构建工具新增 WebStorm `npm` 标签页（一键执行 `package.json` 脚本、自动识别 React/Vue/Next/Vite/NestJS 框架与依赖）。
-- **全域 JetBrains 右键菜单与多语言智能动作 (`Alt+Enter` / `Generate`)**：完整对齐 IntelliJ IDEA / PyCharm / WebStorm 所有区域的原生右键菜单 —— **代码编辑区**（`Show Context Actions` / `Go To ▸` / `Refactor ▸` / `Generate...` / `Optimize Imports` / `Git ▸` / `AI / JoyCode ▸` / `Execute in Python Console`）、**编辑器行号区**（`Annotate with Git Blame` / 断点）、**标签页栏**（`Pin/Unpin Tab` / `Close Left/Right` / `Reopen Closed` / `Git` / `Local History`）、**面包屑栏**、**工程树及空白区**（含 `Jupyter Notebook`、`Python ▸`）、**内置终端**、**运行控制台**、**问题面板**与 **Git Log 提交行**。
+- **全域 JetBrains 右键菜单与 1:1 统一 Settings 设置菜单对齐**：
+  - **Settings 设置中心（`⌘,` / `Ctrl+Alt+S`）+ 顶部 `⚙` JetBrains New UI 设置快捷菜单 + `Project Structure...`（`⌘;`）**：完整对齐 IntelliJ IDEA / PyCharm / WebStorm / DataGrip 的 **9 大类 / 26 个子页面**可折叠可搜索设置树（`Appearance & Behavior`、`Keymap`、`Editor`（General/Font 实时连字预览/Color Scheme/Code Style/File Encodings/File Types 与排除规则/Live Templates 增删/Inspections）、`Plugins`（含 JCEF UI 与一键启用 JoyCode）、`Project: <name>`（Project Structure & PyCharm Python Interpreter + `pip` 包管理）、`Version Control`（Git & Commit 规范）、`Build, Execution, Deployment`（Maven/Gradle/JDK/Python Console/Test Runner）、`Languages & Frameworks`（Node.js & npm/TypeScript/SQL Dialects/Jupyter & Markdown）与 `Tools`（Terminal/Actions on Save 自动格式化与优化导入/AI & JoyCode/Web Preview）），支持导出设置与一键恢复默认值。
+  - **全域右键菜单**：完整覆盖 **代码编辑区**（`Show Context Actions` / `Go To ▸` / `Refactor ▸` / `Generate...` / `Optimize Imports` / `Git ▸` / `AI / JoyCode ▸` / `Execute in Python Console`）、**编辑器行号区**（`Annotate with Git Blame` / 断点）、**标签页栏**（`Pin/Unpin Tab` / `Close Left/Right` / `Reopen Closed` / `Git` / `Local History`）、**面包屑栏**、**工程树及空白区**（含 `Jupyter Notebook`、`Python ▸`）、**内置终端**、**运行控制台**、**问题面板**与 **Git Log 提交行**。
 
 ### 11. 常用快捷键速查表 (IntelliJ / PyCharm / WebStorm 兼容)
 
 | 功能操作 | Windows / Linux 快捷键 | macOS 快捷键 |
 | :--- | :--- | :--- |
 | **随处搜索 (Search Everywhere：类/文件/符号/操作)** | `Double Shift`（连按两次 Shift） | `Double Shift` |
-| **打开设置中心 (Maven / JDK / Python / Git)** | `Ctrl + Alt + S` 或 `Ctrl + ,` | `⌘ + ,` 或 `⌘ + ⌥ + S` |
+| **打开设置中心 (Settings)** | `Ctrl + Alt + S` 或 `Ctrl + ,` | `⌘ + ,` 或 `⌘ + ⌥ + S` |
+| **项目结构与 SDK (Project Structure)** | `Ctrl + Alt + Shift + S` | `⌘ + ;` |
 | **快速修复 / 上下文智能动作 (Show Context Actions)** | `Alt + Enter` | `⌥ + Enter` |
 | **编辑器内联 AI 改写 / 生成代码** | `Ctrl + I` | `⌘ + I` |
 | **切换右侧 AI Studio 面板** | `Ctrl + Shift + I` | `⌘ + ⇧ + I` |
@@ -388,8 +391,8 @@ cd backend && go test -race -v ./...
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                     MASTERBRAIN Desktop / UltraLite                     │
-│  • 深色原生无白边沉浸式顶栏 + 按需懒加载代码分包 (首屏入口 JS 仅 ~219 KB) │
-│  • Monaco / XTerm / Jupyter / JCEF Host / Database 按需异步加载          │
+│  • 深色原生无白边沉浸式顶栏 + 按需懒加载代码分包 (首屏入口 JS 仅 ~215 KB) │
+│  • Monaco / XTerm / Jupyter / JCEF Host / Settings 按需异步加载          │
 │  • 单渲染进程 + 网络/存储服务进程内合并 + 状态栏一键 V8 GC 内存裁剪       │
 └───────────────────────────────────┬─────────────────────────────────────┘
                                     │ Local Loopback HTTP / WebSocket + Token
@@ -405,14 +408,14 @@ cd backend && go test -race -v ./...
 
 ---
 
-## 五、持续演进的自动化回归测试体系 (170+ Micro-Feature Regression Matrix)
+## 五、持续演进的自动化回归测试体系 (175+ Micro-Feature Regression Matrix)
 
-本项目维护一套覆盖 **170+ 细粒度功能点与易用性断言** 的五层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
+本项目维护一套覆盖 **175+ 细粒度功能点与易用性断言** 的五层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
 1. **静态与卫生门禁 (`TC-001`、`TC-005`、`TC-006`)**：杜绝原生阻塞弹窗（`window.prompt / confirm / alert`）、拦截冗余噪声文案回潮、拦截硬编码密钥。
-2. **TypeScript 与懒加载分包门禁 (`TC-002`、`TC-003`)**：严格校验首屏入口 JS 体积（`< 480 KB`，当前仅 `~219 KB`）与 Monaco/XTerm/Jupyter/JCEF 按需异步拆分。
+2. **TypeScript 与懒加载分包门禁 (`TC-002`、`TC-003`)**：严格校验首屏入口 JS 体积（`< 480 KB`，当前仅 `~215 KB`）与 Monaco/XTerm/Jupyter/JCEF/Settings 按需异步拆分。
 3. **四端交叉编译门禁 (`TC-004`)**：每次构建自动校验 `windows/amd64`（含 Win32 ConPTY）、`darwin/arm64`、`darwin/amd64`、`linux/amd64` 零警告通过。
-4. **Go `-race` 全接口与真实 TCP MySQL v10 协议回归测试（含 `44/44` 微功能矩阵）**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go) + [`micro_feature_matrix_test.go`](./backend/internal/server/micro_feature_matrix_test.go)）：内置纯 Go MySQL Protocol v10 模拟服务端，覆盖 JetBrains JCEF 插件运行时宿主与 JoyCode 激活、PyCharm Pro Python Console/SciView/Jupyter/Visual Test Runner/venv、WebStorm `npm` 探测、多语言 Code Actions & `▶` Gutter Run、特殊字符密码 DSN、SSH 隧道、表设计器、可视化 `EXPLAIN`、ER 图、服务监控/`KILL`、Git 目录操作/Remotes/Tags/`.gitignore`/Revision 对比/Patch/三路冲突合并、Beyond Compare 与 AI 多文件回滚。
-5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测（`93/93` 全量场景）**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js) + [`tests/e2e_micro_feature_suite.js`](./tests/e2e_micro_feature_suite.js)）：内置 Node TCP MySQL v10 协议服务端，真实启动桌面窗口模拟点击校验 JetBrains JCEF iframe 与 `window.cefQuery` 桥接、1:1 JoyCode 面板、PyCharm Python Console/SciView/Jupyter/Test Runner/解释器快切、WebStorm `npm` 面板、全域 JetBrains 右键菜单（编辑器代码区/行号/标签页/面包屑/工程树空白区/终端）、完整 Git 工作流、MySQL/DataGrip 进阶工作流与 `<100MB` 私有内存占用。
+4. **Go `-race` 全接口与真实 TCP MySQL v10 协议回归测试（含 `45/45` 微功能矩阵）**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go) + [`micro_feature_matrix_test.go`](./backend/internal/server/micro_feature_matrix_test.go)）：内置纯 Go MySQL Protocol v10 模拟服务端，覆盖 JetBrains 统一 Settings 持久化/Live Templates CRUD/默认重置、JCEF 插件运行时宿主与 JoyCode 激活、PyCharm Pro Python Console/SciView/Jupyter/Visual Test Runner/venv、WebStorm `npm` 探测、多语言 Code Actions & `▶` Gutter Run、特殊字符密码 DSN、SSH 隧道、表设计器、可视化 `EXPLAIN`、ER 图、服务监控/`KILL`、Git 目录操作/Remotes/Tags/`.gitignore`/Revision 对比/Patch/三路冲突合并、Beyond Compare 与 AI 多文件回滚。
+5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测（`94/94` 全量场景）**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js) + [`tests/e2e_micro_feature_suite.js`](./tests/e2e_micro_feature_suite.js)）：内置 Node TCP MySQL v10 协议服务端，真实启动桌面窗口模拟点击校验 JetBrains New UI `⚙` 设置快捷菜单与 9 大类可折叠 Settings 树、JCEF iframe 与 `window.cefQuery` 桥接、1:1 JoyCode 面板、PyCharm Python Console/SciView/Jupyter/Test Runner/解释器快切、WebStorm `npm` 面板、全域 JetBrains 右键菜单、完整 Git 工作流、MySQL/DataGrip 进阶工作流与 `<100MB` 私有内存占用。
 
 ---
 

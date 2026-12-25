@@ -628,6 +628,27 @@ func (m *Manager) MergeImportedTemplates(incoming []LiveTemplate) int {
 	return added
 }
 
+func (m *Manager) DeleteImportedTemplate(language, abbrev string) bool {
+	existing := m.LoadImportedTemplates()
+	if len(existing) == 0 {
+		return false
+	}
+	out := make([]LiveTemplate, 0, len(existing))
+	removed := false
+	for _, t := range existing {
+		if strings.EqualFold(t.Language, language) && strings.EqualFold(t.Abbrev, abbrev) {
+			removed = true
+			continue
+		}
+		out = append(out, t)
+	}
+	if removed {
+		b, _ := json.MarshalIndent(out, "", "  ")
+		_ = os.WriteFile(filepath.Join(m.configDir, "imported-templates.json"), b, 0644)
+	}
+	return removed
+}
+
 func (m *Manager) TogglePlugin(id string, enabled bool) (*PluginManifest, error) {
 	mp := filepath.Join(m.pluginsDir, id, "manifest.json")
 	b, err := os.ReadFile(mp)

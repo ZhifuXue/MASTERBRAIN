@@ -114,6 +114,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/workspace/session", s.handleWorkspaceSession)
 	mux.HandleFunc("/api/workspace/create-project", s.handleWorkspaceCreateProject)
 	mux.HandleFunc("/api/workspace/state", s.handleWorkspaceState)
+	mux.HandleFunc("/api/workspace/state/reset", s.handleWorkspaceStateReset)
 	mux.HandleFunc("/api/workspace/drives", s.handleWorkspaceDrives)
 	mux.HandleFunc("/api/project/model", s.handleProjectModel)
 	mux.HandleFunc("/api/project/compile", s.handleProjectCompile)
@@ -559,33 +560,51 @@ func (s *Server) handleWorkspaceState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ActiveTheme       string   `json:"activeTheme"`
-		Keymap            string   `json:"keymap"`
-		FontSize          int      `json:"fontSize"`
-		FontFamily        *string  `json:"fontFamily"`
-		LineHeight        *float64 `json:"lineHeight"`
-		TabSize           int      `json:"tabSize"`
-		InsertSpaces      *bool    `json:"insertSpaces"`
-		WordWrap          *string  `json:"wordWrap"`
-		Minimap           *bool    `json:"minimap"`
-		FormatOnSave      *bool    `json:"formatOnSave"`
-		AutoSave          *string  `json:"autoSave"`
-		TrimTrailingWS    *bool    `json:"trimTrailingWhitespace"`
-		Encoding          *string  `json:"encoding"`
-		DefaultEOL        *string  `json:"defaultEol"`
-		TerminalShell     *string  `json:"terminalShell"`
-		PythonInterpreter *string  `json:"pythonInterpreter"`
-		JavaHome          *string  `json:"javaHome"`
-		MavenHome         *string  `json:"mavenHome"`
-		MavenSettingsPath *string  `json:"mavenSettingsPath"`
-		MavenLocalRepo    *string  `json:"mavenLocalRepo"`
-		MavenVMOptions    *string  `json:"mavenVmOptions"`
-		MavenOffline      *bool    `json:"mavenOffline"`
-		GradleHome        *string  `json:"gradleHome"`
-		GradleUserHome    *string  `json:"gradleUserHome"`
-		GitPath           *string  `json:"gitPath"`
-		DefaultCloneDir   *string  `json:"defaultCloneDir"`
-		HTTPProxy         *string  `json:"httpProxy"`
+		ActiveTheme           string             `json:"activeTheme"`
+		Keymap                string             `json:"keymap"`
+		FontSize              int                `json:"fontSize"`
+		FontFamily            *string            `json:"fontFamily"`
+		LineHeight            *float64           `json:"lineHeight"`
+		TabSize               int                `json:"tabSize"`
+		InsertSpaces          *bool              `json:"insertSpaces"`
+		WordWrap              *string            `json:"wordWrap"`
+		Minimap               *bool              `json:"minimap"`
+		FormatOnSave          *bool              `json:"formatOnSave"`
+		AutoSave              *string            `json:"autoSave"`
+		TrimTrailingWS        *bool              `json:"trimTrailingWhitespace"`
+		Encoding              *string            `json:"encoding"`
+		DefaultEOL            *string            `json:"defaultEol"`
+		TerminalShell         *string            `json:"terminalShell"`
+		PythonInterpreter     *string            `json:"pythonInterpreter"`
+		JavaHome              *string            `json:"javaHome"`
+		MavenHome             *string            `json:"mavenHome"`
+		MavenSettingsPath     *string            `json:"mavenSettingsPath"`
+		MavenLocalRepo        *string            `json:"mavenLocalRepo"`
+		MavenVMOptions        *string            `json:"mavenVmOptions"`
+		MavenOffline          *bool              `json:"mavenOffline"`
+		GradleHome            *string            `json:"gradleHome"`
+		GradleUserHome        *string            `json:"gradleUserHome"`
+		GitPath               *string            `json:"gitPath"`
+		DefaultCloneDir       *string            `json:"defaultCloneDir"`
+		HTTPProxy             *string            `json:"httpProxy"`
+		ExcludedGlobs         *[]string          `json:"excludedGlobs"`
+		FileAssociations      *map[string]string `json:"fileAssociations"`
+		FontLigatures         *bool              `json:"fontLigatures"`
+		StickyScroll          *bool              `json:"stickyScroll"`
+		BracketColorization   *bool              `json:"bracketColorization"`
+		ShowLineNumbers       *bool              `json:"showLineNumbers"`
+		OptimizeImportsOnSave *bool              `json:"optimizeImportsOnSave"`
+		ReopenLastProject     *bool              `json:"reopenLastProject"`
+		AutoCheckUpdates      *bool              `json:"autoCheckUpdates"`
+		DefaultCommitStyle    *string            `json:"defaultCommitStyle"`
+		CommitReformat        *bool              `json:"commitReformat"`
+		CommitOptimizeImports *bool              `json:"commitOptimizeImports"`
+		DefaultTestRunner     *string            `json:"defaultTestRunner"`
+		NodePath              *string            `json:"nodePath"`
+		PackageManager        *string            `json:"packageManager"`
+		SQLDefaultLimit       *int               `json:"sqlDefaultLimit"`
+		MarkdownDefaultView   *string            `json:"markdownDefaultView"`
+		CompactUI             *bool              `json:"compactUi"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
@@ -676,7 +695,92 @@ func (s *Server) handleWorkspaceState(w http.ResponseWriter, r *http.Request) {
 		if body.HTTPProxy != nil {
 			cur.HTTPProxy = strings.TrimSpace(*body.HTTPProxy)
 		}
+		if body.ExcludedGlobs != nil {
+			cleaned := make([]string, 0, len(*body.ExcludedGlobs))
+			for _, g := range *body.ExcludedGlobs {
+				g = strings.TrimSpace(g)
+				if g != "" {
+					cleaned = append(cleaned, g)
+				}
+			}
+			cur.ExcludedGlobs = cleaned
+		}
+		if body.FileAssociations != nil {
+			assoc := make(map[string]string, len(*body.FileAssociations))
+			for k, v := range *body.FileAssociations {
+				k = strings.TrimSpace(k)
+				v = strings.TrimSpace(v)
+				if k != "" && v != "" {
+					assoc[k] = v
+				}
+			}
+			cur.FileAssociations = assoc
+		}
+		if body.FontLigatures != nil {
+			v := *body.FontLigatures
+			cur.FontLigatures = &v
+		}
+		if body.StickyScroll != nil {
+			v := *body.StickyScroll
+			cur.StickyScroll = &v
+		}
+		if body.BracketColorization != nil {
+			v := *body.BracketColorization
+			cur.BracketColorization = &v
+		}
+		if body.ShowLineNumbers != nil {
+			v := *body.ShowLineNumbers
+			cur.ShowLineNumbers = &v
+		}
+		if body.OptimizeImportsOnSave != nil {
+			cur.OptimizeImportsOnSave = *body.OptimizeImportsOnSave
+		}
+		if body.ReopenLastProject != nil {
+			v := *body.ReopenLastProject
+			cur.ReopenLastProject = &v
+		}
+		if body.AutoCheckUpdates != nil {
+			v := *body.AutoCheckUpdates
+			cur.AutoCheckUpdates = &v
+		}
+		if body.DefaultCommitStyle != nil && strings.TrimSpace(*body.DefaultCommitStyle) != "" {
+			cur.DefaultCommitStyle = strings.TrimSpace(*body.DefaultCommitStyle)
+		}
+		if body.CommitReformat != nil {
+			cur.CommitReformat = *body.CommitReformat
+		}
+		if body.CommitOptimizeImports != nil {
+			cur.CommitOptimizeImports = *body.CommitOptimizeImports
+		}
+		if body.DefaultTestRunner != nil && strings.TrimSpace(*body.DefaultTestRunner) != "" {
+			cur.DefaultTestRunner = strings.TrimSpace(*body.DefaultTestRunner)
+		}
+		if body.NodePath != nil {
+			cur.NodePath = strings.TrimSpace(*body.NodePath)
+		}
+		if body.PackageManager != nil && strings.TrimSpace(*body.PackageManager) != "" {
+			cur.PackageManager = strings.TrimSpace(*body.PackageManager)
+		}
+		if body.SQLDefaultLimit != nil && *body.SQLDefaultLimit > 0 {
+			cur.SQLDefaultLimit = *body.SQLDefaultLimit
+		}
+		if body.MarkdownDefaultView != nil && strings.TrimSpace(*body.MarkdownDefaultView) != "" {
+			cur.MarkdownDefaultView = strings.TrimSpace(*body.MarkdownDefaultView)
+		}
+		if body.CompactUI != nil {
+			cur.CompactUI = *body.CompactUI
+		}
 	})
+	writeJSON(w, st)
+}
+
+func (s *Server) handleWorkspaceStateReset(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	st := s.WS.ResetSettingsDefaults()
+	s.Git.GitBin = st.GitPath
 	writeJSON(w, st)
 }
 
@@ -2399,6 +2503,27 @@ func (s *Server) handleJetBrainsImportTheme(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleJetBrainsLiveTemplates(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost {
+		var tpl jetbrains.LiveTemplate
+		if err := decodeJSON(r, &tpl); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		if strings.TrimSpace(tpl.Abbrev) == "" || strings.TrimSpace(tpl.Template) == "" {
+			writeError(w, 400, "abbrev and template are required")
+			return
+		}
+		if strings.TrimSpace(tpl.Language) == "" {
+			tpl.Language = "plaintext"
+		}
+		s.JB.MergeImportedTemplates([]jetbrains.LiveTemplate{tpl})
+	} else if r.Method == http.MethodDelete {
+		lang := strings.TrimSpace(r.URL.Query().Get("language"))
+		abbrev := strings.TrimSpace(r.URL.Query().Get("abbrev"))
+		if abbrev != "" {
+			s.JB.DeleteImportedTemplate(lang, abbrev)
+		}
+	}
 	list := s.JB.DefaultLiveTemplates()
 	if snips := jetbrains.LoadVSCodeSnippets(s.WS.Root()); len(snips) > 0 {
 		list = append(list, snips...)

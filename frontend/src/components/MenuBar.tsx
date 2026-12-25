@@ -104,7 +104,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         ...(recentWorkspaces.length > 0
           ? [
               { type: 'sep' as const },
-              ...recentWorkspaces.slice(0, 4).map((w) => {
+              ...recentWorkspaces.slice(0, 3).map((w) => {
                 const base = w.split(/[\\/]/).pop() || w;
                 return {
                   label: `最近工程: ${base}`,
@@ -120,14 +120,20 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         { type: 'sep' },
         {
           id: 'open-settings',
-          label: 'Settings... (设置 — Maven / settings.xml / JDK / Python / Git)',
+          label: 'Settings... (偏好设置)',
           shortcut: fmtShortcut('Ctrl+Alt+S'),
           accent: true,
           icon: <Settings size={13} color="var(--accent-text)" />,
         },
         {
+          id: 'open-project-structure',
+          label: 'Project Structure... (项目结构与 SDK)',
+          shortcut: fmtShortcut('⌘;'),
+          icon: <FolderOpen size={13} color="var(--yellow)" />,
+        },
+        {
           id: 'open-migrate',
-          label: '一键导入配置与插件 (IntelliJ / VS Code / Eclipse)...',
+          label: 'Manage IDE Settings · 导入配置与插件...',
           icon: <Layers size={13} color="var(--cyan)" />,
         },
         { type: 'sep' },

@@ -1487,4 +1487,73 @@ x`,
 			t.Fatalf("expected 2 gutter run targets (L1 test, L4 main), got %+v", gutterRuns)
 		}
 	})
+
+	t.Run("TC245_JetBrainsSettingsAlignment_PersistenceTemplatesAndReset", func(t *testing.T) {
+		// 1. Persist extended JetBrains Settings fields
+		var saved map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/state", map[string]any{
+			"fontLigatures":         false,
+			"stickyScroll":          false,
+			"bracketColorization":   true,
+			"showLineNumbers":       true,
+			"optimizeImportsOnSave": true,
+			"reopenLastProject":     true,
+			"autoCheckUpdates":      true,
+			"defaultCommitStyle":    "joycode",
+			"commitReformat":        true,
+			"commitOptimizeImports": true,
+			"defaultTestRunner":     "pytest",
+			"nodePath":              "/usr/local/bin/node",
+			"packageManager":        "pnpm",
+			"sqlDefaultLimit":       250,
+			"markdownDefaultView":   "preview",
+			"compactUi":             true,
+			"excludedGlobs":         []string{"node_modules", "dist", ".cache"},
+			"fileAssociations":      map[string]string{"*.wxml": "html"},
+		}, tok), &saved)
+
+		if saved["optimizeImportsOnSave"] != true || saved["packageManager"] != "pnpm" || saved["defaultCommitStyle"] != "joycode" {
+			t.Fatalf("expected extended JetBrains settings persisted, got %#v", saved)
+		}
+		if saved["fontLigatures"] != false || saved["stickyScroll"] != false || saved["compactUi"] != true {
+			t.Fatalf("expected boolean JetBrains editor/UI settings persisted, got %#v", saved)
+		}
+		if assoc, ok := saved["fileAssociations"].(map[string]any); !ok || assoc["*.wxml"] != "html" {
+			t.Fatalf("expected fileAssociations persisted, got %#v", saved["fileAssociations"])
+		}
+
+		// 2. Live Templates POST + DELETE CRUD
+		var tpls []struct {
+			Abbrev   string `json:"abbrev"`
+			Language string `json:"language"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/jetbrains/live-templates", map[string]string{
+			"abbrev":      "mblog",
+			"language":    "java",
+			"description": "SLF4J logger line",
+			"template":    `log.info("$1");$0`,
+		}, tok), &tpls)
+		foundTpl := false
+		for _, item := range tpls {
+			if item.Abbrev == "mblog" && item.Language == "java" {
+				foundTpl = true
+			}
+		}
+		if !foundTpl {
+			t.Fatalf("expected custom Live Template mblog added, got %+v", tpls)
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodDelete, "/api/jetbrains/live-templates?language=java&abbrev=mblog", nil, tok), &tpls)
+		for _, item := range tpls {
+			if item.Abbrev == "mblog" {
+				t.Fatalf("expected custom Live Template mblog deleted, still present in %+v", tpls)
+			}
+		}
+
+		// 3. Reset Settings to JetBrains defaults while preserving recentWorkspaces
+		var resetSt map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/state/reset", map[string]any{}, tok), &resetSt)
+		if resetSt["activeTheme"] != "darcula" || resetSt["fontLigatures"] != true || resetSt["optimizeImportsOnSave"] == true {
+			t.Fatalf("unexpected reset defaults state: %#v", resetSt)
+		}
+	})
 }

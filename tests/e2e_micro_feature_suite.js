@@ -1,7 +1,7 @@
 /**
- * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro, JetBrains JCEF/JoyCode & PyCharm/WebStorm E2E Suite
- * Adds 65 individually named Electron desktop test cases (TC-108..TC-172) on top of the 28 core E2E cases
- * for a total of 93 real Chromium + Go Core desktop verification gates.
+ * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro, JetBrains JCEF/JoyCode, Settings & PyCharm/WebStorm E2E Suite
+ * Adds 66 individually named Electron desktop test cases (TC-108..TC-173) on top of the 28 core E2E cases
+ * for a total of 94 real Chromium + Go Core desktop verification gates.
  */
 const fs = require('fs');
 const net = require('net');
@@ -1609,6 +1609,107 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
       await apiCall('/api/fs/delete', 'POST', { path: 'analysis_e2e.ipynb' }).catch(() => {});
       await apiCall('/api/fs/delete', 'POST', { path: 'test_e2e_pro.py' }).catch(() => {});
       await apiCall('/api/fs/delete', 'POST', { path: 'package.json' }).catch(() => {});
+    });
+
+    await step('TC-173', 'JetBrains Unified Settings Menu — Topbar Gear Popover, Project Structure & 9-Group Collapsible Tree', async () => {
+      // 1. Click Topbar Settings Gear Button -> authentic JetBrains New UI Settings Gear Popover
+      await waitForSelector('[data-testid="topbar-settings-btn"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="topbar-settings-btn"]').click()`);
+      await waitForSelector('[data-testid="topbar-settings-menu"]', 4000);
+      const gearMenuText = await evalInPage(`document.querySelector('[data-testid="topbar-settings-menu"]').innerText`);
+      assert(
+        gearMenuText.includes('Settings...') &&
+        gearMenuText.includes('Plugins...') &&
+        gearMenuText.includes('Project Structure...') &&
+        gearMenuText.includes('Keymap...'),
+        `Unexpected JetBrains Settings gear menu content: ${gearMenuText}`
+      );
+
+      // 2. Open Project Structure directly from gear menu -> lands on Project Structure breadcrumb
+      await evalInPage(`document.querySelector('[data-testid="gear-open-project-structure"]').click()`);
+      await waitForSelector('[data-testid="intellij-settings-modal"]', 5000);
+      const psCrumb = await evalInPage(`document.querySelector('[data-testid="settings-breadcrumb"]').innerText`);
+      assert(psCrumb.includes('Project Structure'), `Expected Project Structure breadcrumb, got: ${psCrumb}`);
+
+      // 3. Verify all 9 authentic JetBrains top-level Settings sections are present in the tree
+      const navIds = [
+        'settings-nav-appearance',
+        'settings-nav-keymap',
+        'settings-nav-editor',
+        'settings-nav-editor-font',
+        'settings-nav-file-types',
+        'settings-nav-live-templates',
+        'settings-nav-plugins',
+        'settings-nav-project-structure',
+        'settings-nav-python',
+        'settings-nav-git',
+        'settings-nav-maven',
+        'settings-nav-nodejs',
+        'settings-nav-database-settings',
+        'settings-nav-terminal-settings',
+        'settings-nav-actions-on-save',
+      ];
+      const missingNavs = await evalInPage(`(${JSON.stringify(navIds)}).filter((id) => !document.querySelector('[data-testid="' + id + '"]'))`);
+      assert(missingNavs.length === 0, `Missing JetBrains Settings tree nodes: ${missingNavs.join(', ')}`);
+
+      // 4. Test Editor -> Font live preview & ligatures toggle
+      await evalInPage(`document.querySelector('[data-testid="settings-nav-editor-font"]').click()`);
+      await waitForSelector('[data-testid="settings-font-preview"]', 3000);
+
+      // 5. Test Editor -> File Types association add
+      await evalInPage(`document.querySelector('[data-testid="settings-nav-file-types"]').click()`);
+      await waitForSelector('[data-testid="settings-assoc-pattern-input"]', 3000);
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="settings-assoc-pattern-input"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(el, '*.wxml');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="settings-assoc-add-btn"]').click()`);
+      await sleep(120);
+
+      // 6. Test Editor -> Live Templates add custom template
+      await evalInPage(`document.querySelector('[data-testid="settings-nav-live-templates"]').click()`);
+      await waitForSelector('[data-testid="settings-live-templates-list"]', 4000);
+      await evalInPage(`(() => {
+        const setVal = (sel, val) => {
+          const el = document.querySelector(sel);
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        setVal('[data-testid="settings-tpl-abbrev"]', 'e2etpl');
+        setVal('[data-testid="settings-tpl-body"]', 'System.out.println("e2e");$0');
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="settings-tpl-add-btn"]').click()`);
+      await sleep(250);
+      const tplListText = await evalInPage(`document.querySelector('[data-testid="settings-live-templates-list"]').innerText`);
+      assert(tplListText.includes('e2etpl'), `Expected newly created Live Template e2etpl, got: ${tplListText.slice(0, 200)}`);
+
+      // 7. Test Search Filter -> Tools -> Actions on Save -> persist with OK
+      await evalInPage(`(() => {
+        const el = document.querySelector('[data-testid="settings-search-input"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(el, 'actions on save');
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await waitForSelector('[data-testid="settings-nav-actions-on-save"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="settings-nav-actions-on-save"]').click()`);
+      await waitForSelector('[data-testid="settings-aos-optimize-imports"]', 3000);
+      await evalInPage(`(() => {
+        const cb = document.querySelector('[data-testid="settings-aos-optimize-imports"]');
+        if (cb && !cb.checked) cb.click();
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="settings-ok-btn"]').click()`);
+      await sleep(350);
+
+      const persistedSt = await apiCall('/api/workspace/state');
+      assert(persistedSt && persistedSt.optimizeImportsOnSave === true, `Expected optimizeImportsOnSave persisted, got: ${JSON.stringify(persistedSt)}`);
+      assert(persistedSt.fileAssociations && persistedSt.fileAssociations['*.wxml'] === 'html', `Expected *.wxml fileAssociation persisted, got: ${JSON.stringify(persistedSt.fileAssociations)}`);
+
+      // Clean up custom E2E template & restore default optimizeImportsOnSave=false
+      await apiCall('/api/jetbrains/live-templates?language=java&abbrev=e2etpl', 'DELETE').catch(() => {});
+      await apiCall('/api/workspace/state', 'POST', { optimizeImportsOnSave: false });
     });
   } finally {
     await mockMySQL.close().catch(() => {});

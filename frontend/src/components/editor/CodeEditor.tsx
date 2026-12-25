@@ -22,6 +22,10 @@ interface CodeEditorProps {
   insertSpaces?: boolean;
   wordWrap?: 'off' | 'on' | 'bounded';
   minimap?: boolean;
+  fontLigatures?: boolean;
+  stickyScroll?: boolean;
+  bracketColorization?: boolean;
+  showLineNumbers?: boolean;
   jumpLine?: number;
   jumpCol?: number;
   jumpNonce?: number;
@@ -124,6 +128,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   insertSpaces = true,
   wordWrap = 'off',
   minimap = false,
+  fontLigatures = true,
+  stickyScroll = true,
+  bracketColorization = true,
+  showLineNumbers = true,
   jumpLine,
   jumpCol,
   jumpNonce,
@@ -542,7 +550,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       fontSize: fontSize || 13,
       fontFamily: resolvedFont,
       lineHeight: lineHeight && lineHeight > 0 ? Math.round((fontSize || 13) * lineHeight) : 0,
-      fontLigatures: true,
+      fontLigatures,
       tabSize: tabSize || 4,
       insertSpaces,
       wordWrap,
@@ -550,9 +558,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       colorDecorators: true,
       contextmenu: false,
       minimap: { enabled: minimap, maxColumn: 90 },
+      stickyScroll: { enabled: stickyScroll },
+      lineNumbers: showLineNumbers ? 'on' : 'off',
       scrollBeyondLastLine: false,
       smoothScrolling: true,
-      bracketPairColorization: { enabled: true },
+      bracketPairColorization: { enabled: bracketColorization },
       renderWhitespace: 'selection',
       cursorBlinking: 'smooth',
       folding: true,
@@ -1210,12 +1220,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       fontSize,
       fontFamily: resolvedFont,
       lineHeight: lineHeight && lineHeight > 0 ? Math.round((fontSize || 13) * lineHeight) : 0,
+      fontLigatures,
       tabSize,
       insertSpaces,
       wordWrap,
       minimap: { enabled: minimap, maxColumn: 90 },
+      stickyScroll: { enabled: stickyScroll },
+      lineNumbers: showLineNumbers ? 'on' : 'off',
+      bracketPairColorization: { enabled: bracketColorization },
     });
-  }, [fontSize, resolvedFont, lineHeight, tabSize, insertSpaces, wordWrap, minimap]);
+  }, [fontSize, resolvedFont, lineHeight, fontLigatures, tabSize, insertSpaces, wordWrap, minimap, stickyScroll, showLineNumbers, bracketColorization]);
 
   useEffect(() => {
     const ed = editorRef.current;
