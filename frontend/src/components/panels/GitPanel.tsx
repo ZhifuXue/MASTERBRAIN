@@ -2021,6 +2021,46 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
           >
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><GitBranch size={13} /> 从此提交创建分支 (New Branch...)</span>
           </div>
+          <div
+            className="ctx-item"
+            data-testid="git-log-ctx-new-tag"
+            onClick={async () => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              const tag = await showPrompt({
+                title: `为提交 ${c.shortHash} 创建标签 (New Tag)`,
+                placeholder: '例如 v2.1.0',
+                confirmText: '创建标签',
+              });
+              if (tag && tag.trim()) {
+                try {
+                  await api('/api/git/tags', {
+                    method: 'POST',
+                    body: JSON.stringify({ op: 'create', name: tag.trim(), ref: c.hash }),
+                  });
+                  setStatusMsg(`已创建标签 ${tag.trim()} → ${c.shortHash}`);
+                  loadAll();
+                  onRefreshGit();
+                } catch (err: any) {
+                  setStatusMsg(`创建标签失败: ${err.message}`);
+                }
+              }
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><GitCommit size={13} /> 在此提交打标签 (New Tag...)</span>
+          </div>
+          <div
+            className="ctx-item"
+            data-testid="git-log-ctx-compare-local"
+            onClick={() => {
+              const c = commitCtxMenu.commit;
+              setCommitCtxMenu(null);
+              selectCommit(c);
+              setStatusMsg(`正在展开 ${c.shortHash} 相对本地差异文件`);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><Copy size={13} /> 与本地对比 (Compare with Local)</span>
+          </div>
           <div className="ctx-sep" />
           <div
             className="ctx-item danger"

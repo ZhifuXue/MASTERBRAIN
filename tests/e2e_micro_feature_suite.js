@@ -1,7 +1,7 @@
 /**
- * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro & Geometric Alignment E2E Suite
- * Adds 59 individually named Electron desktop test cases (TC-108..TC-166) on top of the 28 core E2E cases
- * for a total of 87 real Chromium + Go Core desktop verification gates.
+ * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro, JetBrains JCEF/JoyCode & PyCharm/WebStorm E2E Suite
+ * Adds 65 individually named Electron desktop test cases (TC-108..TC-172) on top of the 28 core E2E cases
+ * for a total of 93 real Chromium + Go Core desktop verification gates.
  */
 const fs = require('fs');
 const net = require('net');
@@ -1234,7 +1234,7 @@ async function runMicroSuite(ctx) {
         `Git submenu hidden or clipped outside viewport: ${JSON.stringify(check.rect)}`);
 
       await evalInPage(`document.querySelector('[data-testid="ctx-git-history"]').click()`);
-      await sleep(320);
+      await waitForSelector('[data-testid="git-log-commit-row"]', 5000);
       const logCheck = await evalInPage(`(() => ({
         body: document.body.innerText,
         rows: document.querySelectorAll('[data-testid="git-log-commit-row"]').length,
@@ -1328,6 +1328,287 @@ async function runMicroSuite(ctx) {
       // Restore clean working tree
       await apiCall('/api/git/discard', 'POST', { paths: ['src'] });
       await apiCall('/api/git/remotes', 'POST', { op: 'remove', name: 'origin' });
+    });
+
+    await step('TC-167', 'JetBrains JCEF Plugin Host + 1:1 JoyCode Tool Window (Agent/Plan/Ask, Multi-Session, @ & /)', async () => {
+      // Build a real synthetic JetBrains JCEF plugin JAR using Python zipfile (zero external deps!)
+      const jarPath = path.join(microWS, '.tmp-jcef-demo.jar');
+      const pyMakeJar = `
+import zipfile, sys
+with zipfile.ZipFile(sys.argv[1], 'w') as z:
+    z.writestr('META-INF/plugin.xml', '<idea-plugin><id>com.demo.jcefpad</id><name>JCEFPad</name><version>1.2.0</version><extensions defaultExtensionNs="com.intellij"><toolWindow id="JCEFPad" anchor="right"/></extensions><actions><action id="JCEFPad.Run" text="Run JCEF Action"/></actions></idea-plugin>')
+    z.writestr('META-INF/pluginIcon.svg', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" rx="5" fill="#3574f0"/></svg>')
+    z.writestr('webview/index.html', '<!doctype html><html><head><title>JCEFPad</title></head><body><h3 id="jcef-title">Authentic JCEF Plugin UI</h3><script src="./app.js"></script></body></html>')
+    z.writestr('webview/app.js', 'window.__JCEF_APP_READY__ = typeof window.cefQuery === "function";')
+`;
+      execFileSync('python3', ['-c', pyMakeJar, jarPath], { stdio: 'pipe' });
+      await apiCall('/api/plugins/install-file', 'POST', { path: jarPath });
+      fs.unlinkSync(jarPath);
+
+      // Reload UI so dynamic plugin rail picks up installed JCEF plugin
+      await mainWindow.webContents.reloadIgnoringCache();
+      await waitForSelector('[data-testid="ide-menubar"]', 10000);
+      await sleep(500);
+
+      await waitForSelector('[data-testid="right-rail-plugin-jb-com-demo-jcefpad"]', 6000);
+      await evalInPage(`document.querySelector('[data-testid="right-rail-plugin-jb-com-demo-jcefpad"]').click()`);
+      await waitForSelector('[data-testid="plugin-toolwindow-host"]', 5000);
+      await waitForSelector('[data-testid="plugin-jcef-iframe"]', 5000);
+      await sleep(450);
+
+      const jcefIframeOk = await evalInPage(`(() => {
+        const fr = document.querySelector('[data-testid="plugin-jcef-iframe"]');
+        if (!fr) return { ok: false, reason: 'no iframe' };
+        const doc = fr.contentDocument;
+        const win = fr.contentWindow;
+        return {
+          ok: Boolean(doc && doc.getElementById('jcef-title') && win && typeof win.cefQuery === 'function' && win.__JCEF_APP_READY__),
+          title: doc?.getElementById('jcef-title')?.textContent || '',
+          hasCefQuery: Boolean(win && typeof win.cefQuery === 'function'),
+        };
+      })()`);
+      assert(jcefIframeOk.ok, `JCEF iframe bridge verification failed: ${JSON.stringify(jcefIframeOk)}`);
+
+      // Activate 1:1 JoyCode Tool Window via AI menu & verify Agent/Plan/Ask, multi-session, @ and /
+      await openMenuAction('ai', 'activate-joycode');
+      await waitForSelector('[data-testid="joycode-toolwindow"]', 6000);
+      await waitForSelector('[data-testid="joycode-mode-agent"]', 4000);
+      await waitForSelector('[data-testid="joycode-mode-plan"]', 4000);
+      await waitForSelector('[data-testid="joycode-mode-ask"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="joycode-mode-plan"]').click()`);
+      await evalInPage(`document.querySelector('[data-testid="joycode-new-session"]').click()`);
+      await sleep(150);
+      const jcBody = await evalInPage(`document.querySelector('[data-testid="joycode-toolwindow"]').innerText`);
+      assert(jcBody.includes('任务 #2') && jcBody.includes('Plan'), `Expected JoyCode parallel session & Plan mode, got: ${jcBody.slice(0, 260)}`);
+
+      // Clean up synthetic demo plugin
+      await apiCall('/api/jetbrains/plugins?id=' + encodeURIComponent('jb-com-demo-jcefpad'), 'DELETE');
+    });
+
+    await step('TC-168', 'PyCharm Pro Interactive Python Console & SciView Variable Explorer', async () => {
+      await openMenuAction('tools', 'toggle-pyconsole');
+      await waitForSelector('[data-testid="python-console-panel"]', 6000);
+      await evalInPage(`(() => {
+        const ta = document.querySelector('[data-testid="python-console-input"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+        setter.call(ta, 'total = 6 * 7\\nrecords = [{"user": "alice", "score": 99}]\\ntotal');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await evalInPage(`document.querySelector('[data-testid="python-console-run-btn"]').click()`);
+      await sleep(700);
+
+      const pyCheck = await evalInPage(`(() => ({
+        panel: document.querySelector('[data-testid="python-console-panel"]')?.innerText || '',
+        vars: document.querySelector('[data-testid="sciview-var-list"]')?.innerText || '',
+      }))()`);
+      assert(pyCheck.panel.includes('42'), `Expected Python Console result 42, got: ${pyCheck.panel.slice(0, 300)}`);
+      assert(pyCheck.vars.includes('total') && pyCheck.vars.includes('records'), `Expected SciView variables total & records, got: ${pyCheck.vars}`);
+    });
+
+    await step('TC-169', 'PyCharm Pro Native Jupyter Notebook (.ipynb) Visual Editor & Cell Execution', async () => {
+      const nbContent = JSON.stringify({
+        cells: [
+          { cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: ['print("JUPYTER_CELL_OK_" + str(100 + 23))\n'] },
+        ],
+        metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' } },
+        nbformat: 4,
+        nbformat_minor: 5,
+      }, null, 2);
+      await apiCall('/api/fs/write', 'POST', { path: 'analysis_e2e.ipynb', content: nbContent });
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="project-refresh-btn"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="project-refresh-btn"]').click()`);
+      await waitForSelector('[data-tree-rel="analysis_e2e.ipynb"]', 5000);
+      await evalInPage(`document.querySelector('[data-tree-rel="analysis_e2e.ipynb"]').click()`);
+      await waitForSelector('[data-testid="notebook-editor"]', 6000);
+      await waitForSelector('[data-testid="nb-run-cell-0"]', 4000);
+      await evalInPage(`document.querySelector('[data-testid="nb-run-cell-0"]').click()`);
+      await waitForSelector('[data-testid="nb-cell-output-0"]', 6000);
+      const nbOut = await evalInPage(`document.querySelector('[data-testid="nb-cell-output-0"]').innerText`);
+      assert(nbOut.includes('JUPYTER_CELL_OK_123'), `Expected Jupyter cell stdout JUPYTER_CELL_OK_123, got: ${nbOut}`);
+    });
+
+    await step('TC-170', 'PyCharm Visual Test Runner + WebStorm npm Tab + Status Bar Interpreter Switcher', async () => {
+      await apiCall('/api/fs/write', 'POST', {
+        path: 'test_e2e_pro.py',
+        content: [
+          'import sys',
+          'import os',
+          'import random',
+          '',
+          'def test_sum_ok():',
+          '    assert 2 + 3 == 5',
+          '',
+          'def test_intent_fail():',
+          '    assert 1 == 2',
+          '',
+          'if __name__ == "__main__":',
+          '    print(os.getcwd(), sys.version)',
+          '',
+        ].join('\n'),
+      });
+      await apiCall('/api/fs/write', 'POST', {
+        path: 'package.json',
+        content: JSON.stringify({
+          name: 'webstorm-demo',
+          version: '1.0.0',
+          scripts: { dev: 'vite', build: 'vite build', test: 'vitest run' },
+          dependencies: { react: '^18.3.0' },
+          devDependencies: { typescript: '^5.6.0', vitest: '^2.0.0' },
+        }, null, 2),
+      });
+
+      // 1. Visual Test Runner
+      await openMenuAction('tools', 'toggle-tests');
+      await waitForSelector('[data-testid="test-runner-panel"]', 6000);
+      await evalInPage(`document.querySelector('[data-testid="test-runner-run-all"]').click()`);
+      await sleep(900);
+      const testPanelText = await evalInPage(`document.querySelector('[data-testid="test-runner-panel"]').innerText`);
+      assert(
+        testPanelText.includes('test_sum_ok') &&
+        testPanelText.includes('test_intent_fail') &&
+        /Passed \([1-9]\d*\)/.test(testPanelText) &&
+        /Failed \([1-9]\d*\)/.test(testPanelText),
+        `Expected Visual Test Runner to show passed & failed cases, got: ${testPanelText.slice(0, 350)}`
+      );
+
+      // 2. WebStorm npm Tab in Toolchain panel
+      await evalInPage(`(() => {
+        const btn = document.querySelector('[data-testid="right-rail-toolchain-btn"]');
+        if (btn && !btn.classList.contains('active')) btn.click();
+      })()`);
+      await waitForSelector('[data-testid="toolchain-tab-npm"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="toolchain-tab-npm"]').click()`);
+      await waitForSelector('[data-testid="webstorm-npm-panel"]', 5000);
+      let npmText = '';
+      for (let i = 0; i < 15; i++) {
+        npmText = await evalInPage(`document.querySelector('[data-testid="webstorm-npm-panel"]')?.innerText || ''`);
+        if (npmText.includes('webstorm-demo')) break;
+        await sleep(150);
+      }
+      assert(npmText.includes('webstorm-demo') && npmText.includes('React') && npmText.includes('vite build'),
+        `Expected WebStorm npm panel to display scripts & React badge, got: ${npmText.slice(0, 300)}`);
+
+      // 3. PyCharm Status Bar Interpreter Quick-Switcher Popover
+      const hasPyStatus = await evalInPage(`Boolean(document.querySelector('[data-testid="status-python-interpreter"]'))`);
+      if (hasPyStatus) {
+        await evalInPage(`document.querySelector('[data-testid="status-python-interpreter"]').click()`);
+        await waitForSelector('[data-testid="python-interpreter-popover"]', 4000);
+        const popText = await evalInPage(`document.querySelector('[data-testid="python-interpreter-popover"]').innerText`);
+        assert(popText.includes('PyCharm Python Interpreters'), `Unexpected interpreter popover text: ${popText}`);
+        await pressEscape();
+      }
+    });
+
+    await step('TC-171', 'JetBrains Editor Code Context Menu, Alt+Enter Quick-Fix, Generate & Clickable ▶ Gutter Run', async () => {
+      // Open test_e2e_pro.py from Project Tree
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="project-refresh-btn"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="project-refresh-btn"]').click()`);
+      await waitForSelector('[data-tree-rel="test_e2e_pro.py"]', 5000);
+      await evalInPage(`document.querySelector('[data-tree-rel="test_e2e_pro.py"]').click()`);
+      await waitForSelector('.monaco-editor', 6000);
+      let hasPlayGlyph = 0;
+      for (let i = 0; i < 15; i++) {
+        hasPlayGlyph = await evalInPage(`document.querySelectorAll('.mb-gutter-run-play').length`);
+        if (hasPlayGlyph >= 1) break;
+        await sleep(150);
+      }
+      assert(hasPlayGlyph >= 1, `Expected >=1 green ▶ gutter run icon in Python test file, got ${hasPlayGlyph}`);
+
+      // Right-click inside Monaco code view-lines -> authentic JetBrains Editor Code Context Menu!
+      await evalInPage(`(() => {
+        const lineEl = document.querySelector('.monaco-editor .view-lines .view-line');
+        if (!lineEl) throw new Error('Monaco view-line not found');
+        const r = lineEl.getBoundingClientRect();
+        lineEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 8 }));
+      })()`);
+      await waitForSelector('[data-testid="editor-context-menu"]', 4000);
+
+      const edCtxCheck = await evalInPage(`(() => {
+        const m = document.querySelector('[data-testid="editor-context-menu"]');
+        const r = m.getBoundingClientRect();
+        const needed = ['editor-ctx-quick-fixes', 'editor-ctx-goto', 'editor-ctx-refactor', 'editor-ctx-generate', 'editor-ctx-git', 'editor-ctx-ai', 'editor-ctx-py-console'];
+        return {
+          missing: needed.filter((id) => !document.querySelector('[data-testid="' + id + '"]')),
+          inBounds: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth + 2 && r.bottom <= window.innerHeight + 2,
+          rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, vw: window.innerWidth, vh: window.innerHeight },
+        };
+      })()`);
+      assert(edCtxCheck.missing.length === 0, `Missing JetBrains editor context items: ${edCtxCheck.missing.join(', ')}`);
+      assert(edCtxCheck.inBounds, `Editor context menu clipped outside viewport: ${JSON.stringify(edCtxCheck.rect)}`);
+
+      // Click Show Context Actions (Alt+Enter) -> verify floating Quick-Fix popup opens
+      await evalInPage(`document.querySelector('[data-testid="editor-ctx-quick-fixes"]').click()`);
+      await waitForSelector('[data-testid="editor-quickfix-popup"]', 4000);
+      await sleep(300);
+      const qfText = await evalInPage(`document.querySelector('[data-testid="editor-quickfix-popup"]').innerText`);
+      assert(qfText.includes('Optimize Imports') || qfText.includes('AI / JoyCode'), `Unexpected quick-fix popup content: ${qfText}`);
+      await pressEscape();
+    });
+
+    await step('TC-172', 'Universal JetBrains Context Menus — Tab Pin/Close Left-Right, Breadcrumbs, Empty Tree & Terminal', async () => {
+      // 1. Tab Context Menu: Pin Tab + Close Left/Right + Reopen Closed
+      await evalInPage(`(() => {
+        const tab = document.querySelector('[data-testid="editor-tab-item"]');
+        if (!tab) throw new Error('No editor tab open');
+        const r = tab.getBoundingClientRect();
+        tab.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 10 }));
+      })()`);
+      await waitForSelector('[data-testid="tab-context-menu"]', 4000);
+      await waitForSelector('[data-testid="tab-ctx-pin"]', 3000);
+      await waitForSelector('[data-testid="tab-ctx-close-left"]', 3000);
+      await waitForSelector('[data-testid="tab-ctx-close-right"]', 3000);
+      await waitForSelector('[data-testid="tab-ctx-reopen"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="tab-ctx-pin"]').click()`);
+      await sleep(150);
+      const hasPinned = await evalInPage(`Boolean(document.querySelector('.tab-item.pinned'))`);
+      assert(hasPinned, 'Expected Pin Tab to add .tab-item.pinned');
+
+      // 2. Breadcrumb Context Menu
+      await evalInPage(`(() => {
+        const seg = document.querySelector('[data-testid="breadcrumb-seg"]');
+        if (!seg) throw new Error('Breadcrumb segment not found');
+        const r = seg.getBoundingClientRect();
+        seg.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 8, clientY: r.top + 8 }));
+      })()`);
+      await waitForSelector('[data-testid="breadcrumb-context-menu"]', 4000);
+      await pressEscape();
+
+      // 3. Project Tree Empty Area Context Menu
+      await evalInPage(`(() => {
+        const body = document.querySelector('[data-testid="project-tree-body"]');
+        if (!body) throw new Error('project-tree-body not found');
+        const r = body.getBoundingClientRect();
+        body.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.bottom - 20 }));
+      })()`);
+      await waitForSelector('[data-testid="project-empty-context-menu"]', 4000);
+      await pressEscape();
+
+      // 4. Terminal Right-Click Context Menu
+      await openMenuAction('tools', 'toggle-terminal');
+      await waitForSelector('[data-testid="terminal-xterm-host"]', 6000);
+      await sleep(300);
+      await evalInPage(`(() => {
+        const host = document.querySelector('[data-testid="terminal-xterm-host"]');
+        const r = host.getBoundingClientRect();
+        host.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 40, clientY: r.top + 30 }));
+      })()`);
+      await waitForSelector('[data-testid="terminal-context-menu"]', 4000);
+      await waitForSelector('[data-testid="term-ctx-copy"]', 3000);
+      await waitForSelector('[data-testid="term-ctx-clear"]', 3000);
+      await pressEscape();
+
+      // Clean up temporary files created in TC-169 / TC-170
+      await apiCall('/api/fs/delete', 'POST', { path: 'analysis_e2e.ipynb' }).catch(() => {});
+      await apiCall('/api/fs/delete', 'POST', { path: 'test_e2e_pro.py' }).catch(() => {});
+      await apiCall('/api/fs/delete', 'POST', { path: 'package.json' }).catch(() => {});
     });
   } finally {
     await mockMySQL.close().catch(() => {});

@@ -239,6 +239,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   const [filter, setFilter] = useState('');
   const [clipboardNode, setClipboardNode] = useState<{ mode: 'cut' | 'copy'; node: FileNode } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; flipLeft: boolean; flipUp: boolean; node: FileNode } | null>(null);
+  const [emptyCtxMenu, setEmptyCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [createModal, setCreateModal] = useState<{ open: boolean; isDir: boolean; baseDir: string }>({
     open: false,
     isDir: false,
@@ -367,13 +368,13 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   }, [projectModel]);
 
   useEffect(() => {
-    const close = () => setCtxMenu(null);
+    const close = () => { setCtxMenu(null); setEmptyCtxMenu(null); };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setCtxMenu(null);
+      if (e.key === 'Escape') { setCtxMenu(null); setEmptyCtxMenu(null); }
     };
     const onGlobalClose = (ev: Event) => {
       const src = (ev as CustomEvent)?.detail?.source;
-      if (src !== 'tree') setCtxMenu(null);
+      if (src !== 'tree') { setCtxMenu(null); setEmptyCtxMenu(null); }
     };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
@@ -386,10 +387,10 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   }, []);
 
   useEffect(() => {
-    if (ctxMenu) {
+    if (ctxMenu || emptyCtxMenu) {
       window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'tree' } }));
     }
-  }, [ctxMenu]);
+  }, [ctxMenu, emptyCtxMenu]);
 
   const loadRoot = async (clearExpandedCache = false) => {
     if (!workspaceRoot) {
@@ -508,10 +509,10 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     setCreateModal({ open: true, isDir, baseDir: targetDirOf(targetNode) });
   };
 
-  // JetBrains-style Quick Typed New (Java Class/Interface/Enum/Record, Python File/Package, TS/TSX/Vue/HTML/HTTP/SQL)
+  // JetBrains-style Quick Typed New (Java Class/Interface/Enum/Record, Python File/Package/Jupyter, TS/TSX/Vue/HTML/CSS/HTTP/SQL)
   const handleQuickNewTemplate = async (
-    kind: 'java-class' | 'java-interface' | 'java-enum' | 'java-record' | 'py-file' | 'py-pkg' | 'ts-file' | 'tsx-comp' | 'vue-sfc' | 'html' | 'http' | 'sql' | 'package',
-    targetNode: FileNode
+    kind: 'java-class' | 'java-interface' | 'java-enum' | 'java-record' | 'py-file' | 'py-pkg' | 'ipynb' | 'ts-file' | 'tsx-comp' | 'vue-sfc' | 'html' | 'css' | 'http' | 'sql' | 'package',
+    targetNode: FileNode | null
   ) => {
     const baseDir = targetDirOf(targetNode);
     const meta: Record<string, { title: string; placeholder: string; ext?: string }> = {
@@ -521,10 +522,12 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
       'java-record': { title: 'New Java Record', placeholder: 'OrderDTO', ext: '.java' },
       'py-file': { title: 'New Python File', placeholder: 'service.py', ext: '.py' },
       'py-pkg': { title: 'New Python Package', placeholder: 'analytics' },
+      ipynb: { title: 'New Jupyter Notebook', placeholder: 'analysis.ipynb', ext: '.ipynb' },
       'ts-file': { title: 'New TypeScript File', placeholder: 'utils.ts', ext: '.ts' },
       'tsx-comp': { title: 'New React TSX Component', placeholder: 'OrderCard', ext: '.tsx' },
       'vue-sfc': { title: 'New Vue Component', placeholder: 'OrderView', ext: '.vue' },
       html: { title: 'New HTML File', placeholder: 'index.html', ext: '.html' },
+      css: { title: 'New Stylesheet (CSS / SCSS)', placeholder: 'styles.css', ext: '.css' },
       http: { title: 'New HTTP Request', placeholder: 'api.http', ext: '.http' },
       sql: { title: 'New SQL File', placeholder: 'migration.sql', ext: '.sql' },
       package: { title: 'New Package / Directory', placeholder: 'com.example.service' },
@@ -532,7 +535,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     const m = meta[kind];
     const raw = await showPrompt({
       title: m.title,
-      message: `在 "${targetNode.relPath || targetNode.name}" 下新建：`,
+      message: `在 "${targetNode?.relPath || targetNode?.name || workspaceRoot}" 下新建：`,
       placeholder: m.placeholder,
       confirmText: '创建',
     });
@@ -588,6 +591,17 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         case 'py-file':
           content = `"""${className} module."""\n\n\ndef main() -> None:\n    pass\n\n\nif __name__ == "__main__":\n    main()\n`;
           break;
+        case 'ipynb':
+          content = JSON.stringify({
+            cells: [
+              { cell_type: 'markdown', metadata: {}, source: [`# ${className}\n`] },
+              { cell_type: 'code', execution_count: null, metadata: {}, outputs: [], source: ['print("Hello from MASTERBRAIN Jupyter!")\n'] },
+            ],
+            metadata: { kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' } },
+            nbformat: 4,
+            nbformat_minor: 5,
+          }, null, 2) + '\n';
+          break;
         case 'ts-file':
           content = `export function ${className.replace(/[^a-zA-Z0-9_]/g, '_')}() {\n  \n}\n`;
           break;
@@ -599,6 +613,9 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
           break;
         case 'html':
           content = `<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="UTF-8" />\n  <title>${className}</title>\n</head>\n<body>\n  <h1>${className}</h1>\n</body>\n</html>\n`;
+          break;
+        case 'css':
+          content = `/* ${className} */\n:root {\n  --accent: #3b7cf6;\n}\n`;
           break;
         case 'http':
           content = `### ${className}\nGET http://127.0.0.1:8080/api/health\nAccept: application/json\n`;
@@ -1003,7 +1020,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
           <button className="btn btn-ghost btn-sm" title={showHidden ? 'Hide Dotfiles' : 'Show Dotfiles'} onClick={() => setShowHidden(!showHidden)}>
             {showHidden ? <Eye size={13} /> : <EyeOff size={13} />}
           </button>
-          <button className="btn btn-ghost btn-sm" title="Refresh" onClick={() => loadRoot(true)}><RefreshCw size={13} /></button>
+          <button className="btn btn-ghost btn-sm" data-testid="project-refresh-btn" title="Refresh" onClick={() => loadRoot(true)}><RefreshCw size={13} /></button>
         </div>
       </div>
 
@@ -1071,7 +1088,24 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         />
       </div>
 
-      <div className="panel-body" style={{ padding: '4px 0' }}>
+      <div
+        className="panel-body"
+        data-testid="project-tree-body"
+        style={{ padding: '4px 0' }}
+        onContextMenu={(e) => {
+          if ((e.target as HTMLElement)?.closest?.('.tree-row')) return;
+          if (!workspaceRoot) return;
+          e.preventDefault();
+          e.stopPropagation();
+          setCtxMenu(null);
+          const mw = 230;
+          const mh = 290;
+          setEmptyCtxMenu({
+            x: Math.max(8, Math.min(e.clientX, window.innerWidth - mw - 8)),
+            y: Math.max(8, Math.min(e.clientY, window.innerHeight - mh - 8)),
+          });
+        }}
+      >
         {!workspaceRoot ? (
           <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 8, color: 'var(--text-secondary)', fontSize: 12 }}>
             <div style={{ lineHeight: 1.5 }}>
@@ -1171,6 +1205,9 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
               <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('py-pkg', n); }}>
                 <span>Python Package...</span><span className="mono" style={{ fontSize: 10, color: '#5ec7d6' }}>Pkg</span>
               </div>
+              <div className="ctx-item" data-testid="ctx-new-ipynb" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('ipynb', n); }}>
+                <span>Jupyter Notebook (.ipynb)...</span><span className="mono" style={{ fontSize: 10, color: '#fb923c' }}>NB</span>
+              </div>
               <div className="ctx-sep" />
               <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('ts-file', n); }}>
                 <span>TypeScript File (.ts)...</span><span className="mono" style={{ fontSize: 10, color: '#6ea1ff' }}>TS</span>
@@ -1183,6 +1220,9 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
               </div>
               <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('html', n); }}>
                 <span>HTML File (.html)...</span><span className="mono" style={{ fontSize: 10, color: '#fb923c' }}>&lt;&gt;</span>
+              </div>
+              <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleQuickNewTemplate('css', n); }}>
+                <span>Stylesheet (.css / .scss)...</span><span className="mono" style={{ fontSize: 10, color: '#a78bfa' }}>CSS</span>
               </div>
               <div className="ctx-sep" />
               <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleCreate(false, n); }}>
@@ -1576,6 +1616,9 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                 <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'test-resources'); }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBResourcesIcon isTest /> Test Resources Root</span>
                 </div>
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'templates'); }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBPlainFolderIcon color="#a78bfa" fill="rgba(167,139,250,0.18)" /> Template Folder (PyCharm)</span>
+                </div>
                 <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); handleMarkDirectory(n, 'excluded'); }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><JBPlainFolderIcon color="#c27834" fill="rgba(194,120,52,0.16)" /> Excluded</span>
                 </div>
@@ -1587,7 +1630,30 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
             </div>
           )}
 
-          {/* 9. Maven / npm ▸ (Contextual Build Actions) */}
+          {/* 9. Maven / Python / npm ▸ (Contextual Build & Runtime Actions) */}
+          {(ctxNode.extension === 'py' || ctxNode.name === 'pyproject.toml' || ctxNode.name === 'requirements.txt') && onRunCommand && (
+            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-python" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
+              <div className="ctx-item">
+                <span>Python (PyCharm)</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                {ctxNode.extension === 'py' && (
+                  <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand(`Python · ${n.name}`, 'python3', [n.path], parentDirOf(n.path)); }}>
+                    <span>▶ Run '{ctxNode.name}'</span>
+                  </div>
+                )}
+                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand(`Pytest · ${n.name}`, 'python3', ['-m', 'pytest', '-vv', n.path], workspaceRoot); }}>
+                  <span>▶ Run Pytest on Target</span>
+                </div>
+                {ctxNode.name === 'requirements.txt' && (
+                  <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand('pip install -r requirements.txt', 'python3', ['-m', 'pip', 'install', '-r', n.path], workspaceRoot); }}>
+                    <span>Install requirements.txt</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           {ctxIsMaven && onRunCommand && (
             <div className="ctx-submenu-wrap" data-testid="ctx-submenu-maven" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
               <div className="ctx-item">
@@ -1679,6 +1745,47 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
             <span>Delete...</span><span className="kbd">⌫</span>
           </div>
           <div className="ctx-item" onClick={() => { setCtxMenu(null); loadRoot(true); onRefreshGit(); }}>
+            <span>Reload from Disk</span>
+          </div>
+        </div>
+      )}
+
+      {/* JetBrains Empty Project Tree Right-Click Menu */}
+      {emptyCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="project-empty-context-menu"
+          style={{ left: emptyCtxMenu.x, top: emptyCtxMenu.y, minWidth: 220 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); handleCreate(false, null); }}>
+            <span>New File...</span>
+          </div>
+          <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); handleCreate(true, null); }}>
+            <span>New Directory...</span>
+          </div>
+          <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); handleQuickNewTemplate('py-file', null); }}>
+            <span>New Python File (.py)...</span>
+          </div>
+          <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); handleQuickNewTemplate('ipynb', null); }}>
+            <span>New Jupyter Notebook (.ipynb)...</span>
+          </div>
+          <div className="ctx-sep" />
+          {onFindInDir && (
+            <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); onFindInDir('', false); }}>
+              <span>Find in Files...</span><span className="kbd">{fmtShortcut('⌘⇧F')}</span>
+            </div>
+          )}
+          {onOpenTerminalInDir && workspaceRoot && (
+            <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); onOpenTerminalInDir(workspaceRoot, 'Terminal'); }}>
+              <span>Open Embedded Terminal Here</span>
+            </div>
+          )}
+          <div className="ctx-sep" />
+          <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); setExpanded({}); }}>
+            <span>Collapse All</span>
+          </div>
+          <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); loadRoot(true); onRefreshGit(); }}>
             <span>Reload from Disk</span>
           </div>
         </div>

@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -1168,5 +1170,321 @@ INSERT INTO users (email, price, status, created_at) VALUES ('a@example.com', 12
 			t.Fatalf("expected applied patch to restore v = 99, got %q (err=%v)", string(b), err)
 		}
 		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/discard", map[string]interface{}{"paths": []string{"modA", ".gitignore"}}, tok), nil)
+	})
+
+	t.Run("TC241_JetBrainsJCEFPluginHostAndJoyCodeRuntime", func(t *testing.T) {
+		// Create a real synthetic JetBrains JCEF plugin JAR containing plugin.xml, pluginIcon.svg & webview/index.html + app.js
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		addZip := func(name, content string) {
+			w, err := zw.Create(name)
+			if err != nil {
+				t.Fatalf("zip create %s: %v", name, err)
+			}
+			_, _ = w.Write([]byte(content))
+		}
+		addZip("META-INF/plugin.xml", `<idea-plugin><id>com.test.jcefjoy</id><name>JCEFJoy</name><version>2.3.1</version><extensions defaultExtensionNs="com.intellij"><toolWindow id="JCEFJoy" anchor="right"/></extensions><actions><action id="JCEFJoy.Ask" text="Ask JCEFJoy"/></actions></idea-plugin>`)
+		addZip("META-INF/pluginIcon.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect width="24" height="24" fill="#3574f0"/></svg>`)
+		addZip("webview/index.html", `<!doctype html><html><head><title>JCEFJoy</title></head><body><h1>Hello JCEF</h1><script src="./app.js"></script></body></html>`)
+		addZip("webview/app.js", `console.log('jcef ready');`)
+		if err := zw.Close(); err != nil {
+			t.Fatalf("zip close: %v", err)
+		}
+		jarFile := filepath.Join(t.TempDir(), "jcefjoy.jar")
+		if err := os.WriteFile(jarFile, buf.Bytes(), 0o644); err != nil {
+			t.Fatalf("write jar: %v", err)
+		}
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/plugins/install-file", map[string]string{"path": jarFile}, tok), nil)
+
+		var plugins []struct {
+			ID           string `json:"id"`
+			Name         string `json:"name"`
+			HasWebView   bool   `json:"hasWebView"`
+			WebViewEntry string `json:"webViewEntry"`
+			IconDataURL  string `json:"iconDataUrl"`
+			ToolWindows  []struct {
+				ID     string `json:"id"`
+				Anchor string `json:"anchor"`
+			} `json:"toolWindows"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/jetbrains/plugins", nil, tok), &plugins)
+		const expectedPluginID = "jb-com-test-jcefjoy"
+		var webEntry string
+		found := false
+		for _, p := range plugins {
+			if p.ID == expectedPluginID {
+				found = true
+				webEntry = p.WebViewEntry
+				if !p.HasWebView || !strings.Contains(p.WebViewEntry, "index.html") {
+					t.Fatalf("expected extracted webview bundle, got %+v", p)
+				}
+				if !strings.HasPrefix(p.IconDataURL, "data:image/svg+xml;base64,") {
+					t.Fatalf("expected extracted SVG iconDataUrl, got %q", p.IconDataURL)
+				}
+				if len(p.ToolWindows) == 0 || p.ToolWindows[0].Anchor != "right" {
+					t.Fatalf("expected parsed right toolWindow, got %+v", p.ToolWindows)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected installed %s plugin in list: %+v", expectedPluginID, plugins)
+		}
+
+		// Serve index.html via /plugin-webview/<token>/<id>/<entry> and assert JCEF bridge injection
+		rr := reqJSON(t, h, http.MethodGet, "/plugin-webview/"+tok+"/"+expectedPluginID+"/"+webEntry, nil, "")
+		if rr.Code != 200 || !strings.Contains(rr.Body.String(), "window.cefQuery") || !strings.Contains(rr.Body.String(), "window.jbCefBridge") {
+			t.Fatalf("expected injected JCEF bridge HTML (200), got %d: %s", rr.Code, rr.Body.String())
+		}
+		// Serve relative JS asset
+		rrJS := reqJSON(t, h, http.MethodGet, "/plugin-webview/"+tok+"/"+expectedPluginID+"/webview/app.js", nil, "")
+		if rrJS.Code != 200 || !strings.Contains(rrJS.Body.String(), "jcef ready") {
+			t.Fatalf("expected app.js asset, got %d: %s", rrJS.Code, rrJS.Body.String())
+		}
+		// Block encoded path traversal strictly (403) and reject bad token (401)
+		rrTrav := reqJSON(t, h, http.MethodGet, "/plugin-webview/"+tok+"/"+expectedPluginID+"/%2e%2e/%2e%2e/etc/passwd", nil, "")
+		if rrTrav.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for encoded path traversal, got %d", rrTrav.Code)
+		}
+		rrBadTok := reqJSON(t, h, http.MethodGet, "/plugin-webview/wrong-token/"+expectedPluginID+"/"+webEntry, nil, "")
+		if rrBadTok.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for bad webview token, got %d", rrBadTok.Code)
+		}
+		// JCEF RPC bridge
+		var rpcResp map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/plugins/jcef-rpc", map[string]any{
+			"pluginId": expectedPluginID, "method": "getWorkspace",
+		}, tok), &rpcResp)
+		if rpcResp["ok"] != true || rpcResp["root"] == "" {
+			t.Fatalf("unexpected jcef-rpc getWorkspace: %#v", rpcResp)
+		}
+		// 1-click JoyCode activation
+		var jcResp struct {
+			OK     bool `json:"ok"`
+			Plugin struct {
+				ID          string `json:"id"`
+				UIAdapter   string `json:"uiAdapter"`
+				ToolWindows []any  `json:"toolWindows"`
+			} `json:"plugin"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/plugins/activate-joycode", map[string]any{}, tok), &jcResp)
+		if !jcResp.OK || jcResp.Plugin.ID == "" || len(jcResp.Plugin.ToolWindows) == 0 {
+			t.Fatalf("expected activated JoyCode plugin with ToolWindow, got %+v", jcResp)
+		}
+	})
+
+	t.Run("TC242_PyCharmProConsoleSciViewAndJupyterNotebook", func(t *testing.T) {
+		// 1. Execute Python statements & inspect SciView variables + table preview
+		var exec1 struct {
+			OK        bool   `json:"ok"`
+			Result    string `json:"result"`
+			Variables []struct {
+				Name      string     `json:"name"`
+				Type      string     `json:"type"`
+				Preview   string     `json:"preview"`
+				IsTable   bool       `json:"isTable"`
+				TableCols []string   `json:"tableCols"`
+				TableRows [][]string `json:"tableRows"`
+			} `json:"variables"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/python/console/exec", map[string]any{
+			"code": `x = 21 * 2
+rows = [{"name": "alice", "score": 98}, {"name": "bob", "score": 87}]
+x`,
+		}, tok), &exec1)
+		if !exec1.OK || exec1.Result != "42" {
+			t.Fatalf("expected Python console result 42, got %+v", exec1)
+		}
+		foundX, foundTable := false, false
+		for _, v := range exec1.Variables {
+			if v.Name == "x" && v.Type == "int" && v.Preview == "42" {
+				foundX = true
+			}
+			if v.Name == "rows" && v.IsTable && len(v.TableCols) == 2 && len(v.TableRows) == 2 {
+				foundTable = true
+			}
+		}
+		if !foundX || !foundTable {
+			t.Fatalf("expected SciView vars x & table rows, got %+v", exec1.Variables)
+		}
+
+		// 2. Verify persistent state across calls
+		var exec2 struct {
+			OK     bool   `json:"ok"`
+			Result string `json:"result"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/python/console/exec", map[string]any{
+			"code": "x + 8",
+		}, tok), &exec2)
+		if !exec2.OK || exec2.Result != "50" {
+			t.Fatalf("expected persistent REPL state x+8 == 50, got %+v", exec2)
+		}
+
+		// 3. Reset clears namespace
+		var rst struct {
+			OK        bool  `json:"ok"`
+			Variables []any `json:"variables"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/python/console/reset", map[string]any{}, tok), &rst)
+		if !rst.OK || len(rst.Variables) != 0 {
+			t.Fatalf("expected empty variables after reset, got %+v", rst)
+		}
+
+		// 4. Native Jupyter Notebook (.ipynb) save -> read -> cell exec round-trip
+		nbPath := filepath.Join(gitRepo, "demo_pro.ipynb")
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/python/notebook/save", map[string]any{
+			"path": nbPath,
+			"cells": []map[string]any{
+				{"id": "c1", "cell_type": "code", "source": "print('NB_RUN_OK', 7 * 9)", "outputs": []any{}},
+			},
+		}, tok), nil)
+		var nbRead struct {
+			Cells []struct {
+				ID     string `json:"id"`
+				Source string `json:"source"`
+			} `json:"cells"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/python/notebook/read?path="+url.QueryEscape(nbPath), nil, tok), &nbRead)
+		if len(nbRead.Cells) != 1 || !strings.Contains(nbRead.Cells[0].Source, "NB_RUN_OK") {
+			t.Fatalf("unexpected notebook read: %+v", nbRead)
+		}
+		var cellOut struct {
+			OK      bool             `json:"ok"`
+			Outputs []map[string]any `json:"outputs"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/python/notebook/exec", map[string]any{
+			"path": nbPath, "code": nbRead.Cells[0].Source,
+		}, tok), &cellOut)
+		if !cellOut.OK || len(cellOut.Outputs) == 0 || !strings.Contains(fmt.Sprintf("%v", cellOut.Outputs[0]["text"]), "NB_RUN_OK 63") {
+			t.Fatalf("unexpected notebook exec output: %+v", cellOut)
+		}
+		_ = os.Remove(nbPath)
+	})
+
+	t.Run("TC243_VisualTestRunnerAndWebStormNodeInspector", func(t *testing.T) {
+		pyTestFile := filepath.Join(gitRepo, "test_math_pro.py")
+		pyCode := "import sys\nimport os\nimport random\n\ndef test_add_ok():\n    assert 2 + 2 == 4\n\ndef test_fail_demo():\n    assert 1 == 2\n\nif __name__ == '__main__':\n    print(os.getcwd(), sys.version)\n"
+		if err := os.WriteFile(pyTestFile, []byte(pyCode), 0o644); err != nil {
+			t.Fatalf("write test_math_pro.py: %v", err)
+		}
+		pkgFile := filepath.Join(gitRepo, "package.json")
+		pkgJSON := `{"name":"mb-web","version":"1.0.0","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"react":"^18.3.0"},"devDependencies":{"typescript":"^5.6.0","vitest":"^2.0.0"}}`
+		if err := os.WriteFile(pkgFile, []byte(pkgJSON), 0o644); err != nil {
+			t.Fatalf("write package.json: %v", err)
+		}
+		defer func() {
+			_ = os.Remove(pyTestFile)
+			_ = os.Remove(pkgFile)
+		}()
+
+		// WebStorm Node/npm inspector
+		var nodes []struct {
+			Name          string            `json:"name"`
+			Framework     string            `json:"framework"`
+			HasTypeScript bool              `json:"hasTypeScript"`
+			HasVitest     bool              `json:"hasVitest"`
+			Scripts       map[string]string `json:"scripts"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/node/inspect", nil, tok), &nodes)
+		if len(nodes) == 0 || nodes[0].Framework != "React" || !nodes[0].HasTypeScript || nodes[0].Scripts["dev"] != "vite" {
+			t.Fatalf("unexpected node inspect result: %+v", nodes)
+		}
+
+		// Visual Test Discovery + Run
+		var discovered []struct {
+			Name      string `json:"name"`
+			Framework string `json:"framework"`
+			Line      int    `json:"line"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/tests/discover?file="+url.QueryEscape(pyTestFile), nil, tok), &discovered)
+		if len(discovered) != 2 || discovered[0].Name != "test_add_ok" || discovered[1].Name != "test_fail_demo" {
+			t.Fatalf("unexpected discovered tests: %+v", discovered)
+		}
+		var runRep struct {
+			Passed int `json:"passed"`
+			Failed int `json:"failed"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/tests/run", map[string]any{
+			"framework": "pytest", "targetFile": pyTestFile,
+		}, tok), &runRep)
+		if runRep.Passed != 1 || runRep.Failed != 1 {
+			t.Fatalf("expected 1 passed and 1 failed python test, got %+v", runRep)
+		}
+	})
+
+	t.Run("TC244_MultiLanguageCodeActionsAndGutterRunTargets", func(t *testing.T) {
+		// 1. Optimize Imports (Python: remove unused random, sort os before sys)
+		var optRes struct {
+			OK           bool   `json:"ok"`
+			Content      string `json:"content"`
+			RemovedCount int    `json:"removedCount"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/code-action", map[string]any{
+			"action":   "optimize-imports",
+			"language": "python",
+			"content":  "import sys\nimport random\nimport os\n\nprint(os.name, sys.platform)\n",
+		}, tok), &optRes)
+		if !optRes.OK || optRes.RemovedCount != 1 || strings.Contains(optRes.Content, "random") || strings.Index(optRes.Content, "import os") > strings.Index(optRes.Content, "import sys") {
+			t.Fatalf("unexpected optimize-imports result: %+v", optRes)
+		}
+
+		// 2. Generate Code (Python docstring + Java getters/setters)
+		var genPy struct {
+			OK      bool   `json:"ok"`
+			Content string `json:"content"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/code-action", map[string]any{
+			"action": "generate", "language": "python", "line": 1, "kind": "docstring",
+			"content": "def compute(alpha, beta):\n    return alpha + beta\n",
+		}, tok), &genPy)
+		if !genPy.OK || !strings.Contains(genPy.Content, "Args:") || !strings.Contains(genPy.Content, "alpha:") {
+			t.Fatalf("unexpected python docstring generation: %+v", genPy)
+		}
+		var genJava struct {
+			OK      bool   `json:"ok"`
+			Content string `json:"content"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/code-action", map[string]any{
+			"action": "generate", "language": "java", "line": 2, "kind": "getters-setters",
+			"content": "public class Item {\n    private String title;\n}\n",
+		}, tok), &genJava)
+		if !genJava.OK || !strings.Contains(genJava.Content, "getTitle()") || !strings.Contains(genJava.Content, "setTitle(") {
+			t.Fatalf("unexpected java getters/setters generation: %+v", genJava)
+		}
+
+		// 3. Alt+Enter Quick Fixes (missing stdlib import json)
+		var qfRes struct {
+			OK    bool `json:"ok"`
+			Fixes []struct {
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			} `json:"fixes"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/code-action", map[string]any{
+			"action": "quick-fixes", "language": "python", "line": 1,
+			"content": "out = json.dumps({'a': 1})\n",
+		}, tok), &qfRes)
+		hasAutoImport := false
+		for _, fx := range qfRes.Fixes {
+			if fx.ID == "import-json" {
+				hasAutoImport = true
+			}
+		}
+		if !hasAutoImport {
+			t.Fatalf("expected import-json quick fix, got %+v", qfRes.Fixes)
+		}
+
+		// 4. Clickable Gutter Run Targets
+		pyRunFile := filepath.Join(gitRepo, "run_gutter_test.py")
+		_ = os.WriteFile(pyRunFile, []byte("def test_alpha():\n    pass\n\nif __name__ == '__main__':\n    test_alpha()\n"), 0o644)
+		defer os.Remove(pyRunFile)
+		var gutterRuns []struct {
+			Line int    `json:"line"`
+			Kind string `json:"kind"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/symbols/gutter-run?path="+url.QueryEscape(pyRunFile), nil, tok), &gutterRuns)
+		if len(gutterRuns) != 2 || gutterRuns[0].Line != 1 || gutterRuns[1].Line != 4 {
+			t.Fatalf("expected 2 gutter run targets (L1 test, L4 main), got %+v", gutterRuns)
+		}
 	})
 }

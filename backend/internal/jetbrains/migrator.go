@@ -826,6 +826,7 @@ func (m *Manager) migrateJetBrains(req MigrationRequest, rep *MigrationReport) e
 				}
 				pm, themes, tpls := inspectJetBrainsPluginJars(e.Name(), jarPaths)
 				if pm != nil {
+					m.EnrichPluginRuntimeAssets(pm, full, jarPaths)
 					for _, t := range themes {
 						_ = m.SaveTheme(&t)
 						rep.ImportedThemes = append(rep.ImportedThemes, t)
@@ -1584,6 +1585,7 @@ func (m *Manager) installJetBrainsPluginArchive(filename string, rawData []byte,
 		}
 		return nil, errors.New("归档内未找到 META-INF/plugin.xml 或有效的插件清单")
 	}
+	m.EnrichPluginRuntimeAssets(pm, tmpDir, jars)
 	for _, t := range themes {
 		_ = m.SaveTheme(&t)
 		rep.ImportedThemes = append(rep.ImportedThemes, t)
@@ -1595,7 +1597,11 @@ func (m *Manager) installJetBrainsPluginArchive(filename string, rawData []byte,
 	if saved, err := m.SavePluginManifest(*pm); err == nil {
 		rep.ImportedPlugins = append(rep.ImportedPlugins, *saved)
 	}
-	rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已安装 JetBrains 插件 %s (%s) — 主题 %d 套 / 模板 %d 条", pm.Name, pm.Version, len(rep.ImportedThemes), rep.TemplatesAdded))
+	wvNote := ""
+	if pm.HasWebView {
+		wvNote = " · 已提取原版 JCEF 前端界面"
+	}
+	rep.SummaryItems = append(rep.SummaryItems, fmt.Sprintf("已安装 JetBrains 插件 %s (%s) — 工具窗口 %d 个 / 主题 %d 套 / 模板 %d 条%s", pm.Name, pm.Version, len(pm.ToolWindows), len(rep.ImportedThemes), rep.TemplatesAdded, wvNote))
 	return rep, nil
 }
 

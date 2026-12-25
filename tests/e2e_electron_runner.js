@@ -1696,7 +1696,12 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       await waitForSelector('[data-testid="db-view-structure-tab"]', 5000);
       await evalInPage(`document.querySelector('[data-testid="db-view-structure-tab"]').click()`);
       await waitForSelector('[data-testid="db-structure-view"]', 4000);
-      const stText = await evalInPage(`document.querySelector('[data-testid="db-structure-view"]')?.innerText || ''`);
+      let stText = '';
+      for (let i = 0; i < 20; i++) {
+        stText = await evalInPage(`document.querySelector('[data-testid="db-structure-view"]')?.innerText || ''`);
+        if (stText.includes('idx_items_sku') && stText.includes('sku')) break;
+        await sleep(150);
+      }
       if (!stText.includes('idx_items_sku') || !stText.includes('sku')) {
         throw new Error(`Expected idx_items_sku index & sku column in Structure view, got: ${stText}`);
       }

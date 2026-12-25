@@ -18,6 +18,8 @@ interface PluginsHttpPanelProps {
   onOpenFolder?: (dir: string) => void;
   onOpenMigrate?: (tab?: 'auto' | 'manual' | 'marketplace') => void;
   onMigrated?: (res: { report: any; state: any }) => void;
+  onPluginsChanged?: () => void;
+  onOpenPluginToolWindow?: (pluginId: string) => void;
 }
 
 export const PluginsHttpPanel: React.FC<PluginsHttpPanelProps> = ({
@@ -32,6 +34,8 @@ export const PluginsHttpPanel: React.FC<PluginsHttpPanelProps> = ({
   onOpenFolder,
   onOpenMigrate,
   onMigrated,
+  onPluginsChanged,
+  onOpenPluginToolWindow,
 }) => {
   const [tab, setTab] = useState<'plugins' | 'doctor' | 'http' | 'devtools'>(initialTab || 'plugins');
   const [plugins, setPlugins] = useState<any[]>([]);
@@ -94,11 +98,27 @@ Accept: application/json
       }
       onMigrated?.(res);
       await loadPlugins();
+      onPluginsChanged?.();
       setImportMsg(res.report?.summaryItems?.[0] || `已成功导入 ${file.name}`);
     } catch (err: any) {
       setImportMsg(`导入失败: ${err.message}`);
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const activateJoyCode = async () => {
+    setImportMsg('正在挂载 JoyCode 独立侧栏工具窗口...');
+    try {
+      const res = await api<any>('/api/plugins/activate-joycode', { method: 'POST', body: '{}' });
+      await loadPlugins();
+      onPluginsChanged?.();
+      if (res.plugin?.id) {
+        onOpenPluginToolWindow?.(res.plugin.id);
+      }
+      setImportMsg(res.plugin?.hasWebView ? '已提取并挂载 JoyCode 原版 JCEF 前端！' : '已挂载 JoyCode 独立侧栏工作台！');
+    } catch (err: any) {
+      setImportMsg(`挂载失败: ${err.message}`);
     }
   };
 
@@ -123,7 +143,8 @@ Accept: application/json
 
   const compatBadge = (status?: string) => {
     switch (status) {
-      case 'native-built-in': return { label: '原生接管', cls: 'pill-green' };
+      case 'jcef-webview': return { label: '原版 JCEF 前端', cls: 'pill-green' };
+      case 'native-built-in': return { label: '原生侧栏窗口', cls: 'pill-green' };
       case 'theme-active': return { label: '主题生效', cls: 'pill-blue' };
       case 'snippets-active': return { label: '片段生效', cls: 'pill-blue' };
       case 'language-active': return { label: '语言生效', cls: 'pill-blue' };
@@ -148,14 +169,14 @@ Accept: application/json
       <div className="panel-body" style={{ padding: 10 }}>
         {tab === 'plugins' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {/* Flagship 1-Click Migration & Marketplace Card */}
+            {/* Flagship 1-Click Migration, JoyCode Host & Marketplace Card */}
             <div style={{
               border: '1px solid var(--border-strong)', borderRadius: 9, padding: 10,
               background: 'linear-gradient(155deg, rgba(59,124,246,0.1) 0%, rgba(79,192,207,0.04) 100%)',
               display: 'flex', flexDirection: 'column', gap: 7,
             }}>
               <div style={{ fontWeight: 600, fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Layers size={13} color="var(--accent-text)" /> IDE 配置与插件迁移
+                <Layers size={13} color="var(--accent-text)" /> IDE 配置与插件宿主
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button className="btn btn-primary btn-sm" style={{ flex: 1 }} onClick={() => onOpenMigrate?.('auto')}>
@@ -165,6 +186,14 @@ Accept: application/json
                   <Package size={11.5} color="var(--cyan)" /> 插件市场
                 </button>
               </div>
+              <button
+                className="btn btn-sm"
+                data-testid="activate-joycode-btn"
+                style={{ justifyContent: 'center', borderColor: 'rgba(255,107,74,0.45)', background: 'rgba(255,107,74,0.1)', color: '#ff8a6b' }}
+                onClick={activateJoyCode}
+              >
+                挂载 JoyCode 独立侧栏（含 JCEF 原版界面提取）
+              </button>
             </div>
 
             {/* JetBrains .idea/ */}
@@ -235,7 +264,7 @@ Accept: application/json
             {/* Universal Package & Theme Importer */}
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 9, background: 'var(--bg-panel-alt)' }}>
               <div style={{ fontWeight: 600, fontSize: 12, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Palette size={13} color="var(--cyan)" /> 离线安装插件 / 主题
+                <Palette size={13} color="var(--cyan)" /> 离线安装插件 / 主题（自动提取 JCEF WebView）
               </div>
               <label className="btn btn-primary btn-sm" style={{ display: 'inline-flex' }}>
                 <Upload size={12} /> 选择 .vsix / .jar / .zip / .epf
@@ -259,17 +288,32 @@ Accept: application/json
               </div>
               {plugins.map((p) => {
                 const badge = compatBadge(p.compatStatus);
+                const canOpenToolWin = !!(p.hasWebView || p.uiAdapter || (p.toolWindows && p.toolWindows.length > 0));
                 return (
                   <div key={p.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 7, padding: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border)', borderRadius: 7, marginBottom: 5 }}>
+                    {p.iconDataUrl && (
+                      <img src={p.iconDataUrl} alt="" style={{ width: 18, height: 18, borderRadius: 4, flexShrink: 0, marginTop: 2 }} />
+                    )}
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', marginBottom: 2 }}>
                         <span style={{ fontWeight: 600, fontSize: 12 }}>{p.name}</span>
                         {p.sourceIde && <span className={`pill ${p.sourceIde === 'jetbrains' ? 'pill-orange' : p.sourceIde === 'vscode' || p.sourceIde === 'open-vsx' ? 'pill-blue' : ''}`}>{p.sourceIde}</span>}
                         {p.compatStatus && <span className={`pill ${badge.cls}`}>{badge.label}</span>}
+                        {p.toolWindows?.length > 0 && <span className="pill">工具窗口</span>}
                       </div>
                       <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
                         {p.compatNote || p.description}
                       </div>
+                      {canOpenToolWin && p.enabled && onOpenPluginToolWindow && (
+                        <button
+                          className="btn btn-primary btn-sm"
+                          style={{ marginTop: 5, padding: '2px 8px', fontSize: 11 }}
+                          data-testid={`open-plugin-window-${p.id}`}
+                          onClick={() => onOpenPluginToolWindow(p.id)}
+                        >
+                          打开插件窗口
+                        </button>
+                      )}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                       <input
@@ -278,6 +322,7 @@ Accept: application/json
                         onChange={async (e) => {
                           await api('/api/jetbrains/plugins', { method: 'POST', body: JSON.stringify({ id: p.id, enabled: e.target.checked }) });
                           loadPlugins();
+                          onPluginsChanged?.();
                         }}
                       />
                       {p.id !== 'jetlite-devtools' && (
@@ -288,6 +333,7 @@ Accept: application/json
                           onClick={async () => {
                             await api(`/api/jetbrains/plugins?id=${encodeURIComponent(p.id)}`, { method: 'DELETE' });
                             loadPlugins();
+                            onPluginsChanged?.();
                           }}
                         >
                           <Trash2 size={11} color="var(--text-muted)" />

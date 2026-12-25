@@ -19,7 +19,7 @@
 [**📥 下载与安装**](#%E4%B8%80%E5%A6%82%E4%BD%95%E4%B8%8B%E8%BD%BD%E4%B8%8E%E5%AE%89%E8%A3%85-download--install) ·
 [**🛠️ 从源码编译**](#%E4%BA%8C%E5%A6%82%E4%BD%95%E4%BB%8E%E6%BA%90%E7%A0%81%E7%BC%96%E8%AF%91%E6%9C%AC%E5%9C%B0%E8%BF%90%E8%A1%8C%E4%B8%8E%E6%89%93%E5%8C%85-build-from-source) ·
 [**📖 详细使用教程**](#%E4%B8%89%E6%A0%B8%E5%BF%83%E5%8A%9F%E8%83%BD%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97-usage-guide) ·
-[**⌨️ 快捷键速查**](#10-%E5%B8%B8%E7%94%A8%E5%BF%AB%E6%8D%B7%E9%94%AE%E9%80%9F%E6%9F%A5%E8%A1%A8-intellij--pycharm-%E5%85%BC%E5%AE%B9) ·
+[**⌨️ 快捷键速查**](#11-%E5%B8%B8%E7%94%A8%E5%BF%AB%E6%8D%B7%E9%94%AE%E9%80%9F%E6%9F%A5%E8%A1%A8-intellij--pycharm--webstorm-%E5%85%BC%E5%AE%B9) ·
 [**📜 MIT 开源协议**](./LICENSE)
 
 </div>
@@ -348,12 +348,22 @@ cd backend && go test -race -v ./...
   - **双向交互联动**：编辑器与预览区支持同步滚动（`Sync`）、双击预览段落精准定位源码行、在预览区直接点击 `- [ ]` 任务复选框反向勾选修改 Markdown 源码，代码块内置一键复制与 `sql` / `bash` / `http` 一键运行按钮。
   - **零依赖离线 Mermaid 矢量图引擎**：原生离线将 ` ```mermaid ` 代码块（`flowchart TD/LR`、`graph`、`sequenceDiagram`）实时渲染为高清矢量 SVG 架构图。
 
-### 10. 常用快捷键速查表 (IntelliJ / PyCharm 兼容)
+### 10. JetBrains JCEF 原生插件宿主、1:1 JoyCode 工具窗口、PyCharm Pro & 全域右键菜单对齐
+- **JetBrains JCEF 插件前端原貌还原 + 1:1 JoyCode 工具窗口**：导入或安装 `.jar` / `.zip` JetBrains 插件时自动解析 `META-INF/plugin.xml`（`<toolWindow>`、`<actions>`、`pluginIcon.svg`）并提取插件内置 JCEF/WebView 前端包，在右侧活动栏动态挂载原版图标，以受令牌保护的本地沙箱（`/plugin-webview/<token>/<pluginId>/`）原汁原味渲染插件自身 UI 并注入 `window.cefQuery` / `window.jbCefBridge` / `window.acquireVsCodeApi` 双向桥接。内置 **1:1 复刻京东 JoyCode 工具窗口**（`AI → 打开 JoyCode 工具窗口`），完整支持 `Agent / Plan / Ask` 三模式、多会话并行任务标签、`@` 精准上下文引用、`/` 斜杠命令、Plan 审批与可视化 Diff 卡片。
+- **PyCharm Pro + WebStorm 全栈深度融合**：
+  - **Python Console & SciView 变量检视器**：底部持久化交互式 Python REPL + 右侧 SciView 变量表、DataFrame/字典列表二维表格弹窗与 Matplotlib 图像内联捕获；支持在编辑器选中代码右键 `Execute Selection in Python Console`。
+  - **原生 Jupyter Notebook (`.ipynb`) 编辑器**：打开 `.ipynb` 自动进入单元格可视化编辑与实时执行视图（支持 Code/Markdown 单元格增删重排、逐格运行与 Run All）。
+  - **可视化测试运行器 (`Tests`) & 行号绿色 `▶` 一键运行**：支持 Pytest / Unittest / Go Test / Vitest / Jest 自动发现、通过/失败树状过滤与失败堆栈定位；编辑器装订区对 `main()`、`@Test`、`def test_*`、`it()` 显示可点击绿色 `▶` 图标。
+  - **状态栏 PyCharm 解释器快切 + Conda/Poetry/Pyenv/venv 管理 + WebStorm `npm` 面板**：底部状态栏点击 Python 解释器即时弹出切换器（支持一键创建 `.venv` 与 `pip` 包管理）；右侧构建工具新增 WebStorm `npm` 标签页（一键执行 `package.json` 脚本、自动识别 React/Vue/Next/Vite/NestJS 框架与依赖）。
+- **全域 JetBrains 右键菜单与多语言智能动作 (`Alt+Enter` / `Generate`)**：完整对齐 IntelliJ IDEA / PyCharm / WebStorm 所有区域的原生右键菜单 —— **代码编辑区**（`Show Context Actions` / `Go To ▸` / `Refactor ▸` / `Generate...` / `Optimize Imports` / `Git ▸` / `AI / JoyCode ▸` / `Execute in Python Console`）、**编辑器行号区**（`Annotate with Git Blame` / 断点）、**标签页栏**（`Pin/Unpin Tab` / `Close Left/Right` / `Reopen Closed` / `Git` / `Local History`）、**面包屑栏**、**工程树及空白区**（含 `Jupyter Notebook`、`Python ▸`）、**内置终端**、**运行控制台**、**问题面板**与 **Git Log 提交行**。
+
+### 11. 常用快捷键速查表 (IntelliJ / PyCharm / WebStorm 兼容)
 
 | 功能操作 | Windows / Linux 快捷键 | macOS 快捷键 |
 | :--- | :--- | :--- |
 | **随处搜索 (Search Everywhere：类/文件/符号/操作)** | `Double Shift`（连按两次 Shift） | `Double Shift` |
 | **打开设置中心 (Maven / JDK / Python / Git)** | `Ctrl + Alt + S` 或 `Ctrl + ,` | `⌘ + ,` 或 `⌘ + ⌥ + S` |
+| **快速修复 / 上下文智能动作 (Show Context Actions)** | `Alt + Enter` | `⌥ + Enter` |
 | **编辑器内联 AI 改写 / 生成代码** | `Ctrl + I` | `⌘ + I` |
 | **切换右侧 AI Studio 面板** | `Ctrl + Shift + I` | `⌘ + ⇧ + I` |
 | **按文件名快速跳转 (Go to File)** | `Ctrl + Shift + N` 或 `Ctrl + P` | `⌘ + ⇧ + O` 或 `⌘ + P` |
@@ -361,7 +371,7 @@ cd backend && go test -race -v ./...
 | **命令面板 (Find Action)** | `Ctrl + Shift + P` / `Ctrl + Shift + A` | `⌘ + ⇧ + P` / `⌘ + ⇧ + A` |
 | **当前文件结构大纲 (File Structure)** | `Ctrl + F12` | `⌘ + F12` |
 | **最近打开的文件与工具窗口** | `Ctrl + E` | `⌘ + E` |
-| **跳转到定义 / 查找引用** | `Ctrl + Click` 或 `F12` / `Alt + F7` | `⌘ + Click` 或 `F12` / `⌥ + F7` |
+| **跳转到定义 / 跳转到实现 / 查找引用** | `Ctrl + Click` / `Ctrl + Alt + B` / `Alt + F7` | `⌘ + Click` / `⌘ + ⌥ + B` / `⌥ + F7` |
 | **跨文件安全重命名重构 (Rename Symbol)** | `Shift + F6` | `⇧ + F6` |
 | **全局文件内容搜索与替换** | `Ctrl + Shift + F` | `⌘ + ⇧ + F` |
 | **返回上次编辑位置** | `Ctrl + Shift + Backspace` | `⌘ + ⇧ + Delete` |
@@ -378,30 +388,31 @@ cd backend && go test -race -v ./...
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                     MASTERBRAIN Desktop / UltraLite                     │
-│  • 深色原生无白边沉浸式顶栏 + 按需懒加载代码分包 (首屏入口 JS 仅 233 KB) │
-│  • Monaco / XTerm / Beyond Compare / Database 仅在打开对应视图时按需加载 │
+│  • 深色原生无白边沉浸式顶栏 + 按需懒加载代码分包 (首屏入口 JS 仅 ~219 KB) │
+│  • Monaco / XTerm / Jupyter / JCEF Host / Database 按需异步加载          │
 │  • 单渲染进程 + 网络/存储服务进程内合并 + 状态栏一键 V8 GC 内存裁剪       │
 └───────────────────────────────────┬─────────────────────────────────────┘
                                     │ Local Loopback HTTP / WebSocket + Token
 ┌───────────────────────────────────▼─────────────────────────────────────┐
 │               MASTERBRAIN Native Core (Pure Go, CGO_ENABLED=0)          │
 │  • 实测常驻活跃内存仅 ~3.8–18 MB (48 MiB 软上限 + GC 50% 积极回收)       │
-│  • 多核并发符号索引 / 全局正则搜索 / 跨文件重命名引擎                     │
+│  • 多核并发符号索引 / 全局正则搜索 / 跨文件重命名 / 智能代码动作引擎     │
+│  • JCEF 插件运行时宿主 + Python Console/SciView/Jupyter + 测试发现运行器 │
 │  • Git 引擎 + 行级 Blame + 三路冲突解析 + Win32 ConPTY / Unix PTY 终端   │
-│  • 纯 Go MySQL / PostgreSQL / SQLite 数据库驱动 + AI SSE 流式网关       │
+│  • 纯 Go MySQL / PostgreSQL / SQLite / Redis / ES 驱动 + AI SSE 网关     │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 五、持续演进的自动化回归测试体系 (150+ Micro-Feature Regression Matrix)
+## 五、持续演进的自动化回归测试体系 (170+ Micro-Feature Regression Matrix)
 
-本项目维护一套覆盖 **150+ 细粒度功能点与易用性断言** 的五层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
+本项目维护一套覆盖 **170+ 细粒度功能点与易用性断言** 的五层自动化质量门禁（详见 [`tests/REGRESSION_CATALOG.md`](./tests/REGRESSION_CATALOG.md)）：
 1. **静态与卫生门禁 (`TC-001`、`TC-005`、`TC-006`)**：杜绝原生阻塞弹窗（`window.prompt / confirm / alert`）、拦截冗余噪声文案回潮、拦截硬编码密钥。
-2. **TypeScript 与懒加载分包门禁 (`TC-002`、`TC-003`)**：严格校验首屏入口 JS 体积（`< 480 KB`）与 Monaco/XTerm 按需异步拆分。
+2. **TypeScript 与懒加载分包门禁 (`TC-002`、`TC-003`)**：严格校验首屏入口 JS 体积（`< 480 KB`，当前仅 `~219 KB`）与 Monaco/XTerm/Jupyter/JCEF 按需异步拆分。
 3. **四端交叉编译门禁 (`TC-004`)**：每次构建自动校验 `windows/amd64`（含 Win32 ConPTY）、`darwin/arm64`、`darwin/amd64`、`linux/amd64` 零警告通过。
-4. **Go `-race` 全接口与真实 TCP MySQL v10 协议回归测试**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go) + [`micro_feature_matrix_test.go`](./backend/internal/server/micro_feature_matrix_test.go)）：内置纯 Go MySQL Protocol v10 模拟服务端，覆盖特殊字符密码 DSN、SSH 隧道、DB 探测、表设计器、可视化 `EXPLAIN`、ER 图、服务监控/`KILL`、多语句多结果集、手动事务、Dump/Import、Mock 数据生成、Git 目录操作/Remotes/Tags/`.gitignore`/Revision 对比/Patch/分支/Stash/三路冲突合并、Beyond Compare 与 AI 多文件回滚。
-5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测（`87/87` 全量场景）**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js) + [`tests/e2e_micro_feature_suite.js`](./tests/e2e_micro_feature_suite.js)）：内置 Node TCP MySQL v10 协议服务端，真实启动桌面窗口模拟点击校验 UI 像素级对齐、无溢出、无杂乱描述、完整 IntelliJ Git 目录右键与弹窗工作流、全部 MySQL/DataGrip 进阶工作流与 `<100MB` 私有内存占用。
+4. **Go `-race` 全接口与真实 TCP MySQL v10 协议回归测试（含 `44/44` 微功能矩阵）**（[`regression_suite_test.go`](./backend/internal/server/regression_suite_test.go) + [`micro_feature_matrix_test.go`](./backend/internal/server/micro_feature_matrix_test.go)）：内置纯 Go MySQL Protocol v10 模拟服务端，覆盖 JetBrains JCEF 插件运行时宿主与 JoyCode 激活、PyCharm Pro Python Console/SciView/Jupyter/Visual Test Runner/venv、WebStorm `npm` 探测、多语言 Code Actions & `▶` Gutter Run、特殊字符密码 DSN、SSH 隧道、表设计器、可视化 `EXPLAIN`、ER 图、服务监控/`KILL`、Git 目录操作/Remotes/Tags/`.gitignore`/Revision 对比/Patch/三路冲突合并、Beyond Compare 与 AI 多文件回滚。
+5. **真实桌面端 Electron E2E 与 `<100MB` 内存实测（`93/93` 全量场景）**（[`tests/e2e_electron_runner.js`](./tests/e2e_electron_runner.js) + [`tests/e2e_micro_feature_suite.js`](./tests/e2e_micro_feature_suite.js)）：内置 Node TCP MySQL v10 协议服务端，真实启动桌面窗口模拟点击校验 JetBrains JCEF iframe 与 `window.cefQuery` 桥接、1:1 JoyCode 面板、PyCharm Python Console/SciView/Jupyter/Test Runner/解释器快切、WebStorm `npm` 面板、全域 JetBrains 右键菜单（编辑器代码区/行号/标签页/面包屑/工程树空白区/终端）、完整 Git 工作流、MySQL/DataGrip 进阶工作流与 `<100MB` 私有内存占用。
 
 ---
 

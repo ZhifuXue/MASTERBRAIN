@@ -51,20 +51,45 @@ type LiveTemplate struct {
 	Template    string `json:"template"`
 }
 
+type PluginToolWindow struct {
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Anchor      string `json:"anchor"` // "right", "left", "bottom"
+	IconPath    string `json:"iconPath,omitempty"`
+	IconDataURL string `json:"iconDataUrl,omitempty"`
+	Secondary   bool   `json:"secondary,omitempty"`
+}
+
+type PluginAction struct {
+	ID          string `json:"id"`
+	Text        string `json:"text"`
+	Description string `json:"description,omitempty"`
+	Group       string `json:"group,omitempty"`
+	Shortcut    string `json:"shortcut,omitempty"`
+}
+
 type PluginManifest struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Version      string   `json:"version"`
-	Description  string   `json:"description"`
-	Author       string   `json:"author,omitempty"`
-	Kind         string   `json:"kind"` // "jetlite-js", "jetbrains-plugin", "vscode-extension", "eclipse-plugin", "jetbrains-theme-jar"
-	SourceIDE    string   `json:"sourceIde,omitempty"` // "jetbrains", "vscode", "eclipse", "open-vsx", "jb-marketplace", "jetlite"
-	CompatStatus string   `json:"compatStatus,omitempty"` // "native-built-in", "theme-active", "snippets-active", "language-active", "imported"
-	CompatNote   string   `json:"compatNote,omitempty"`
-	Capabilities []string `json:"capabilities,omitempty"`
-	Enabled      bool     `json:"enabled"`
-	EntryFile    string   `json:"entryFile,omitempty"`
-	InstallPath  string   `json:"installPath,omitempty"`
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	Version         string             `json:"version"`
+	Description     string             `json:"description"`
+	Author          string             `json:"author,omitempty"`
+	Kind            string             `json:"kind"` // "jetlite-js", "jetbrains-plugin", "vscode-extension", "eclipse-plugin", "jetbrains-theme-jar"
+	SourceIDE       string             `json:"sourceIde,omitempty"` // "jetbrains", "vscode", "eclipse", "open-vsx", "jb-marketplace", "jetlite"
+	CompatStatus    string             `json:"compatStatus,omitempty"` // "native-built-in", "jcef-webview", "theme-active", "snippets-active", "language-active", "imported"
+	CompatNote      string             `json:"compatNote,omitempty"`
+	Capabilities    []string           `json:"capabilities,omitempty"`
+	Enabled         bool               `json:"enabled"`
+	EntryFile       string             `json:"entryFile,omitempty"`
+	InstallPath     string             `json:"installPath,omitempty"`
+	IconDataURL     string             `json:"iconDataUrl,omitempty"`
+	ToolWindows     []PluginToolWindow `json:"toolWindows,omitempty"`
+	Actions         []PluginAction     `json:"actions,omitempty"`
+	HasWebView      bool               `json:"hasWebView,omitempty"`
+	WebViewEntry    string             `json:"webViewEntry,omitempty"`
+	WebViewDir      string             `json:"webViewDir,omitempty"`
+	SourcePluginDir string             `json:"sourcePluginDir,omitempty"`
+	UIAdapter       string             `json:"uiAdapter,omitempty"` // "jcef-webview", "joycode-native", "devhelper-native", "generic-toolwindow"
 }
 
 type HTTPRequestResult struct {

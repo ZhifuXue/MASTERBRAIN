@@ -10,6 +10,7 @@ interface TermTab {
   title: string;
   cmd?: string;
   clearNonce?: number;
+  actionSignal?: { kind: 'copy' | 'paste' | 'select-all' | 'ctrl-c'; nonce: number };
 }
 
 interface SingleTerminalProps {
@@ -17,6 +18,7 @@ interface SingleTerminalProps {
   workspaceRoot: string;
   active: boolean;
   theme?: string;
+  onContextMenu?: (e: React.MouseEvent, tabId: string) => void;
 }
 
 function xtermPalette(theme?: string) {
@@ -36,7 +38,7 @@ function xtermPalette(theme?: string) {
   };
 }
 
-const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, active, theme }) => {
+const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, active, theme, onContextMenu }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<XTerm | null>(null);
@@ -148,6 +150,28 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
   }, [tab.clearNonce]);
 
   useEffect(() => {
+    const act = tab.actionSignal;
+    if (!act || !termRef.current) return;
+    if (act.kind === 'copy') {
+      const sel = termRef.current.getSelection();
+      if (sel) navigator.clipboard?.writeText(sel).catch(() => {});
+    } else if (act.kind === 'select-all') {
+      termRef.current.selectAll();
+    } else if (act.kind === 'paste') {
+      navigator.clipboard?.readText().then((txt) => {
+        if (txt && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'input', data: txt }));
+        }
+      }).catch(() => {});
+    } else if (act.kind === 'ctrl-c') {
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'input', data: '\x03' }));
+      }
+    }
+    termRef.current.focus();
+  }, [tab.actionSignal?.nonce]);
+
+  useEffect(() => {
     if (active && fitRef.current) {
       setTimeout(() => {
         try {
@@ -162,7 +186,9 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
   return (
     <div
       ref={hostRef}
+      data-testid="terminal-xterm-host"
       onClick={() => termRef.current?.focus()}
+      onContextMenu={(e) => onContextMenu?.(e, tab.id)}
       onKeyDown={(e) => {
         if (!((e.ctrlKey || e.metaKey) && e.key === '`')) {
           e.stopPropagation();
@@ -185,6 +211,7 @@ interface TerminalPanelProps {
   externalLaunch?: { id: string; title: string; cmd: string } | null;
   onExternalHandled?: () => void;
   onClosePanel?: () => void;
+  onOpenPythonConsole?: () => void;
 }
 
 export const TerminalPanel: React.FC<TerminalPanelProps> = ({
@@ -193,9 +220,41 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   externalLaunch,
   onExternalHandled,
   onClosePanel,
+  onOpenPythonConsole,
 }) => {
   const [tabs, setTabs] = useState<TermTab[]>([{ id: 'term-1', title: 'Local' }]);
   const [activeId, setActiveId] = useState('term-1');
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCtxMenu(null); };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  const openTermCtx = (e: React.MouseEvent, tabId: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const mw = 220;
+    const mh = 260;
+    setCtxMenu({
+      x: Math.max(8, Math.min(e.clientX, window.innerWidth - mw - 8)),
+      y: Math.max(8, Math.min(e.clientY, window.innerHeight - mh - 8)),
+      tabId,
+    });
+  };
+
+  const triggerTabAction = (tabId: string, kind: 'copy' | 'paste' | 'select-all' | 'ctrl-c') => {
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, actionSignal: { kind, nonce: Date.now() } } : t)));
+  };
 
   const addTab = (title = 'Local', cmd?: string) => {
     const id = `term-${Date.now()}`;
@@ -219,9 +278,9 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
     }
   }, [tabs.length]);
 
-  const clearActiveTab = () => {
+  const clearTab = (id: string) => {
     setTabs((prev) =>
-      prev.map((t) => (t.id === activeId ? { ...t, clearNonce: (t.clearNonce || 0) + 1 } : t))
+      prev.map((t) => (t.id === id ? { ...t, clearNonce: (t.clearNonce || 0) + 1 } : t))
     );
   };
 
@@ -261,6 +320,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
             <div
               key={t.id}
               onClick={() => setActiveId(t.id)}
+              onContextMenu={(e) => openTermCtx(e, t.id)}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -275,7 +335,34 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
               }}
             >
               <Terminal size={11} />
-              <span>{t.title}</span>
+              {renamingId === t.id ? (
+                <input
+                  autoFocus
+                  className="input"
+                  style={{ width: 92, padding: '0 4px', height: 18, fontSize: 11 }}
+                  value={renameDraft}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={() => {
+                    if (renameDraft.trim()) {
+                      setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, title: renameDraft.trim() } : x)));
+                    }
+                    setRenamingId(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      if (renameDraft.trim()) {
+                        setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, title: renameDraft.trim() } : x)));
+                      }
+                      setRenamingId(null);
+                    } else if (e.key === 'Escape') {
+                      setRenamingId(null);
+                    }
+                  }}
+                />
+              ) : (
+                <span>{t.title}</span>
+              )}
               <span
                 role="button"
                 title="关闭并销毁此终端会话 (Delete Session)"
@@ -305,7 +392,7 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
         </div>
 
         <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-          <button className="btn btn-ghost btn-sm" onClick={clearActiveTab} title="清屏 (Clear Terminal)">
+          <button className="btn btn-ghost btn-sm" onClick={() => clearTab(activeId)} title="清屏 (Clear Terminal)">
             <Eraser size={12} /> 清屏
           </button>
           <button
@@ -342,9 +429,67 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       </div>
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         {tabs.map((t) => (
-          <SingleTerminal key={t.id} tab={t} workspaceRoot={workspaceRoot} active={t.id === activeId} theme={theme} />
+          <SingleTerminal
+            key={t.id}
+            tab={t}
+            workspaceRoot={workspaceRoot}
+            active={t.id === activeId}
+            theme={theme}
+            onContextMenu={openTermCtx}
+          />
         ))}
       </div>
+
+      {/* Authentic JetBrains Terminal Right-Click Context Menu */}
+      {ctxMenu && (
+        <div
+          className="context-menu"
+          data-testid="terminal-context-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y, minWidth: 215 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="ctx-item" data-testid="term-ctx-copy" onClick={() => { triggerTabAction(ctxMenu.tabId, 'copy'); setCtxMenu(null); }}>
+            <span>Copy</span><span className="kbd">⌘C</span>
+          </div>
+          <div className="ctx-item" data-testid="term-ctx-paste" onClick={() => { triggerTabAction(ctxMenu.tabId, 'paste'); setCtxMenu(null); }}>
+            <span>Paste</span><span className="kbd">⌘V</span>
+          </div>
+          <div className="ctx-item" onClick={() => { triggerTabAction(ctxMenu.tabId, 'select-all'); setCtxMenu(null); }}>
+            <span>Select All</span>
+          </div>
+          <div className="ctx-sep" />
+          <div className="ctx-item" data-testid="term-ctx-clear" onClick={() => { clearTab(ctxMenu.tabId); setCtxMenu(null); }}>
+            <span>Clear Buffer</span><span className="kbd">⌘K</span>
+          </div>
+          <div className="ctx-item" onClick={() => { triggerTabAction(ctxMenu.tabId, 'ctrl-c'); setCtxMenu(null); }}>
+            <span>Send Interrupt (Ctrl+C)</span>
+          </div>
+          <div className="ctx-sep" />
+          <div className="ctx-item" data-testid="term-ctx-new" onClick={() => { addTab(`Local (${tabs.length + 1})`); setCtxMenu(null); }}>
+            <span>New Session Tab</span>
+          </div>
+          {onOpenPythonConsole && (
+            <div className="ctx-item" onClick={() => { setCtxMenu(null); onOpenPythonConsole(); }}>
+              <span>Open Python Console (SciView)</span>
+            </div>
+          )}
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const target = tabs.find((x) => x.id === ctxMenu.tabId);
+              setRenameDraft(target?.title || 'Local');
+              setRenamingId(ctxMenu.tabId);
+              setCtxMenu(null);
+            }}
+          >
+            <span>Rename Session...</span>
+          </div>
+          <div className="ctx-sep" />
+          <div className="ctx-item danger" onClick={() => { closeTab(ctxMenu.tabId); setCtxMenu(null); }}>
+            <span>Close Session</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

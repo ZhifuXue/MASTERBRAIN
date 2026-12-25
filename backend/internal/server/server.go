@@ -36,13 +36,14 @@ type Server struct {
 	StartTime time.Time
 	StaticDir string
 
-	WS      *workspace.Manager
-	Git     *git.Engine
-	DB      *db.Manager
-	JB      *jetbrains.Manager
-	Run     *toolchain.RunnerManager
-	AI      *ai.Manager
-	Updater *updater.Manager
+	WS        *workspace.Manager
+	Git       *git.Engine
+	DB        *db.Manager
+	JB        *jetbrains.Manager
+	Run       *toolchain.RunnerManager
+	PyConsole *toolchain.PythonConsoleManager
+	AI        *ai.Manager
+	Updater   *updater.Manager
 
 	gitMu         sync.RWMutex
 	activeGitRepo string
@@ -89,6 +90,7 @@ func New(initialWorkspace, token, staticDir string) *Server {
 		DB:        db.NewManager(cfgDir),
 		JB:        jetbrains.NewManager(cfgDir),
 		Run:       toolchain.NewRunnerManager(cfgDir),
+		PyConsole: toolchain.NewPythonConsoleManager(),
 		AI:        ai.NewManager(cfgDir),
 		Updater:   updMgr,
 		upgrader: websocket.Upgrader{
@@ -138,7 +140,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/symbols/definition", s.handleSymbolsDefinition)
 	mux.HandleFunc("/api/symbols/implementations", s.handleSymbolsImplementations)
 	mux.HandleFunc("/api/symbols/gutter-nav", s.handleSymbolsGutterNav)
+	mux.HandleFunc("/api/symbols/gutter-run", s.handleSymbolsGutterRun)
 	mux.HandleFunc("/api/symbols/usages", s.handleSymbolsUsages)
+	mux.HandleFunc("/api/workspace/code-action", s.handleWorkspaceCodeAction)
 	mux.HandleFunc("/api/refactor/rename", s.handleRefactorRename)
 	mux.HandleFunc("/api/scratches", s.handleScratches)
 	mux.HandleFunc("/api/bookmarks", s.handleBookmarks)
@@ -220,13 +224,24 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/db/schema-summary", s.handleDBSchemaSummary)
 	mux.HandleFunc("/api/db/check-safety", s.handleDBCheckSafety)
 
-	// Maven, Gradle, Python, Run Configurations, Terminal PTY, LSP, Local Ports
+	// Maven, Gradle, Python Pro, WebStorm Node/npm, Test Runner, Run Configurations, Terminal PTY, LSP, Local Ports
 	mux.HandleFunc("/api/maven/inspect", s.handleMavenInspect)
 	mux.HandleFunc("/api/maven/settings", s.handleMavenSettings)
 	mux.HandleFunc("/api/maven/init-settings", s.handleMavenInitSettings)
 	mux.HandleFunc("/api/maven/sync-jetbrains", s.handleMavenSyncJetBrains)
 	mux.HandleFunc("/api/gradle/inspect", s.handleGradleInspect)
+	mux.HandleFunc("/api/node/inspect", s.handleNodeInspect)
 	mux.HandleFunc("/api/python/inspect", s.handlePythonInspect)
+	mux.HandleFunc("/api/python/venv/create", s.handlePythonVenvCreate)
+	mux.HandleFunc("/api/python/packages", s.handlePythonPackages)
+	mux.HandleFunc("/api/python/console/exec", s.handlePythonConsoleExec)
+	mux.HandleFunc("/api/python/console/vars", s.handlePythonConsoleVars)
+	mux.HandleFunc("/api/python/console/reset", s.handlePythonConsoleReset)
+	mux.HandleFunc("/api/python/notebook/read", s.handleNotebookRead)
+	mux.HandleFunc("/api/python/notebook/save", s.handleNotebookSave)
+	mux.HandleFunc("/api/python/notebook/exec", s.handleNotebookExec)
+	mux.HandleFunc("/api/tests/discover", s.handleTestsDiscover)
+	mux.HandleFunc("/api/tests/run", s.handleTestsRun)
 	mux.HandleFunc("/api/run/configs", s.handleRunConfigs)
 	mux.HandleFunc("/api/run/stream", s.handleRunStream)
 	mux.HandleFunc("/api/run/stop", s.handleRunStop)
@@ -239,11 +254,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ws/terminal", s.handleTerminalWS)
 	mux.HandleFunc("/ws/lsp", s.handleLSPWS)
 
-	// JetBrains + VS Code + Eclipse Unified Ecosystem Compatibility, 1-Click Migration & Marketplace
+	// JetBrains + VS Code + Eclipse Unified Ecosystem Compatibility, JCEF Plugin Host, 1-Click Migration & Marketplace
 	mux.HandleFunc("/api/ecosystem/inspect", s.handleEcosystemInspect)
 	mux.HandleFunc("/api/migrate/discover", s.handleMigrateDiscover)
 	mux.HandleFunc("/api/migrate/run", s.handleMigrateRun)
 	mux.HandleFunc("/api/plugins/install-file", s.handlePluginInstallFile)
+	mux.HandleFunc("/api/plugins/activate-joycode", s.handleActivateJoyCode)
+	mux.HandleFunc("/api/plugins/jcef-rpc", s.handlePluginJCEFRPC)
+	mux.HandleFunc("/api/plugins/webview/", s.handlePluginWebViewAPI)
+	mux.HandleFunc("/plugin-webview/", s.handlePluginWebViewPath)
 	mux.HandleFunc("/api/marketplace/search", s.handleMarketplaceSearch)
 	mux.HandleFunc("/api/marketplace/install", s.handleMarketplaceInstall)
 	mux.HandleFunc("/api/jetbrains/idea", s.handleJetBrainsIdea)

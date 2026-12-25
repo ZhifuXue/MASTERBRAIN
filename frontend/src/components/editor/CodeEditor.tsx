@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { initMonaco, monaco, monacoThemeForApp } from '../../editor/monacoSetup';
-import { DiagnosticItem, GitBlameLine, GutterNavItem, SymbolItem } from '../../types';
+import { DiagnosticItem, GitBlameLine, GutterNavItem, GutterRunItem, SymbolItem } from '../../types';
 import { fmtShortcut, isMacPlatform } from '../../utils/platform';
 import { InlineAiOverlay, InlineEditRange } from './InlineAiOverlay';
 
@@ -51,6 +51,15 @@ interface CodeEditorProps {
   onShowFileHistory?: () => void;
   onCompareFileRevision?: () => void;
   onScrollChange?: (fraction: number, topLine: number) => void;
+  onRunTarget?: (item: GutterRunItem) => void;
+  onExecuteInPythonConsole?: (code: string) => void;
+  onOpenLocalHistory?: () => void;
+  onRevealInProject?: () => void;
+  onRevealInOS?: () => void;
+  onToggleWordWrap?: () => void;
+  onToggleMinimap?: () => void;
+  onSendToJoyCode?: (prompt: string) => void;
+  onToast?: (msg: string) => void;
 }
 
 function formatRelativeAge(unixSec: number): string {
@@ -144,6 +153,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onShowFileHistory,
   onCompareFileRevision,
   onScrollChange,
+  onRunTarget,
+  onExecuteInPythonConsole,
+  onOpenLocalHistory,
+  onRevealInProject,
+  onRevealInOS,
+  onToggleWordWrap,
+  onToggleMinimap,
+  onSendToJoyCode,
+  onToast,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -151,21 +169,27 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const aiDecsRef = useRef<string[]>([]);
   const blameLineDecRef = useRef<string[]>([]);
   const gutterNavDecsRef = useRef<string[]>([]);
+  const gutterRunDecsRef = useRef<string[]>([]);
   const cmdHoverDecRef = useRef<string[]>([]);
   const jumpFlashDecRef = useRef<string[]>([]);
   const jumpFlashTimerRef = useRef<number | null>(null);
   const gutterNavRef = useRef<Map<number, GutterNavItem>>(new Map());
+  const gutterRunRef = useRef<Map<number, GutterRunItem>>(new Map());
   const [gutterNavItems, setGutterNavItems] = useState<GutterNavItem[]>([]);
+  const [gutterRunItems, setGutterRunItems] = useState<GutterRunItem[]>([]);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [inlineAiRange, setInlineAiRange] = useState<InlineEditRange>({ startLine: 1, endLine: 1, selectedText: '', isInsert: true });
 
-  // Line-click Git Blame popover & IntelliJ Gutter right-click context menu state
+  // Line-click Git Blame popover, Gutter menu, JetBrains Code Area menu, Quick-Fix & Generate popups
   const [cachedBlame, setCachedBlame] = useState<GitBlameLine[]>([]);
   const [blameLoading, setBlameLoading] = useState(false);
   const [blameError, setBlameError] = useState('');
   const [copiedHash, setCopiedHash] = useState(false);
   const [blamePopover, setBlamePopover] = useState<{ line: number; top: number; left: number } | null>(null);
   const [gutterCtxMenu, setGutterCtxMenu] = useState<{ line: number; x: number; y: number } | null>(null);
+  const [editorCtxMenu, setEditorCtxMenu] = useState<{ line: number; col: number; word: string; selectedText: string; x: number; y: number; flipLeft: boolean } | null>(null);
+  const [quickFixPopup, setQuickFixPopup] = useState<{ line: number; x: number; y: number; fixes: any[]; loading: boolean } | null>(null);
+  const [generatePopup, setGeneratePopup] = useState<{ line: number; x: number; y: number } | null>(null);
   const [blameScrollTop, setBlameScrollTop] = useState(0);
   const [blameLineHeight, setBlameLineHeight] = useState(20);
 
@@ -173,38 +197,54 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setCachedBlame(blameLines && blameLines.length > 0 ? blameLines : []);
     setBlamePopover(null);
     setGutterCtxMenu(null);
+    setEditorCtxMenu(null);
+    setQuickFixPopup(null);
+    setGeneratePopup(null);
     setBlameScrollTop(0);
     setBlameError('');
     gutterNavRef.current = new Map();
+    gutterRunRef.current = new Map();
     setGutterNavItems([]);
+    setGutterRunItems([]);
   }, [path]);
 
-  // Fetch IntelliJ-style ↓ (Implementations) / ↑ (Super) gutter navigation badges for code & MyBatis XML files
+  // Fetch IntelliJ-style ↓/↑ nav badges AND green ▶ clickable Gutter Run icons
   useEffect(() => {
     const cleanPath = (path || '').replace(/#split$/, '');
-    const supportedLangs = new Set(['java', 'kotlin', 'groovy', 'typescript', 'javascript', 'python', 'rust', 'go', 'xml']);
+    const supportedLangs = new Set(['java', 'kotlin', 'groovy', 'typescript', 'javascript', 'python', 'rust', 'go', 'xml', 'json']);
     if (!cleanPath || !supportedLangs.has((language || '').toLowerCase())) {
       gutterNavRef.current = new Map();
+      gutterRunRef.current = new Map();
       setGutterNavItems([]);
+      setGutterRunItems([]);
       return;
     }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
         const { api } = await import('../../api/client');
-        const items = await api<GutterNavItem[]>(`/api/symbols/gutter-nav?path=${encodeURIComponent(cleanPath)}`);
+        const [navItems, runItems] = await Promise.all([
+          api<GutterNavItem[]>(`/api/symbols/gutter-nav?path=${encodeURIComponent(cleanPath)}`).catch(() => []),
+          api<GutterRunItem[]>(`/api/symbols/gutter-run?path=${encodeURIComponent(cleanPath)}`).catch(() => []),
+        ]);
         if (cancelled) return;
-        const list = Array.isArray(items) ? items : [];
-        const map = new Map<number, GutterNavItem>();
-        for (const it of list) {
-          map.set(it.line, it);
-        }
-        gutterNavRef.current = map;
-        setGutterNavItems(list);
+        const navList = Array.isArray(navItems) ? navItems : [];
+        const navMap = new Map<number, GutterNavItem>();
+        for (const it of navList) navMap.set(it.line, it);
+        gutterNavRef.current = navMap;
+        setGutterNavItems(navList);
+
+        const runList = Array.isArray(runItems) ? runItems : [];
+        const runMap = new Map<number, GutterRunItem>();
+        for (const it of runList) runMap.set(it.line, it);
+        gutterRunRef.current = runMap;
+        setGutterRunItems(runList);
       } catch {
         if (!cancelled) {
           gutterNavRef.current = new Map();
+          gutterRunRef.current = new Map();
           setGutterNavItems([]);
+          setGutterRunItems([]);
         }
       }
     }, 60);
@@ -236,6 +276,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const fetchBlameForLine = async (lineNumber: number, topPx: number, leftPx: number) => {
     setGutterCtxMenu(null);
+    setEditorCtxMenu(null);
     setBlamePopover({ line: lineNumber, top: topPx, left: leftPx });
     setCopiedHash(false);
     setBlameError('');
@@ -255,12 +296,148 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   };
 
   const openGutterMenuAt = (lineNumber: number, clientX: number, clientY: number) => {
-    const menuW = 248;
-    const menuH = 224;
+    const menuW = 258;
+    const menuH = 290;
     const clampedX = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
     const clampedY = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
     setBlamePopover(null);
+    setEditorCtxMenu(null);
+    setQuickFixPopup(null);
+    setGeneratePopup(null);
     setGutterCtxMenu({ line: Math.max(1, lineNumber), x: clampedX, y: clampedY });
+  };
+
+  const openEditorCodeMenuAt = (line: number, col: number, word: string, selectedText: string, clientX: number, clientY: number) => {
+    const menuW = 264;
+    const menuH = 440;
+    const clampedX = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
+    const clampedY = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
+    const flipLeft = clampedX + menuW + 225 > window.innerWidth;
+    setBlamePopover(null);
+    setGutterCtxMenu(null);
+    setQuickFixPopup(null);
+    setGeneratePopup(null);
+    setEditorCtxMenu({ line, col, word, selectedText, x: clampedX, y: clampedY, flipLeft });
+  };
+
+  const runOptimizeImports = async () => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    try {
+      const { api } = await import('../../api/client');
+      const res = await api<any>('/api/workspace/code-action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'optimize-imports', path, language, content: ed.getValue() }),
+      });
+      if (res?.content && res.content !== ed.getValue()) {
+        ed.setValue(res.content);
+        onToast?.(res.removedCount > 0 ? `已优化导入（移除 ${res.removedCount} 个未使用导入）` : '已整理并排序导入');
+      } else {
+        onToast?.('导入已是最佳状态');
+      }
+    } catch (e: any) {
+      onToast?.(`Optimize Imports 失败: ${e?.message || e}`);
+    }
+  };
+
+  const openQuickFixAtCursor = async (customX?: number, customY?: number) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const pos = ed.getPosition() || { lineNumber: 1, column: 1 };
+    const rect = containerRef.current?.getBoundingClientRect();
+    const scrolled = ed.getScrolledVisiblePosition(pos);
+    const x = Math.max(12, Math.min(customX ?? ((rect?.left || 100) + (scrolled?.left || 60)), window.innerWidth - 340));
+    const y = Math.max(12, Math.min(customY ?? ((rect?.top || 100) + (scrolled?.top || 40) + 22), window.innerHeight - 260));
+    setEditorCtxMenu(null);
+    setGeneratePopup(null);
+    setQuickFixPopup({ line: pos.lineNumber, x, y, fixes: [], loading: true });
+    try {
+      const { api } = await import('../../api/client');
+      const res = await api<any>('/api/workspace/code-action', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'quick-fixes',
+          path,
+          language,
+          content: ed.getValue(),
+          line: pos.lineNumber,
+          diagnostics: diagnostics || [],
+        }),
+      });
+      setQuickFixPopup({ line: pos.lineNumber, x, y, fixes: res?.fixes || [], loading: false });
+    } catch {
+      setQuickFixPopup({ line: pos.lineNumber, x, y, fixes: [], loading: false });
+    }
+  };
+
+  const openGeneratePopupAtCursor = (customX?: number, customY?: number) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const pos = ed.getPosition() || { lineNumber: 1, column: 1 };
+    const rect = containerRef.current?.getBoundingClientRect();
+    const scrolled = ed.getScrolledVisiblePosition(pos);
+    const x = Math.max(12, Math.min(customX ?? ((rect?.left || 100) + (scrolled?.left || 60)), window.innerWidth - 280));
+    const y = Math.max(12, Math.min(customY ?? ((rect?.top || 100) + (scrolled?.top || 40) + 22), window.innerHeight - 240));
+    setEditorCtxMenu(null);
+    setQuickFixPopup(null);
+    setGeneratePopup({ line: pos.lineNumber, x, y });
+  };
+
+  const applyCodeGenerate = async (kind: string) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const line = generatePopup?.line || ed.getPosition()?.lineNumber || 1;
+    setGeneratePopup(null);
+    try {
+      const { api } = await import('../../api/client');
+      const res = await api<any>('/api/workspace/code-action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'generate', path, language, content: ed.getValue(), line, kind }),
+      });
+      if (res?.content) {
+        ed.setValue(res.content);
+        if (res.line) {
+          ed.revealLineInCenter(res.line);
+          ed.setPosition({ lineNumber: res.line, column: 1 });
+        }
+        onToast?.(`已生成 ${kind}`);
+      }
+    } catch (e: any) {
+      onToast?.(`生成失败: ${e?.message || e}`);
+    }
+  };
+
+  const runExtractCodeAction = async (kind: 'extract-variable' | 'extract-method') => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const sel = ed.getSelection();
+    if (!sel || sel.isEmpty()) {
+      onToast?.('请先选中需要提取的表达式或代码块');
+      return;
+    }
+    try {
+      const { api } = await import('../../api/client');
+      const res = await api<any>('/api/workspace/code-action', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: kind,
+          path,
+          language,
+          content: ed.getValue(),
+          line: sel.startLineNumber,
+          endLine: sel.endLineNumber,
+          startCol: sel.startColumn,
+          endCol: sel.endColumn,
+          name: kind === 'extract-variable' ? 'extractedVal' : 'extractedHelper',
+        }),
+      });
+      if (res?.content) {
+        ed.setValue(res.content);
+        onToast?.(kind === 'extract-variable' ? '已提取局部变量 (extractedVal)' : '已提取方法 (extractedHelper)');
+      }
+    } catch (e: any) {
+      onToast?.(`提取失败: ${e?.message || e}`);
+    }
   };
 
   useEffect(() => {
@@ -268,6 +445,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const src = (ev as CustomEvent)?.detail?.source;
       if (src !== 'editor') {
         setGutterCtxMenu(null);
+        setEditorCtxMenu(null);
+        setQuickFixPopup(null);
+        setGeneratePopup(null);
       }
     };
     window.addEventListener('mb:close-menus', onGlobalClose);
@@ -275,15 +455,23 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!gutterCtxMenu && !blamePopover) return;
-    if (gutterCtxMenu) {
+    if (!gutterCtxMenu && !editorCtxMenu && !blamePopover && !quickFixPopup && !generatePopup) return;
+    if (gutterCtxMenu || editorCtxMenu) {
       window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'editor' } }));
     }
-    const onDocClick = () => setGutterCtxMenu(null);
+    const onDocClick = () => {
+      setGutterCtxMenu(null);
+      setEditorCtxMenu(null);
+      setQuickFixPopup(null);
+      setGeneratePopup(null);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setGutterCtxMenu(null);
+        setEditorCtxMenu(null);
         setBlamePopover(null);
+        setQuickFixPopup(null);
+        setGeneratePopup(null);
       }
     };
     window.addEventListener('click', onDocClick);
@@ -292,7 +480,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       window.removeEventListener('click', onDocClick);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [gutterCtxMenu, blamePopover]);
+  }, [gutterCtxMenu, editorCtxMenu, blamePopover, quickFixPopup, generatePopup]);
 
   const openInlineAiAtEditor = (ed?: monaco.editor.ICodeEditor | null) => {
     const editor = ed || editorRef.current;
@@ -327,13 +515,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
     onJumpToSymbols, onFileStructure, onNavigateBack, onNavigateForward, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
-    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine, openGutterMenuAt,
+    onScrollChange, onRunTarget, onExecuteInPythonConsole, language, keymap, openInlineAiAtEditor,
+    fetchBlameForLine, openGutterMenuAt, openEditorCodeMenuAt, runOptimizeImports, openQuickFixAtCursor, openGeneratePopupAtCursor,
   });
   callbacksRef.current = {
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
     onJumpToSymbols, onFileStructure, onNavigateBack, onNavigateForward, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
-    onScrollChange, language, keymap, openInlineAiAtEditor, fetchBlameForLine, openGutterMenuAt,
+    onScrollChange, onRunTarget, onExecuteInPythonConsole, language, keymap, openInlineAiAtEditor,
+    fetchBlameForLine, openGutterMenuAt, openEditorCodeMenuAt, runOptimizeImports, openQuickFixAtCursor, openGeneratePopupAtCursor,
   };
   const [blameReady, setBlameReady] = useState(false);
 
@@ -358,6 +548,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       wordWrap,
       automaticLayout: true,
       colorDecorators: true,
+      contextmenu: false,
       minimap: { enabled: minimap, maxColumn: 90 },
       scrollBeyondLastLine: false,
       smoothScrolling: true,
@@ -658,6 +849,45 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       });
     }
 
+    // Alt+Enter JetBrains Context Actions / Quick Fixes
+    ed.addAction({
+      id: 'jetlite.quickFixes',
+      label: 'Show Context Actions / Quick Fixes (Alt+Enter)',
+      keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.Enter],
+      run: () => callbacksRef.current.openQuickFixAtCursor(),
+    });
+    // Ctrl+Alt+O JetBrains Optimize Imports
+    ed.addAction({
+      id: 'jetlite.optimizeImports',
+      label: `Optimize Imports (${fmtShortcut('⌃⌥O')})`,
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyO],
+      run: () => callbacksRef.current.runOptimizeImports(),
+    });
+    // Alt+Insert Generate Code Popup
+    ed.addAction({
+      id: 'jetlite.generateCode',
+      label: 'Generate... (Alt+Insert)',
+      keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.Insert],
+      run: () => callbacksRef.current.openGeneratePopupAtCursor(),
+    });
+    // Alt+Shift+E PyCharm Execute Selection in Python Console
+    ed.addAction({
+      id: 'jetlite.execPythonConsole',
+      label: `Execute Selection in Python Console (${fmtShortcut('⌥⇧E')})`,
+      keybindings: [monaco.KeyMod.Alt | monaco.KeyMod.Shift | monaco.KeyCode.KeyE],
+      run: (editor) => {
+        const model = editor.getModel();
+        const sel = editor.getSelection();
+        if (!model) return;
+        let snippet = sel && !sel.isEmpty() ? model.getValueInRange(sel) : '';
+        if (!snippet.trim()) {
+          const pos = editor.getPosition();
+          snippet = pos ? model.getLineContent(pos.lineNumber) : '';
+        }
+        if (snippet.trim()) callbacksRef.current.onExecuteInPythonConsole?.(snippet);
+      },
+    });
+
     const d1 = ed.onDidChangeModelContent(() => {
       callbacksRef.current.onChange(ed.getValue());
     });
@@ -670,7 +900,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       if (pos) callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, txt);
     });
 
-    // 1. Clicking ↓/↑ glyph icon in Gutter Glyph Margin -> Instant Go to Implementation / Super!
+    // 1. Clicking ▶ or ↓/↑ glyph icon in Gutter Glyph Margin -> Run Target OR Go to Implementation / Super!
     // 2. Clicking Gutter Line Number -> Instant Git Blame Popover Card!
     // 3. Cmd+Alt+Click -> Go to Implementation(s); Cmd+Click -> Go to Declaration / Implementation / Usages!
     const d3 = ed.onMouseDown((e) => {
@@ -678,6 +908,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
       if (e.event.leftButton && t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN && e.target.position) {
         const ln = e.target.position.lineNumber;
+        const runItem = gutterRunRef.current.get(ln);
+        if (runItem && callbacksRef.current.onRunTarget) {
+          setBlamePopover(null);
+          callbacksRef.current.onRunTarget(runItem);
+          return;
+        }
         const nav = gutterNavRef.current.get(ln);
         if (nav && nav.targets.length > 0) {
           setBlamePopover(null);
@@ -706,9 +942,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         return;
       }
 
-      // Dismiss blame popover & gutter menu on normal content click
+      // Dismiss popovers & menus on normal content click
       setBlamePopover(null);
       setGutterCtxMenu(null);
+      setEditorCtxMenu(null);
+      setQuickFixPopup(null);
+      setGeneratePopup(null);
 
       if ((e.event.metaKey || e.event.ctrlKey) && e.event.leftButton && e.target.position) {
         const model = ed.getModel();
@@ -724,8 +963,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       }
     });
 
-    // Authentic IntelliJ Gutter Right-Click -> Context Menu with "Annotate with Git Blame"
+    // Authentic JetBrains Gutter & Editor Code Right-Click Context Menus
     const dCtx = ed.onContextMenu((e) => {
+      e.event.preventDefault();
+      e.event.stopPropagation();
       const t = e.target.type;
       const domEl = e.event.browserEvent?.target as HTMLElement | null;
       const isGutter =
@@ -733,11 +974,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         t === monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN ||
         t === monaco.editor.MouseTargetType.GUTTER_LINE_DECORATIONS ||
         Boolean(domEl?.closest?.('.margin, .margin-view-overlays, .line-numbers, .glyph-margin'));
+      const pos = e.target.position || ed.getPosition() || { lineNumber: 1, column: 1 };
       if (isGutter) {
-        e.event.preventDefault();
-        e.event.stopPropagation();
-        const ln = e.target.position?.lineNumber || ed.getPosition()?.lineNumber || 1;
-        callbacksRef.current.openGutterMenuAt(ln, e.event.posx, e.event.posy);
+        callbacksRef.current.openGutterMenuAt(pos.lineNumber, e.event.posx, e.event.posy);
+      } else {
+        const model = ed.getModel();
+        const sel = ed.getSelection();
+        const selectedText = sel && model && !sel.isEmpty() ? model.getValueInRange(sel) : '';
+        const w = model ? model.getWordAtPosition(pos) : null;
+        callbacksRef.current.openEditorCodeMenuAt(pos.lineNumber, pos.column, w?.word || '', selectedText, e.event.posx, e.event.posy);
       }
     });
 
@@ -790,6 +1035,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       if (ev.scrollTopChanged || ev.scrollLeftChanged) {
         setBlamePopover((prev) => (prev ? null : prev));
         setGutterCtxMenu((prev) => (prev ? null : prev));
+        setEditorCtxMenu((prev) => (prev ? null : prev));
       }
     });
 
@@ -810,6 +1056,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       blameLineDecRef.current = [];
       aiDecsRef.current = [];
       gutterNavDecsRef.current = [];
+      gutterRunDecsRef.current = [];
       cmdHoverDecRef.current = [];
       jumpFlashDecRef.current = [];
       d1.dispose();
@@ -1070,11 +1317,37 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     gutterNavDecsRef.current = ed.deltaDecorations(gutterNavDecsRef.current, decs);
   }, [gutterNavItems, blameReady, path]);
 
+  // PyCharm / IntelliJ / WebStorm clickable green ▶ Play Gutter Run Icons
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !blameReady) return;
+    if (!gutterRunItems || gutterRunItems.length === 0) {
+      gutterRunDecsRef.current = ed.deltaDecorations(gutterRunDecsRef.current, []);
+      return;
+    }
+    const model = ed.getModel();
+    const maxLine = model ? model.getLineCount() : 0;
+    const decs: monaco.editor.IModelDeltaDecoration[] = gutterRunItems
+      .filter((it) => it.line >= 1 && (maxLine === 0 || it.line <= maxLine))
+      .map((it) => ({
+        range: new monaco.Range(it.line, 1, it.line, 1),
+        options: {
+          isWholeLine: false,
+          glyphMarginClassName: 'mb-gutter-run-play',
+          glyphMarginHoverMessage: {
+            value: `**▶ ${it.label}**`,
+          },
+        },
+      }));
+    gutterRunDecsRef.current = ed.deltaDecorations(gutterRunDecsRef.current, decs);
+  }, [gutterRunItems, blameReady, path]);
+
   const activeLineBlame = blamePopover
     ? activeBlameRows.find((r) => r.line === blamePopover.line) || null
     : null;
 
   const gutterMenuNav = gutterCtxMenu ? gutterNavRef.current.get(gutterCtxMenu.line) || null : null;
+  const gutterMenuRun = gutterCtxMenu ? gutterRunRef.current.get(gutterCtxMenu.line) || null : null;
 
   const blameStripeColor = (hash: string, uncommitted?: boolean) => {
     if (uncommitted || !hash || hash === 'local') return 'rgba(221, 176, 86, 0.55)';
@@ -1094,13 +1367,22 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const el = e.target as HTMLElement | null;
     const isGutterDom = Boolean(el?.closest?.('.margin, .margin-view-overlays, .line-numbers, .glyph-margin'));
     const ed = editorRef.current;
-    if (!isGutterDom || !ed) return;
+    if (!ed) return;
     e.preventDefault();
     e.stopPropagation();
     const hit = ed.getTargetAtClientPoint(e.clientX, e.clientY);
-    const parsedFromNum = el?.classList?.contains('line-numbers') ? parseInt((el.textContent || '').trim(), 10) : NaN;
-    const ln = hit?.position?.lineNumber || (!isNaN(parsedFromNum) && parsedFromNum > 0 ? parsedFromNum : ed.getPosition()?.lineNumber || 1);
-    openGutterMenuAt(ln, e.clientX, e.clientY);
+    if (isGutterDom) {
+      const parsedFromNum = el?.classList?.contains('line-numbers') ? parseInt((el.textContent || '').trim(), 10) : NaN;
+      const ln = hit?.position?.lineNumber || (!isNaN(parsedFromNum) && parsedFromNum > 0 ? parsedFromNum : ed.getPosition()?.lineNumber || 1);
+      openGutterMenuAt(ln, e.clientX, e.clientY);
+      return;
+    }
+    const pos = hit?.position || ed.getPosition() || { lineNumber: 1, column: 1 };
+    const model = ed.getModel();
+    const sel = ed.getSelection();
+    const selectedText = sel && model && !sel.isEmpty() ? model.getValueInRange(sel) : '';
+    const w = model ? model.getWordAtPosition(pos) : null;
+    openEditorCodeMenuAt(pos.lineNumber, pos.column, w?.word || '', selectedText, e.clientX, e.clientY);
   };
 
   return (
@@ -1146,11 +1428,32 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         .ai-edit-target-gutter { border-left: 3px solid #3574f0; margin-left: 2px; }
         .ai-edit-applied-line { background: rgba(63, 178, 115, 0.2) !important; transition: background 0.4s ease; }
         .ai-edit-applied-gutter { border-left: 3px solid #3fb273; margin-left: 2px; }
-        .mb-gutter-impl-down, .mb-gutter-impl-up {
+        .mb-gutter-impl-down, .mb-gutter-impl-up, .mb-gutter-run-play {
           cursor: pointer !important;
           display: flex !important;
           align-items: center;
           justify-content: center;
+        }
+        .mb-gutter-run-play::before {
+          content: '▶';
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 15px;
+          height: 15px;
+          border-radius: 4px;
+          font-size: 9px;
+          font-weight: 700;
+          line-height: 1;
+          padding-left: 1px;
+          color: #4ade80;
+          background: rgba(63, 178, 115, 0.16);
+          border: 1px solid rgba(74, 222, 128, 0.48);
+          transition: transform 0.12s ease, background 0.12s ease;
+        }
+        .mb-gutter-run-play:hover::before {
+          background: rgba(63, 178, 115, 0.32);
+          transform: scale(1.1);
         }
         .mb-gutter-impl-down::before {
           content: '↓';
@@ -1360,6 +1663,22 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               </div>
             </>
           )}
+          {gutterMenuRun && onRunTarget && (
+            <>
+              <div className="ctx-sep" />
+              <div
+                className="ctx-item"
+                data-testid="gutter-ctx-run"
+                onClick={() => {
+                  const target = gutterMenuRun;
+                  setGutterCtxMenu(null);
+                  onRunTarget(target);
+                }}
+              >
+                <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ {gutterMenuRun.label}</span>
+              </div>
+            </>
+          )}
           <div className="ctx-sep" />
           <div
             className="ctx-item"
@@ -1384,6 +1703,408 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           >
             <span>复制位置引用 ({(fileRelPath || path).split(/[\\/]/).pop()}:{gutterCtxMenu.line})</span>
           </div>
+          {(onToggleWordWrap || onToggleMinimap) && <div className="ctx-sep" />}
+          {onToggleWordWrap && (
+            <div className="ctx-item" onClick={() => { setGutterCtxMenu(null); onToggleWordWrap(); }}>
+              <span>{wordWrap === 'on' ? '✓ ' : ''}Soft-Wrap (自动换行)</span>
+            </div>
+          )}
+          {onToggleMinimap && (
+            <div className="ctx-item" onClick={() => { setGutterCtxMenu(null); onToggleMinimap(); }}>
+              <span>{minimap ? '✓ ' : ''}Show Minimap (显示代码缩略图)</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Authentic JetBrains (IntelliJ + PyCharm + WebStorm) Editor Code Right-Click Context Menu */}
+      {editorCtxMenu && (() => {
+        const subCls = editorCtxMenu.flipLeft ? 'ctx-submenu ctx-submenu-left' : 'ctx-submenu';
+        const lineRun = gutterRunRef.current.get(editorCtxMenu.line) || gutterRunItems[0] || null;
+        const isPy = language === 'python' || path.endsWith('.py');
+        const isSQL = language === 'sql' || path.endsWith('.sql') || /\b(SELECT|INSERT|UPDATE|DELETE)\b/i.test(editorCtxMenu.selectedText);
+        return (
+          <div
+            className="context-menu"
+            data-testid="editor-context-menu"
+            style={{ left: editorCtxMenu.x, top: editorCtxMenu.y, minWidth: 256 }}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            <div
+              className="ctx-item"
+              data-testid="editor-ctx-quick-fixes"
+              onClick={() => openQuickFixAtCursor(editorCtxMenu.x, editorCtxMenu.y)}
+            >
+              <span style={{ fontWeight: 600, color: 'var(--yellow)' }}>💡 Show Context Actions</span>
+              <span className="kbd">⌥↵</span>
+            </div>
+            <div className="ctx-sep" />
+
+            {/* Cut / Copy / Paste */}
+            <div
+              className="ctx-item"
+              onClick={() => {
+                const ed = editorRef.current;
+                setEditorCtxMenu(null);
+                if (ed) {
+                  ed.focus();
+                  const sel = ed.getSelection();
+                  const txt = sel && ed.getModel() ? ed.getModel()!.getValueInRange(sel) : '';
+                  if (txt) {
+                    navigator.clipboard?.writeText(txt).catch(() => {});
+                    ed.executeEdits('ctx-cut', [{ range: sel!, text: '' }]);
+                  }
+                }
+              }}
+            >
+              <span>Cut</span><span className="kbd">{fmtShortcut('⌘X')}</span>
+            </div>
+            <div
+              className="ctx-item"
+              onClick={() => {
+                const ed = editorRef.current;
+                setEditorCtxMenu(null);
+                if (ed) {
+                  const sel = ed.getSelection();
+                  const txt = sel && ed.getModel() && !sel.isEmpty()
+                    ? ed.getModel()!.getValueInRange(sel)
+                    : ed.getModel()?.getLineContent(editorCtxMenu.line) || '';
+                  if (txt) navigator.clipboard?.writeText(txt).catch(() => {});
+                }
+              }}
+            >
+              <span>Copy</span><span className="kbd">{fmtShortcut('⌘C')}</span>
+            </div>
+            <div
+              className="ctx-item"
+              onClick={async () => {
+                const ed = editorRef.current;
+                setEditorCtxMenu(null);
+                try {
+                  const txt = await navigator.clipboard.readText();
+                  if (ed && txt) {
+                    const sel = ed.getSelection();
+                    if (sel) ed.executeEdits('ctx-paste', [{ range: sel, text: txt }]);
+                  }
+                } catch {}
+              }}
+            >
+              <span>Paste</span><span className="kbd">{fmtShortcut('⌘V')}</span>
+            </div>
+
+            {/* Copy Path / Reference ▸ */}
+            <div className="ctx-submenu-wrap" data-testid="editor-ctx-copy-path">
+              <div className="ctx-item">
+                <span>Copy Path / Reference</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(path).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制绝对路径'); }}>
+                  <span>Absolute Path</span>
+                </div>
+                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(fileRelPath || path).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制相对路径'); }}>
+                  <span>Path From Content Root</span>
+                </div>
+                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(`${fileRelPath || path}:${editorCtxMenu.line}`).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制行号引用'); }}>
+                  <span>Copy Reference ({(fileRelPath || path).split(/[\\/]/).pop()}:{editorCtxMenu.line})</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="ctx-sep" />
+
+            {/* Go To ▸ */}
+            <div className="ctx-submenu-wrap" data-testid="editor-ctx-goto">
+              <div className="ctx-item">
+                <span>Go To</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                <div className="ctx-item" onClick={() => { const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); if (w) onGoToDefinition?.(w, ln); }}>
+                  <span>Declaration or Usages</span><span className="kbd">{fmtShortcut('⌘B')}</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); if (w) onGoToImplementation?.(w, ln); }}>
+                  <span>Implementation(s)</span><span className="kbd">{fmtShortcut('⌘⌥B')}</span>
+                </div>
+                <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onFileStructure?.(); }}>
+                  <span>File Structure</span><span className="kbd">{fmtShortcut('⌘F12')}</span>
+                </div>
+                <div className="ctx-sep" />
+                <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onNavigateBack?.(); }}>
+                  <span>Back</span><span className="kbd">{fmtShortcut('⌘⌥←')}</span>
+                </div>
+                <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onNavigateForward?.(); }}>
+                  <span>Forward</span><span className="kbd">{fmtShortcut('⌘⌥→')}</span>
+                </div>
+              </div>
+            </div>
+            <div
+              className="ctx-item"
+              data-testid="editor-ctx-find-usages"
+              onClick={() => { const w = editorCtxMenu.word; setEditorCtxMenu(null); if (w) onFindUsages?.(w); }}
+            >
+              <span>Find Usages{editorCtxMenu.word ? ` (${editorCtxMenu.word})` : ''}</span>
+              <span className="kbd">⌥F7</span>
+            </div>
+
+            {/* Refactor ▸ */}
+            <div className="ctx-submenu-wrap" data-testid="editor-ctx-refactor">
+              <div className="ctx-item">
+                <span>Refactor</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                <div className="ctx-item" onClick={() => { const w = editorCtxMenu.word; setEditorCtxMenu(null); if (w) onRenameSymbol?.(w); }}>
+                  <span>Rename...</span><span className="kbd">⇧F6</span>
+                </div>
+                <div className="ctx-item" data-testid="editor-ctx-extract-var" onClick={() => { setEditorCtxMenu(null); runExtractCodeAction('extract-variable'); }}>
+                  <span>Extract Variable...</span><span className="kbd">{fmtShortcut('⌘⌥V')}</span>
+                </div>
+                <div className="ctx-item" data-testid="editor-ctx-extract-method" onClick={() => { setEditorCtxMenu(null); runExtractCodeAction('extract-method'); }}>
+                  <span>Extract Method...</span><span className="kbd">{fmtShortcut('⌘⌥M')}</span>
+                </div>
+                <div className="ctx-sep" />
+                <div className="ctx-item" data-testid="editor-ctx-optimize-imports" onClick={() => { setEditorCtxMenu(null); runOptimizeImports(); }}>
+                  <span>Optimize Imports</span><span className="kbd">{fmtShortcut('⌃⌥O')}</span>
+                </div>
+                <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onFormat?.(); }}>
+                  <span>Reformat Code</span><span className="kbd">{fmtShortcut('⌘⌥L')}</span>
+                </div>
+                <div className="ctx-item" onClick={() => {
+                  const ed = editorRef.current;
+                  setEditorCtxMenu(null);
+                  if (ed) {
+                    const sel = ed.getSelection();
+                    const model = ed.getModel();
+                    if (sel && model && !sel.isEmpty()) {
+                      ed.executeEdits('ctx-case', [{ range: sel, text: toggleIdentifierCase(model.getValueInRange(sel)) }]);
+                    }
+                  }
+                }}>
+                  <span>Toggle Case (camel ↔ snake)</span>
+                </div>
+              </div>
+            </div>
+
+            <div
+              className="ctx-item"
+              data-testid="editor-ctx-generate"
+              onClick={() => openGeneratePopupAtCursor(editorCtxMenu.x, editorCtxMenu.y)}
+            >
+              <span>Generate...</span><span className="kbd">⌥Ins</span>
+            </div>
+
+            {/* Contextual Run / PyCharm Console / SQL */}
+            {(lineRun || isPy || isSQL) && <div className="ctx-sep" />}
+            {lineRun && onRunTarget && (
+              <div
+                className="ctx-item"
+                data-testid="editor-ctx-run-target"
+                onClick={() => { setEditorCtxMenu(null); onRunTarget(lineRun); }}
+              >
+                <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ {lineRun.label}</span>
+              </div>
+            )}
+            {isPy && onExecuteInPythonConsole && (
+              <div
+                className="ctx-item"
+                data-testid="editor-ctx-py-console"
+                onClick={() => {
+                  const ed = editorRef.current;
+                  const snippet = editorCtxMenu.selectedText.trim() || ed?.getModel()?.getLineContent(editorCtxMenu.line) || '';
+                  setEditorCtxMenu(null);
+                  if (snippet.trim()) onExecuteInPythonConsole(snippet);
+                }}
+              >
+                <span style={{ color: 'var(--cyan)' }}>Execute Selection in Python Console</span>
+                <span className="kbd">⌥⇧E</span>
+              </div>
+            )}
+            {isSQL && onExecuteSQL && (
+              <div
+                className="ctx-item"
+                onClick={() => {
+                  const raw = editorCtxMenu.selectedText.trim() || value;
+                  setEditorCtxMenu(null);
+                  const cleaned = cleanExtractedSQL(raw);
+                  if (cleaned) onExecuteSQL(cleaned);
+                }}
+              >
+                <span style={{ color: 'var(--cyan)' }}>Execute SQL in Active Connection</span>
+              </div>
+            )}
+
+            <div className="ctx-sep" />
+
+            {/* Git ▸ */}
+            <div className="ctx-submenu-wrap" data-testid="editor-ctx-git">
+              <div className="ctx-item">
+                <span>Git</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onToggleBlame?.(); }}>
+                  <span>{showBlame ? '✓ Close Git Blame Annotate' : 'Annotate with Git Blame'}</span>
+                </div>
+                {onShowFileDiff && (
+                  <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onShowFileDiff(); }}>
+                    <span>Show Diff</span>
+                  </div>
+                )}
+                {onShowFileHistory && (
+                  <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onShowFileHistory(); }}>
+                    <span>Show History</span>
+                  </div>
+                )}
+                {onCompareFileRevision && (
+                  <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onCompareFileRevision(); }}>
+                    <span>Compare with Revision...</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {onOpenLocalHistory && (
+              <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onOpenLocalHistory(); }}>
+                <span>Local History · Show History</span>
+              </div>
+            )}
+            {onCompareClipboard && (
+              <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onCompareClipboard(); }}>
+                <span>Compare with Clipboard</span>
+              </div>
+            )}
+            <div className="ctx-item" onClick={() => { const ln = editorCtxMenu.line; setEditorCtxMenu(null); onToggleBookmark?.(ln); }}>
+              <span>Toggle Bookmark (Line {editorCtxMenu.line})</span><span className="kbd">F11</span>
+            </div>
+
+            {/* Open In ▸ */}
+            {(onRevealInProject || onRevealInOS) && (
+              <div className="ctx-submenu-wrap">
+                <div className="ctx-item">
+                  <span>Open In</span>
+                  <span style={{ opacity: 0.65 }}>▸</span>
+                </div>
+                <div className={subCls}>
+                  {onRevealInProject && (
+                    <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onRevealInProject(); }}>
+                      <span>Select in Project View</span>
+                    </div>
+                  )}
+                  {onRevealInOS && (
+                    <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onRevealInOS(); }}>
+                      <span>Finder / Explorer</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="ctx-sep" />
+
+            {/* AI / JoyCode ▸ */}
+            <div className="ctx-submenu-wrap" data-testid="editor-ctx-ai">
+              <div className="ctx-item">
+                <span style={{ color: 'var(--cyan)' }}>✦ AI / JoyCode</span>
+                <span style={{ opacity: 0.65 }}>▸</span>
+              </div>
+              <div className={subCls}>
+                <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); openInlineAiAtEditor(); }}>
+                  <span>Inline AI Edit</span><span className="kbd">{fmtShortcut('⌘I')}</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const txt = editorCtxMenu.selectedText || value; setEditorCtxMenu(null); onAIAction?.('explain', txt); }}>
+                  <span>AI: Explain Code</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const txt = editorCtxMenu.selectedText || value; setEditorCtxMenu(null); onAIAction?.('refactor', txt); }}>
+                  <span>AI: Refactor &amp; Visual Diff</span>
+                </div>
+                <div className="ctx-item" onClick={() => { const txt = editorCtxMenu.selectedText || value; setEditorCtxMenu(null); onAIAction?.('tests', txt); }}>
+                  <span>AI: Generate Unit Tests</span>
+                </div>
+                {onSendToJoyCode && (
+                  <div className="ctx-item" onClick={() => { const txt = editorCtxMenu.selectedText || value.slice(0, 2000); setEditorCtxMenu(null); onSendToJoyCode(`请分析并优化以下代码：\n\`\`\`${language}\n${txt}\n\`\`\``); }}>
+                    <span style={{ color: '#ff8a6b' }}>Send to JoyCode Agent</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Alt+Enter JetBrains Quick-Fix & Intention Actions Floating Popup */}
+      {quickFixPopup && (
+        <div
+          className="context-menu"
+          data-testid="editor-quickfix-popup"
+          style={{ left: quickFixPopup.x, top: quickFixPopup.y, minWidth: 300, maxWidth: 380 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--yellow)', borderBottom: '1px solid var(--border)' }}>
+            💡 Context Actions · Line {quickFixPopup.line}
+          </div>
+          {quickFixPopup.loading ? (
+            <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--text-muted)' }}>Analyzing context actions...</div>
+          ) : quickFixPopup.fixes.length === 0 ? (
+            <div style={{ padding: '8px 10px', fontSize: 11.5, color: 'var(--text-muted)' }}>No quick fixes available for this line.</div>
+          ) : (
+            quickFixPopup.fixes.map((fx) => (
+              <div
+                key={fx.id}
+                className="ctx-item"
+                onClick={() => {
+                  const ed = editorRef.current;
+                  setQuickFixPopup(null);
+                  if (fx.kind === 'edit' && fx.newContent && ed) {
+                    ed.setValue(fx.newContent);
+                    onToast?.(`已应用: ${fx.title}`);
+                  } else if (fx.action === 'ai-fix') {
+                    openInlineAiAtEditor();
+                  } else if (fx.kind === 'command' && fx.command) {
+                    onToast?.(`建议命令: ${fx.command}`);
+                  }
+                }}
+              >
+                <span>{fx.title}</span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Alt+Insert JetBrains Generate... Floating Popup */}
+      {generatePopup && (
+        <div
+          className="context-menu"
+          data-testid="editor-generate-popup"
+          style={{ left: generatePopup.x, top: generatePopup.y, minWidth: 245 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', borderBottom: '1px solid var(--border)' }}>
+            Generate... ({language || 'code'})
+          </div>
+          {(language === 'python' || path.endsWith('.py')) ? (
+            <>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('docstring')}><span>Google Docstring Stub</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('init')}><span>__init__() Constructor</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('repr')}><span>__repr__() Method</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('main')}><span>if __name__ == "__main__"</span></div>
+            </>
+          ) : (language === 'java' || path.endsWith('.java')) ? (
+            <>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('constructor')}><span>Constructor</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('getters-setters')}><span>Getters and Setters</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('toString')}><span>toString()</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('equals-hashCode')}><span>equals() and hashCode()</span></div>
+            </>
+          ) : (
+            <>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('jsdoc')}><span>JSDoc Comment</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('constructor')}><span>Constructor</span></div>
+              <div className="ctx-item" onClick={() => applyCodeGenerate('interface')}><span>TypeScript Interface</span></div>
+            </>
+          )}
         </div>
       )}
 

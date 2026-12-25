@@ -308,15 +308,21 @@ type PythonPackage struct {
 }
 
 type PythonProjectInfo struct {
-	Environments  []PythonEnv     `json:"environments"`
-	ActivePython  string          `json:"activePython"`
-	HasPyproject  bool            `json:"hasPyproject"`
-	HasReqTxt     bool            `json:"hasRequirements"`
-	HasPytest     bool            `json:"hasPytest"`
-	HasRuff       bool            `json:"hasRuff"`
-	HasUv         bool            `json:"hasUv"`
-	DeclaredDeps  []string        `json:"declaredDeps"`
-	InstalledPkgs []PythonPackage `json:"installedPackages"`
+	Environments   []PythonEnv     `json:"environments"`
+	ActivePython   string          `json:"activePython"`
+	HasPyproject   bool            `json:"hasPyproject"`
+	HasReqTxt      bool            `json:"hasRequirements"`
+	HasPytest      bool            `json:"hasPytest"`
+	HasRuff        bool            `json:"hasRuff"`
+	HasUv          bool            `json:"hasUv"`
+	HasPoetry      bool            `json:"hasPoetry"`
+	HasDjango      bool            `json:"hasDjango"`
+	HasFastAPI     bool            `json:"hasFastapi"`
+	HasFlask       bool            `json:"hasFlask"`
+	HasJupyter     bool            `json:"hasJupyter"`
+	DjangoManagePy string          `json:"djangoManagePy,omitempty"`
+	DeclaredDeps   []string        `json:"declaredDeps"`
+	InstalledPkgs  []PythonPackage `json:"installedPackages"`
 }
 
 func pythonVersion(bin string) string {
@@ -365,19 +371,62 @@ func InspectPython(root string, preferredBin string) *PythonProjectInfo {
 	// Check project virtualenvs
 	venvDirs := []string{".venv", "venv", "env", ".env"}
 	binSub := "bin/python"
+	condaBinSub := filepath.Join("bin", "python")
 	if runtime.GOOS == "windows" {
 		binSub = `Scripts\python.exe`
+		condaBinSub = "python.exe"
 	}
 	if root != "" {
 		for _, vd := range venvDirs {
 			addEnv("Project "+vd, filepath.Join(root, vd, binSub), "venv")
 		}
+		if _, err := os.Stat(filepath.Join(root, "manage.py")); err == nil {
+			info.HasDjango = true
+			info.DjangoManagePy = filepath.Join(root, "manage.py")
+		}
 	}
 	if condaPrefix := os.Getenv("CONDA_PREFIX"); condaPrefix != "" {
-		if runtime.GOOS == "windows" {
-			addEnv("Conda ("+filepath.Base(condaPrefix)+")", filepath.Join(condaPrefix, "python.exe"), "conda")
-		} else {
-			addEnv("Conda ("+filepath.Base(condaPrefix)+")", filepath.Join(condaPrefix, "bin", "python"), "conda")
+		addEnv("Conda ("+filepath.Base(condaPrefix)+")", filepath.Join(condaPrefix, condaBinSub), "conda")
+	}
+	// Scan Conda, Poetry, and Pyenv environments (PyCharm Pro parity)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, cBase := range []string{
+			filepath.Join(home, "miniconda3", "envs"),
+			filepath.Join(home, "anaconda3", "envs"),
+			filepath.Join(home, "miniforge3", "envs"),
+			filepath.Join(home, "mambaforge", "envs"),
+			filepath.Join(home, "opt", "anaconda3", "envs"),
+		} {
+			if entries, e := os.ReadDir(cBase); e == nil {
+				for idx, en := range entries {
+					if idx >= 12 || !en.IsDir() {
+						continue
+					}
+					addEnv("Conda ("+en.Name()+")", filepath.Join(cBase, en.Name(), condaBinSub), "conda")
+				}
+			}
+		}
+		for _, pBase := range []string{
+			filepath.Join(home, ".cache", "pypoetry", "virtualenvs"),
+			filepath.Join(home, "Library", "Caches", "pypoetry", "virtualenvs"),
+		} {
+			if entries, e := os.ReadDir(pBase); e == nil {
+				for idx, en := range entries {
+					if idx >= 10 || !en.IsDir() {
+						continue
+					}
+					addEnv("Poetry ("+en.Name()+")", filepath.Join(pBase, en.Name(), binSub), "poetry")
+				}
+			}
+		}
+		pyenvDir := filepath.Join(home, ".pyenv", "versions")
+		if entries, e := os.ReadDir(pyenvDir); e == nil {
+			for idx, en := range entries {
+				if idx >= 10 || !en.IsDir() {
+					continue
+				}
+				addEnv("Pyenv "+en.Name(), filepath.Join(pyenvDir, en.Name(), binSub), "pyenv")
+			}
 		}
 	}
 	for _, cand := range []string{"python3", "python"} {
@@ -397,7 +446,26 @@ func InspectPython(root string, preferredBin string) *PythonProjectInfo {
 		}
 	}
 
+	markFramework := func(dep string) {
+		low := strings.ToLower(strings.TrimSpace(dep))
+		switch {
+		case strings.HasPrefix(low, "django"):
+			info.HasDjango = true
+		case strings.HasPrefix(low, "fastapi"):
+			info.HasFastAPI = true
+		case strings.HasPrefix(low, "flask"):
+			info.HasFlask = true
+		case strings.HasPrefix(low, "pytest"):
+			info.HasPytest = true
+		case strings.HasPrefix(low, "jupyter"), strings.HasPrefix(low, "notebook"), strings.HasPrefix(low, "ipykernel"):
+			info.HasJupyter = true
+		}
+	}
+
 	if root != "" {
+		if _, err := os.Stat(filepath.Join(root, "poetry.lock")); err == nil {
+			info.HasPoetry = true
+		}
 		reqPath := filepath.Join(root, "requirements.txt")
 		if b, err := os.ReadFile(reqPath); err == nil {
 			info.HasReqTxt = true
@@ -405,6 +473,7 @@ func InspectPython(root string, preferredBin string) *PythonProjectInfo {
 				line = strings.TrimSpace(line)
 				if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, "-") {
 					info.DeclaredDeps = append(info.DeclaredDeps, line)
+					markFramework(line)
 				}
 			}
 		}
@@ -413,12 +482,25 @@ func InspectPython(root string, preferredBin string) *PythonProjectInfo {
 			info.HasPyproject = true
 			re := regexp.MustCompile(`"([A-Za-z0-9_.\-]+(?:[<>=!~][^"]*)?)"`)
 			text := string(b)
+			if strings.Contains(text, "[tool.poetry]") {
+				info.HasPoetry = true
+			}
 			if idx := strings.Index(text, "dependencies"); idx >= 0 {
 				snippet := text[idx:]
 				if end := strings.Index(snippet, "]"); end > 0 {
 					for _, m := range re.FindAllStringSubmatch(snippet[:end], -1) {
 						info.DeclaredDeps = append(info.DeclaredDeps, m[1])
+						markFramework(m[1])
 					}
+				}
+			}
+		}
+		// Check for any .ipynb notebook files in top 2 levels
+		if entries, e := os.ReadDir(root); e == nil {
+			for _, en := range entries {
+				if !en.IsDir() && strings.HasSuffix(strings.ToLower(en.Name()), ".ipynb") {
+					info.HasJupyter = true
+					break
 				}
 			}
 		}
@@ -426,6 +508,9 @@ func InspectPython(root string, preferredBin string) *PythonProjectInfo {
 
 	if _, err := exec.LookPath("uv"); err == nil {
 		info.HasUv = true
+	}
+	if _, err := exec.LookPath("poetry"); err == nil {
+		info.HasPoetry = true
 	}
 	if _, err := exec.LookPath("ruff"); err == nil {
 		info.HasRuff = true
@@ -439,9 +524,7 @@ func InspectPython(root string, preferredBin string) *PythonProjectInfo {
 			if json.Unmarshal(out, &pkgs) == nil {
 				info.InstalledPkgs = pkgs
 				for _, pk := range pkgs {
-					if strings.EqualFold(pk.Name, "pytest") {
-						info.HasPytest = true
-					}
+					markFramework(pk.Name)
 					if strings.EqualFold(pk.Name, "ruff") {
 						info.HasRuff = true
 					}
@@ -450,6 +533,140 @@ func InspectPython(root string, preferredBin string) *PythonProjectInfo {
 		}
 	}
 	return info
+}
+
+// ==================== WEBSTORM / NODE.JS / NPM INSPECTOR ====================
+
+type NodeProjectInfo struct {
+	PackageJSONPath string            `json:"packageJsonPath"`
+	RelPath         string            `json:"relPath"`
+	Name            string            `json:"name"`
+	Version         string            `json:"version"`
+	PackageManager  string            `json:"packageManager"` // npm, pnpm, yarn, bun
+	Framework       string            `json:"framework,omitempty"`
+	Scripts         map[string]string `json:"scripts"`
+	Dependencies    map[string]string `json:"dependencies"`
+	DevDependencies map[string]string `json:"devDependencies"`
+	HasTypeScript   bool              `json:"hasTypeScript"`
+	HasVitest       bool              `json:"hasVitest"`
+	HasJest         bool              `json:"hasJest"`
+	HasESLint       bool              `json:"hasEslint"`
+	HasPrettier     bool              `json:"hasPrettier"`
+}
+
+func InspectNode(root string) []NodeProjectInfo {
+	if root == "" {
+		return []NodeProjectInfo{}
+	}
+	var out []NodeProjectInfo
+	seen := map[string]bool{}
+	inspectOne := func(pkgPath string) {
+		abs, err := filepath.Abs(pkgPath)
+		if err != nil || seen[abs] {
+			return
+		}
+		b, err := os.ReadFile(abs)
+		if err != nil {
+			return
+		}
+		var raw struct {
+			Name            string            `json:"name"`
+			Version         string            `json:"version"`
+			Scripts         map[string]string `json:"scripts"`
+			Dependencies    map[string]string `json:"dependencies"`
+			DevDependencies map[string]string `json:"devDependencies"`
+		}
+		if json.Unmarshal(b, &raw) != nil {
+			return
+		}
+		seen[abs] = true
+		dir := filepath.Dir(abs)
+		pm := "npm"
+		if _, err := os.Stat(filepath.Join(dir, "pnpm-lock.yaml")); err == nil {
+			pm = "pnpm"
+		} else if _, err := os.Stat(filepath.Join(dir, "yarn.lock")); err == nil {
+			pm = "yarn"
+		} else if _, err := os.Stat(filepath.Join(dir, "bun.lockb")); err == nil {
+			pm = "bun"
+		} else if _, err := os.Stat(filepath.Join(dir, "bun.lock")); err == nil {
+			pm = "bun"
+		}
+		if raw.Scripts == nil {
+			raw.Scripts = map[string]string{}
+		}
+		if raw.Dependencies == nil {
+			raw.Dependencies = map[string]string{}
+		}
+		if raw.DevDependencies == nil {
+			raw.DevDependencies = map[string]string{}
+		}
+		hasDep := func(k string) bool {
+			if _, ok := raw.Dependencies[k]; ok {
+				return true
+			}
+			_, ok := raw.DevDependencies[k]
+			return ok
+		}
+		fw := ""
+		switch {
+		case hasDep("next"):
+			fw = "Next.js"
+		case hasDep("nuxt"):
+			fw = "Nuxt"
+		case hasDep("@angular/core"):
+			fw = "Angular"
+		case hasDep("vue"):
+			fw = "Vue"
+		case hasDep("svelte"):
+			fw = "Svelte"
+		case hasDep("react"):
+			fw = "React"
+		case hasDep("@nestjs/core"):
+			fw = "NestJS"
+		case hasDep("express"):
+			fw = "Express"
+		case hasDep("vite"):
+			fw = "Vite"
+		}
+		_, hasTSConfig := os.Stat(filepath.Join(dir, "tsconfig.json"))
+		rel, _ := filepath.Rel(root, abs)
+		name := raw.Name
+		if name == "" {
+			name = filepath.Base(dir)
+		}
+		out = append(out, NodeProjectInfo{
+			PackageJSONPath: abs,
+			RelPath:         filepath.ToSlash(rel),
+			Name:            name,
+			Version:         raw.Version,
+			PackageManager:  pm,
+			Framework:       fw,
+			Scripts:         raw.Scripts,
+			Dependencies:    raw.Dependencies,
+			DevDependencies: raw.DevDependencies,
+			HasTypeScript:   hasTSConfig == nil || hasDep("typescript"),
+			HasVitest:       hasDep("vitest"),
+			HasJest:         hasDep("jest"),
+			HasESLint:       hasDep("eslint"),
+			HasPrettier:     hasDep("prettier"),
+		})
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "package.json")); err == nil {
+		inspectOne(filepath.Join(root, "package.json"))
+	}
+	if entries, err := os.ReadDir(root); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") || e.Name() == "node_modules" || e.Name() == "dist" || e.Name() == "build" || e.Name() == "target" {
+				continue
+			}
+			cand := filepath.Join(root, e.Name(), "package.json")
+			if _, err := os.Stat(cand); err == nil {
+				inspectOne(cand)
+			}
+		}
+	}
+	return out
 }
 
 // ==================== RUN CONFIGS & STREAMING TASK RUNNER ====================

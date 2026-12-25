@@ -17,18 +17,22 @@ import { useDialog } from './components/modals/DialogContext';
 import { fmtShortcut, defaultKeymapForPlatform } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
-  AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, ImportedTheme,
-  LiveTemplate, OpenTab, PortProcess, ProjectModel, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
+  AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, GutterRunItem, ImportedTheme,
+  LiveTemplate, OpenTab, PluginManifest, PortProcess, ProjectModel, RenameReport, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
 } from './types';
 
-// Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, AI Hub, Git/Maven/Search/Preview out of cold-boot entry!)
+// Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, AI Hub, Git/Maven/Search/Preview/Pro panels out of cold-boot entry!)
 const AiAssistantPanel = lazy(() => import('./components/panels/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel })));
 const CodeEditor = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.CodeEditor })));
 const MonacoDiffView = lazy(() => import('./components/editor/CodeEditor').then((m) => ({ default: m.MonacoDiffView })));
+const NotebookEditor = lazy(() => import('./components/editor/NotebookEditor').then((m) => ({ default: m.NotebookEditor })));
 const LivePreviewPanel = lazy(() => import('./components/panels/LivePreviewPanel').then((m) => ({ default: m.LivePreviewPanel })));
 const GitCommitPanel = lazy(() => import('./components/panels/GitPanel').then((m) => ({ default: m.GitCommitPanel })));
 const GitLogPanel = lazy(() => import('./components/panels/GitPanel').then((m) => ({ default: m.GitLogPanel })));
 const MavenPythonPanel = lazy(() => import('./components/panels/MavenPythonPanel').then((m) => ({ default: m.MavenPythonPanel })));
+const PluginToolWindowHost = lazy(() => import('./components/panels/PluginToolWindowHost').then((m) => ({ default: m.PluginToolWindowHost })));
+const PythonConsolePanel = lazy(() => import('./components/panels/PythonConsolePanel').then((m) => ({ default: m.PythonConsolePanel })));
+const TestRunnerPanel = lazy(() => import('./components/panels/TestRunnerPanel').then((m) => ({ default: m.TestRunnerPanel })));
 const GlobalSearchPanel = lazy(() => import('./components/modals/SearchModals').then((m) => ({ default: m.GlobalSearchPanel })));
 const SearchEverywhereModal = lazy(() => import('./components/modals/SearchModals').then((m) => ({ default: m.SearchEverywhereModal })));
 const RecentFilesModal = lazy(() => import('./components/modals/RecentFilesModal').then((m) => ({ default: m.RecentFilesModal })));
@@ -57,13 +61,14 @@ const GitPatchModal = lazy(() => import('./components/modals/GitWorkflowModals')
 const GitBranchOpModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitBranchOpModal })));
 
 type LeftTool = 'project' | 'git' | 'search' | 'structure' | 'bookmarks' | 'scratches' | 'plugins' | null;
-type RightTool = 'ai' | 'toolchain' | null;
-type BottomTool = 'terminal' | 'gitlog' | 'run' | 'problems' | 'todo' | 'usages' | 'sqlresult' | 'ports' | null;
+type RightTool = 'ai' | 'toolchain' | `plugin:${string}` | null;
+type BottomTool = 'terminal' | 'pyconsole' | 'tests' | 'gitlog' | 'run' | 'problems' | 'todo' | 'usages' | 'sqlresult' | 'ports' | null;
 
 const TAB_FILE_BADGES: Record<string, { label: string; bg: string; fg: string }> = {
   java: { label: 'J', bg: 'rgba(224, 145, 77, 0.2)', fg: '#eb9d56' },
   kt: { label: 'K', bg: 'rgba(84, 138, 247, 0.2)', fg: '#78abff' },
   py: { label: 'Py', bg: 'rgba(79, 192, 207, 0.2)', fg: '#5ec7d6' },
+  ipynb: { label: 'NB', bg: 'rgba(251, 146, 60, 0.22)', fg: '#fb923c' },
   ts: { label: 'TS', bg: 'rgba(59, 124, 246, 0.22)', fg: '#78abff' },
   tsx: { label: 'TX', bg: 'rgba(59, 124, 246, 0.22)', fg: '#78abff' },
   js: { label: 'JS', bg: 'rgba(224, 176, 82, 0.2)', fg: '#e5ba5c' },
@@ -128,6 +133,7 @@ export const App: React.FC = () => {
   const [appState, setAppState] = useState<any>(null);
   const [pluginsTab, setPluginsTab] = useState<'plugins' | 'doctor' | 'http' | 'devtools'>('plugins');
   const [pluginRefreshKey, setPluginRefreshKey] = useState(0);
+  const [installedPlugins, setInstalledPlugins] = useState<PluginManifest[]>([]);
   const [theme, setTheme] = useState('darcula');
   const [fontSize, setFontSize] = useState(13);
   const [tabSize, setTabSize] = useState(4);
@@ -140,6 +146,9 @@ export const App: React.FC = () => {
   const [rightTool, setRightTool] = useState<RightTool>('ai');
   const [bottomTool, setBottomTool] = useState<BottomTool>(null);
   const [terminalVisited, setTerminalVisited] = useState(false);
+  const [pyConsolePending, setPyConsolePending] = useState<{ code: string; nonce: number } | null>(null);
+  const [testRunnerPending, setTestRunnerPending] = useState<{ framework?: string; targetFile?: string; testName?: string; nonce: number } | null>(null);
+  const [showPyInterpreterPopover, setShowPyInterpreterPopover] = useState(false);
   const [leftWidth, setLeftWidth] = useState(268);
   const [rightWidth, setRightWidth] = useState(345);
   const [bottomHeight, setBottomHeight] = useState(215);
@@ -147,6 +156,27 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (bottomTool === 'terminal') setTerminalVisited(true);
   }, [bottomTool]);
+
+  const refreshInstalledPlugins = async () => {
+    try {
+      const list = await api<PluginManifest[]>('/api/jetbrains/plugins');
+      setInstalledPlugins(Array.isArray(list) ? list : []);
+    } catch {}
+  };
+  useEffect(() => { refreshInstalledPlugins(); }, [pluginRefreshKey]);
+
+  const dockableRightPlugins = useMemo(
+    () =>
+      installedPlugins.filter(
+        (p) =>
+          p.enabled &&
+          (p.hasWebView ||
+            p.uiAdapter === 'joycode-native' ||
+            p.uiAdapter === 'devhelper-native' ||
+            (p.toolWindows && p.toolWindows.length > 0))
+      ),
+    [installedPlugins]
+  );
 
   // Editor Tabs, Navigation History & Recent Files (Cmd+E)
   const [tabs, setTabs] = useState<OpenTab[]>([]);
@@ -156,11 +186,15 @@ export const App: React.FC = () => {
   }, [tabs]);
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [splitTabId, setSplitTabId] = useState<string>('');
+  const [closedTabs, setClosedTabs] = useState<{ path: string; title: string }[]>([]);
   const [recentFiles, setRecentFiles] = useState<{ path: string; relPath: string; title: string }[]>([]);
   const [navHistory, setNavHistory] = useState<{ path: string; line?: number; col?: number }[]>([]);
   const [navIdx, setNavIdx] = useState(-1);
   const navHistoryRef = useRef<{ items: { path: string; line?: number; col?: number }[]; idx: number }>({ items: [], idx: -1 });
   const [tabCtxMenu, setTabCtxMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
+  const [breadcrumbCtxMenu, setBreadcrumbCtxMenu] = useState<{ x: number; y: number; path: string; relPath: string; seg: string } | null>(null);
+  const [runConsoleCtxMenu, setRunConsoleCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [problemsCtxMenu, setProblemsCtxMenu] = useState<{ x: number; y: number; path: string; line: number; text: string } | null>(null);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
   const [selectedCode, setSelectedCode] = useState('');
   const [symbols, setSymbols] = useState<SymbolItem[]>([]);
@@ -264,6 +298,10 @@ export const App: React.FC = () => {
     const close = () => {
       setOpenPopover(null);
       setTabCtxMenu(null);
+      setBreadcrumbCtxMenu(null);
+      setRunConsoleCtxMenu(null);
+      setProblemsCtxMenu(null);
+      setShowPyInterpreterPopover(false);
     };
     const onGlobalClose = (ev: Event) => {
       const src = (ev as CustomEvent)?.detail?.source;
@@ -278,10 +316,10 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (openPopover || tabCtxMenu) {
+    if (openPopover || tabCtxMenu || breadcrumbCtxMenu || runConsoleCtxMenu || problemsCtxMenu || showPyInterpreterPopover) {
       window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'app' } }));
     }
-  }, [openPopover, tabCtxMenu]);
+  }, [openPopover, tabCtxMenu, breadcrumbCtxMenu, runConsoleCtxMenu, problemsCtxMenu, showPyInterpreterPopover]);
 
   const applyThemeToDOM = (themeId: string, customThemes: ImportedTheme[]) => {
     const custom = customThemes.find((t) => t.id === themeId);
@@ -1528,6 +1566,10 @@ export const App: React.FC = () => {
 
   const closeTab = (id: string) => {
     const idx = tabs.findIndex((t) => t.id === id);
+    const closing = tabs[idx];
+    if (closing?.kind === 'file' && closing.path) {
+      setClosedTabs((prev) => [{ path: closing.path!, title: closing.title }, ...prev.filter((x) => x.path !== closing.path)].slice(0, 20));
+    }
     const next = tabs.filter((t) => t.id !== id);
     setTabs(next);
     if (activeTabId === id) {
@@ -1537,27 +1579,117 @@ export const App: React.FC = () => {
     if (splitTabId === id) setSplitTabId('');
   };
 
+  const togglePinTab = (id: string) => {
+    setTabs((prev) => {
+      const next = prev.map((t) => (t.id === id ? { ...t, pinned: !t.pinned } : t));
+      return [...next.filter((t) => t.pinned), ...next.filter((t) => !t.pinned)];
+    });
+  };
+
   const closeOtherTabs = (keepId: string) => {
-    const kept = tabs.filter((t) => t.id === keepId);
+    const kept = tabs.filter((t) => t.id === keepId || t.pinned);
     setTabs(kept);
     setActiveTabId(kept.length ? keepId : '');
-    if (splitTabId && splitTabId !== keepId) setSplitTabId('');
+    if (splitTabId && !kept.some((t) => t.id === splitTabId)) setSplitTabId('');
+  };
+
+  const closeTabsToLeft = (targetId: string) => {
+    const idx = tabs.findIndex((t) => t.id === targetId);
+    if (idx <= 0) return;
+    const kept = tabs.filter((t, i) => i >= idx || t.pinned);
+    setTabs(kept);
+    if (!kept.some((t) => t.id === activeTabId)) setActiveTabId(targetId);
+  };
+
+  const closeTabsToRight = (targetId: string) => {
+    const idx = tabs.findIndex((t) => t.id === targetId);
+    if (idx < 0 || idx >= tabs.length - 1) return;
+    const kept = tabs.filter((t, i) => i <= idx || t.pinned);
+    setTabs(kept);
+    if (!kept.some((t) => t.id === activeTabId)) setActiveTabId(targetId);
+  };
+
+  const reopenClosedTab = () => {
+    if (closedTabs.length === 0) return;
+    const [latest, ...rest] = closedTabs;
+    setClosedTabs(rest);
+    if (latest?.path) openFile(latest.path);
   };
 
   const closeAllTabs = () => {
-    setTabs([]);
-    setActiveTabId('');
-    setSplitTabId('');
+    const kept = tabs.filter((t) => t.pinned);
+    setTabs(kept);
+    setActiveTabId(kept.length ? kept[0].id : '');
+    if (!kept.some((t) => t.id === splitTabId)) setSplitTabId('');
   };
 
   const closeUnmodifiedTabs = () => {
-    const kept = tabs.filter((t) => t.dirty);
+    const kept = tabs.filter((t) => t.dirty || t.pinned);
     setTabs(kept);
     if (!kept.some((t) => t.id === activeTabId)) {
       setActiveTabId(kept.length ? kept[kept.length - 1].id : '');
     }
     if (splitTabId && !kept.some((t) => t.id === splitTabId)) {
       setSplitTabId('');
+    }
+  };
+
+  const handleRunGutterTarget = (item: GutterRunItem) => {
+    if (item.kind === 'test' && (item.framework === 'pytest' || item.framework === 'go' || item.framework === 'vitest')) {
+      setBottomTool('tests');
+      setTestRunnerPending({
+        framework: item.framework,
+        targetFile: activeTab?.path,
+        testName: item.testName,
+        nonce: Date.now(),
+      });
+      return;
+    }
+    const cmd = item.command === 'python3' && activePython ? activePython : item.command;
+    runCommand(item.label, cmd, item.args || []);
+  };
+
+  const handleExecuteInPythonConsole = (snippet: string) => {
+    setBottomTool('pyconsole');
+    setPyConsolePending({ code: snippet, nonce: Date.now() });
+  };
+
+  const handleOptimizeActiveImports = async () => {
+    if (!activeTab || activeTab.kind !== 'file' || !activeTab.path) return;
+    try {
+      const res = await api<any>('/api/workspace/code-action', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'optimize-imports',
+          path: activeTab.path,
+          language: activeTab.language,
+          content: activeTab.content || '',
+        }),
+      });
+      if (res?.content && res.content !== activeTab.content) {
+        setTabs((prev) =>
+          prev.map((t) => (t.id === activeTab.id ? { ...t, content: res.content, dirty: res.content !== t.savedContent } : t))
+        );
+        showToast(res.removedCount > 0 ? `已优化导入（移除 ${res.removedCount} 个未使用导入）` : '已排序并整理导入');
+      } else {
+        showToast('导入已是最佳状态');
+      }
+    } catch (e: any) {
+      showToast(`Optimize Imports 失败: ${e?.message || e}`);
+    }
+  };
+
+  const handleActivateJoyCode = async () => {
+    try {
+      const res = await api<any>('/api/plugins/activate-joycode', { method: 'POST', body: '{}' });
+      await refreshInstalledPlugins();
+      setPluginRefreshKey((k) => k + 1);
+      if (res?.plugin?.id) {
+        setRightTool(`plugin:${res.plugin.id}`);
+        showToast(res.plugin.hasWebView ? '已打开 JoyCode 原版 JCEF 前端窗口' : '已打开 JoyCode 独立插件工作台');
+      }
+    } catch (e: any) {
+      showToast(`挂载 JoyCode 失败: ${e?.message || e}`);
     }
   };
 
@@ -2223,6 +2355,10 @@ export const App: React.FC = () => {
       case 'toggle-ai': setRightTool((c) => (c === 'ai' ? null : 'ai')); break;
       case 'toggle-maven': setRightTool('toolchain'); break;
       case 'toggle-terminal': setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); break;
+      case 'toggle-pyconsole': setBottomTool((c) => (c === 'pyconsole' ? null : 'pyconsole')); break;
+      case 'toggle-tests': setBottomTool((c) => (c === 'tests' ? null : 'tests')); break;
+      case 'optimize-imports': handleOptimizeActiveImports(); break;
+      case 'activate-joycode': handleActivateJoyCode(); break;
       case 'global-search': setLeftTool('search'); break;
       case 'toggle-split':
         if (splitTabId) setSplitTabId('');
@@ -3501,6 +3637,11 @@ export const App: React.FC = () => {
                     onOpenFolder={(dir) => openWorkspaceFolder(dir)}
                     onOpenMigrate={(t) => openMigrate(t || 'auto')}
                     onMigrated={handleMigrated}
+                    onPluginsChanged={() => refreshInstalledPlugins()}
+                    onOpenPluginToolWindow={(pluginId) => {
+                      refreshInstalledPlugins();
+                      setRightTool(`plugin:${pluginId}`);
+                    }}
                     onThemeImported={(t) => {
                       queueImportedTheme(t);
                       setImportedThemes((prev) => [...prev.filter((x) => x.id !== t.id), t]);
@@ -3528,7 +3669,7 @@ export const App: React.FC = () => {
                     key={t.id}
                     data-testid="editor-tab-item"
                     data-tab-title={t.title}
-                    className={`tab-item ${t.id === activeTabId ? 'active' : ''}`}
+                    className={`tab-item ${t.id === activeTabId ? 'active' : ''} ${t.pinned ? 'pinned' : ''}`}
                     title={t.relPath || t.path || t.title}
                     onClick={() => {
                       if (t.id !== activeTabId && t.kind === 'file' && t.path) {
@@ -3546,8 +3687,8 @@ export const App: React.FC = () => {
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
-                      const menuW = 224;
-                      const menuH = 248;
+                      const menuW = 248;
+                      const menuH = 400;
                       setTabCtxMenu({
                         x: Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8)),
                         y: Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8)),
@@ -3555,6 +3696,7 @@ export const App: React.FC = () => {
                       });
                     }}
                   >
+                    {t.pinned && <span style={{ fontSize: 10, color: 'var(--accent-text)' }} title="Pinned">📌</span>}
                     {renderTabIcon(t)}
                     <span>{t.title}</span>
                     {t.dirty && <span className="dirty-dot" />}
@@ -3566,15 +3708,16 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {/* Authentic IntelliJ Editor Tab Right-Click Context Menu */}
+            {/* Authentic JetBrains Editor Tab Right-Click Context Menu */}
             {tabCtxMenu && (() => {
               const targetTab = tabs.find((x) => x.id === tabCtxMenu.tabId);
               if (!targetTab) return null;
+              const targetIdx = tabs.findIndex((x) => x.id === targetTab.id);
               return (
                 <div
                   className="context-menu"
                   data-testid="tab-context-menu"
-                  style={{ left: tabCtxMenu.x, top: tabCtxMenu.y, minWidth: 218 }}
+                  style={{ left: tabCtxMenu.x, top: tabCtxMenu.y, minWidth: 238 }}
                   onClick={(e) => e.stopPropagation()}
                 >
                   <div
@@ -3593,6 +3736,20 @@ export const App: React.FC = () => {
                     <span>关闭其他标签页 (Close Others)</span>
                   </div>
                   <div
+                    className={`ctx-item ${targetIdx <= 0 ? 'disabled' : ''}`}
+                    data-testid="tab-ctx-close-left"
+                    onClick={() => { setTabCtxMenu(null); closeTabsToLeft(targetTab.id); }}
+                  >
+                    <span>关闭左侧标签页 (Close Tabs to Left)</span>
+                  </div>
+                  <div
+                    className={`ctx-item ${targetIdx >= tabs.length - 1 ? 'disabled' : ''}`}
+                    data-testid="tab-ctx-close-right"
+                    onClick={() => { setTabCtxMenu(null); closeTabsToRight(targetTab.id); }}
+                  >
+                    <span>关闭右侧标签页 (Close Tabs to Right)</span>
+                  </div>
+                  <div
                     className="ctx-item"
                     data-testid="tab-ctx-close-unmodified"
                     onClick={() => { setTabCtxMenu(null); closeUnmodifiedTabs(); }}
@@ -3605,6 +3762,21 @@ export const App: React.FC = () => {
                     onClick={() => { setTabCtxMenu(null); closeAllTabs(); }}
                   >
                     <span>关闭全部标签页 (Close All)</span>
+                  </div>
+                  <div
+                    className={`ctx-item ${closedTabs.length === 0 ? 'disabled' : ''}`}
+                    data-testid="tab-ctx-reopen"
+                    onClick={() => { setTabCtxMenu(null); reopenClosedTab(); }}
+                  >
+                    <span>重新打开关闭的标签 (Reopen Closed)</span>
+                  </div>
+                  <div className="ctx-sep" />
+                  <div
+                    className="ctx-item"
+                    data-testid="tab-ctx-pin"
+                    onClick={() => { setTabCtxMenu(null); togglePinTab(targetTab.id); }}
+                  >
+                    <span>{targetTab.pinned ? '取消固定 (Unpin Tab)' : '固定标签页 (Pin Tab)'}</span>
                   </div>
                   {targetTab.kind === 'file' && (
                     <>
@@ -3634,6 +3806,47 @@ export const App: React.FC = () => {
                       </div>
                       <div
                         className="ctx-item"
+                        onClick={() => {
+                          setTabCtxMenu(null);
+                          const p = targetTab.path || targetTab.title;
+                          navigator.clipboard?.writeText(p).catch(() => {});
+                          showToast(`已复制绝对路径: ${p}`);
+                        }}
+                      >
+                        <span>复制绝对路径 (Copy Absolute Path)</span>
+                      </div>
+                      <div className="ctx-sep" />
+                      {targetTab.relPath && (
+                        <>
+                          <div
+                            className="ctx-item"
+                            onClick={() => { setTabCtxMenu(null); handleOpenGitDiff(targetTab.relPath!, false); }}
+                          >
+                            <span>Git · Show Diff</span>
+                          </div>
+                          <div
+                            className="ctx-item"
+                            onClick={() => {
+                              setTabCtxMenu(null);
+                              setGitHistoryFile(targetTab.relPath!);
+                              setGitLogSubTab('log');
+                              setBottomTool('gitlog');
+                            }}
+                          >
+                            <span>Git · Show History</span>
+                          </div>
+                        </>
+                      )}
+                      {targetTab.path && (
+                        <div
+                          className="ctx-item"
+                          onClick={() => { setTabCtxMenu(null); setActiveTabId(targetTab.id); setShowHistory(true); }}
+                        >
+                          <span>Local History · Show History</span>
+                        </div>
+                      )}
+                      <div
+                        className="ctx-item"
                         data-testid="tab-ctx-reveal-tree"
                         onClick={() => {
                           setTabCtxMenu(null);
@@ -3645,23 +3858,36 @@ export const App: React.FC = () => {
                         <span>在目录树中定位 (Select in Tree)</span>
                         <span className="kbd">Alt+F1</span>
                       </div>
+                      {targetTab.path && (
+                        <div
+                          className="ctx-item"
+                          onClick={() => {
+                            setTabCtxMenu(null);
+                            api('/api/fs/reveal', { method: 'POST', body: JSON.stringify({ path: targetTab.path }) }).catch(() => {});
+                          }}
+                        >
+                          <span>Open In · Finder / Explorer</span>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
               );
             })()}
 
-            {/* IntelliJ Breadcrumbs + Inline Contextual File Actions */}
+            {/* IntelliJ Breadcrumbs + Right-Click Context Menu + Inline Contextual File Actions */}
             {activeTab?.kind === 'file' && (
               <div className="breadcrumbs">
                 <div className="breadcrumb-trail" title={activeTab.relPath || activeTab.title}>
                   {(activeTab.relPath || activeTab.title).replace(/\\/g, '/').split('/').map((seg, idx, arr) => {
                     const isFile = idx === arr.length - 1;
+                    const segRel = arr.slice(0, idx + 1).join('/');
                     return (
                       <React.Fragment key={idx}>
                         <span
                           className="breadcrumb-seg"
-                          title={isFile ? `查看文件结构大纲 (${fmtShortcut('⌘F12')})` : '在左侧目录树中定位'}
+                          data-testid="breadcrumb-seg"
+                          title={isFile ? `查看文件结构大纲 (${fmtShortcut('⌘F12')})` : '在左侧目录树中定位（右键更多操作）'}
                           onClick={() => {
                             if (isFile) {
                               setShowFileStructure(true);
@@ -3669,6 +3895,17 @@ export const App: React.FC = () => {
                               setLeftTool('project');
                               setLocateTreeSignal((n) => n + 1);
                             }
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setBreadcrumbCtxMenu({
+                              x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
+                              y: Math.max(8, Math.min(e.clientY, window.innerHeight - 190)),
+                              path: activeTab.path || '',
+                              relPath: segRel,
+                              seg,
+                            });
                           }}
                         >
                           {seg}
@@ -3678,6 +3915,27 @@ export const App: React.FC = () => {
                     );
                   })}
                 </div>
+                {breadcrumbCtxMenu && (
+                  <div
+                    className="context-menu"
+                    data-testid="breadcrumb-context-menu"
+                    style={{ left: breadcrumbCtxMenu.x, top: breadcrumbCtxMenu.y, minWidth: 215 }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(breadcrumbCtxMenu.relPath).catch(() => {}); setBreadcrumbCtxMenu(null); showToast('已复制路径'); }}>
+                      <span>Copy Path ({breadcrumbCtxMenu.seg})</span>
+                    </div>
+                    <div className="ctx-item" onClick={() => { setBreadcrumbCtxMenu(null); setLeftTool('project'); setLocateTreeSignal((n) => n + 1); }}>
+                      <span>Select in Project View</span>
+                    </div>
+                    <div className="ctx-item" onClick={() => { setBreadcrumbCtxMenu(null); setShowFileStructure(true); }}>
+                      <span>File Structure Popup</span>
+                    </div>
+                    <div className="ctx-item" onClick={() => { setBreadcrumbCtxMenu(null); api('/api/fs/reveal', { method: 'POST', body: JSON.stringify({ path: breadcrumbCtxMenu.path }) }).catch(() => {}); }}>
+                      <span>Reveal in Finder / Explorer</span>
+                    </div>
+                  </div>
+                )}
                 <div className="breadcrumbs-actions">
                   <div className="editor-action-strip">
                     {activeTab.path?.endsWith('.py') && activePython && (
@@ -3959,6 +4217,20 @@ export const App: React.FC = () => {
               )}
 
               {activeTab?.kind === 'file' && (() => {
+                if (activeTab.path?.toLowerCase().endsWith('.ipynb')) {
+                  return (
+                    <Suspense fallback={<div style={{ padding: 20, color: 'var(--text-muted)', fontSize: 12 }}>Loading Jupyter Notebook…</div>}>
+                      <div style={{ flex: 1, minWidth: 0, height: '100%' }}>
+                        <NotebookEditor
+                          path={activeTab.path}
+                          activePython={activePython}
+                          onSaved={() => refreshGit()}
+                          onToast={showToast}
+                        />
+                      </div>
+                    </Suspense>
+                  );
+                }
                 const prevCap = detectPreviewFlavor(activeTab.path, activeTab.language, activeTab.isBinary);
                 const curPreviewMode: FilePreviewMode = prevCap ? (activeTab.previewMode || prevCap.defaultMode) : 'editor';
                 const showCodePane = !activeTab.isBinary && curPreviewMode !== 'preview';
@@ -4018,6 +4290,34 @@ export const App: React.FC = () => {
                                 });
                               }
                             }}
+                            onRunTarget={handleRunGutterTarget}
+                            onExecuteInPythonConsole={handleExecuteInPythonConsole}
+                            onOpenLocalHistory={() => {
+                              if (activeTab.path) setShowHistory(true);
+                            }}
+                            onRevealInProject={() => {
+                              setLeftTool('project');
+                              setLocateTreeSignal((n) => n + 1);
+                            }}
+                            onRevealInOS={() => {
+                              if (activeTab.path) {
+                                api('/api/fs/reveal', { method: 'POST', body: JSON.stringify({ path: activeTab.path }) }).catch(() => {});
+                              }
+                            }}
+                            onToggleWordWrap={async () => {
+                              const nextWrap = (appState?.wordWrap || 'off') === 'on' ? 'off' : 'on';
+                              setAppState((p: any) => ({ ...(p || {}), wordWrap: nextWrap }));
+                              await api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ wordWrap: nextWrap }) }).catch(() => {});
+                            }}
+                            onToggleMinimap={async () => {
+                              const nextMm = !appState?.minimap;
+                              setAppState((p: any) => ({ ...(p || {}), minimap: nextMm }));
+                              await api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ minimap: nextMm }) }).catch(() => {});
+                            }}
+                            onSendToJoyCode={async () => {
+                              await handleActivateJoyCode();
+                            }}
+                            onToast={showToast}
                             onGoToDefinition={handleGoToDefinition}
                             onGoToImplementation={handleGoToImplementation}
                             onJumpToSymbols={handleJumpToSymbols}
@@ -4253,6 +4553,8 @@ export const App: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 8px', height: 32, borderBottom: '1px solid var(--border)' }}>
                   <div className="segmented">
                     <button className={`seg-btn ${bottomTool === 'terminal' ? 'active' : ''}`} onClick={() => setBottomTool('terminal')}>Terminal</button>
+                    <button className={`seg-btn ${bottomTool === 'pyconsole' ? 'active' : ''}`} data-testid="bottom-tab-pyconsole" onClick={() => setBottomTool('pyconsole')}>Python Console</button>
+                    <button className={`seg-btn ${bottomTool === 'tests' ? 'active' : ''}`} data-testid="bottom-tab-tests" onClick={() => setBottomTool('tests')}>Tests</button>
                     <button className={`seg-btn ${bottomTool === 'problems' ? 'active' : ''}`} onClick={() => setBottomTool('problems')}>
                       Problems {diagnostics.length > 0 && <span className={`pill ${diagnostics.some((d) => d.severity === 'error') ? 'pill-red' : 'pill-orange'}`}>{diagnostics.length}</span>}
                     </button>
@@ -4287,9 +4589,29 @@ export const App: React.FC = () => {
                           externalLaunch={termLaunch}
                           onExternalHandled={() => setTermLaunch(null)}
                           onClosePanel={() => setBottomTool(null)}
+                          onOpenPythonConsole={() => setBottomTool('pyconsole')}
                         />
                       </Suspense>
                     </div>
+                  )}
+                  {bottomTool === 'pyconsole' && (
+                    <Suspense fallback={<div style={{ padding: 12, color: 'var(--text-muted)', fontSize: 12 }}>Starting Python Console &amp; SciView…</div>}>
+                      <PythonConsolePanel
+                        workspaceRoot={workspaceRoot}
+                        activePython={activePython}
+                        pendingCode={pyConsolePending}
+                      />
+                    </Suspense>
+                  )}
+                  {bottomTool === 'tests' && (
+                    <Suspense fallback={<div style={{ padding: 12, color: 'var(--text-muted)', fontSize: 12 }}>Loading Visual Test Runner…</div>}>
+                      <TestRunnerPanel
+                        workspaceRoot={workspaceRoot}
+                        activePython={activePython}
+                        pendingRun={testRunnerPending}
+                        onJumpToFile={(p, ln) => openFile(p, ln)}
+                      />
+                    </Suspense>
                   )}
                   {bottomTool === 'problems' && (
                     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -4311,7 +4633,23 @@ export const App: React.FC = () => {
                       </div>
                       <div style={{ flex: 1, overflow: 'auto', padding: '4px 2px' }}>
                         {diagnostics.map((d, i) => (
-                          <div key={i} className="tree-row" style={{ height: 28, paddingLeft: 8 }} onClick={() => openFile(d.path, d.line)}>
+                          <div
+                            key={i}
+                            className="tree-row"
+                            style={{ height: 28, paddingLeft: 8 }}
+                            onClick={() => openFile(d.path, d.line)}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setProblemsCtxMenu({
+                                x: Math.max(8, Math.min(e.clientX, window.innerWidth - 220)),
+                                y: Math.max(8, Math.min(e.clientY, window.innerHeight - 160)),
+                                path: d.path,
+                                line: d.line,
+                                text: `[${d.severity}] ${d.relPath}:${d.line} ${d.message}`,
+                              });
+                            }}
+                          >
                             {d.severity === 'error' ? <AlertCircle size={13} color="var(--red)" /> : <AlertTriangle size={13} color="var(--orange)" />}
                             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{d.message}</span>
                             <span className="pill">{d.source}</span>
@@ -4556,7 +4894,19 @@ export const App: React.FC = () => {
                           <button className="btn btn-ghost btn-sm" onClick={() => setRunLog((p) => ({ ...p, text: '' }))}>Clear</button>
                         </div>
                       </div>
-                      <div className="mono selectable" style={{ flex: 1, overflow: 'auto', padding: 10, fontSize: 12, lineHeight: 1.5, background: 'var(--bg-editor)' }}>
+                      <div
+                        className="mono selectable"
+                        data-testid="run-console-output"
+                        style={{ flex: 1, overflow: 'auto', padding: 10, fontSize: 12, lineHeight: 1.5, background: 'var(--bg-editor)' }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setRunConsoleCtxMenu({
+                            x: Math.max(8, Math.min(e.clientX, window.innerWidth - 220)),
+                            y: Math.max(8, Math.min(e.clientY, window.innerHeight - 190)),
+                          });
+                        }}
+                      >
                         {runLog.text
                           ? runLog.text.split('\n').map(renderRunOutputLine)
                           : <span style={{ color: 'var(--text-muted)' }}>暂无运行输出</span>}
@@ -4568,6 +4918,65 @@ export const App: React.FC = () => {
             </>
           )}
         </div>
+
+        {/* Run Console & Problems Right-Click Menus */}
+        {runConsoleCtxMenu && (
+          <div
+            className="context-menu"
+            data-testid="run-console-context-menu"
+            style={{ left: runConsoleCtxMenu.x, top: runConsoleCtxMenu.y, minWidth: 205 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(window.getSelection()?.toString() || runLog.text).catch(() => {}); setRunConsoleCtxMenu(null); showToast('已复制运行输出'); }}>
+              <span>Copy Output</span>
+            </div>
+            <div className="ctx-item" onClick={() => { setRunLog((p) => ({ ...p, text: '' })); setRunConsoleCtxMenu(null); }}>
+              <span>Clear All</span>
+            </div>
+            <div className="ctx-sep" />
+            <div
+              className="ctx-item"
+              onClick={() => {
+                setRunConsoleCtxMenu(null);
+                setRightTool('ai');
+                setPendingAI({
+                  action: 'bugs',
+                  prompt: 'Analyze the following execution output / stacktrace and explain the root cause and fix:\n\n' + runLog.text.slice(-5000),
+                  attachments: [],
+                });
+              }}
+            >
+              <span style={{ color: 'var(--cyan)' }}>✦ AI Analyze Output / Stacktrace</span>
+            </div>
+          </div>
+        )}
+        {problemsCtxMenu && (
+          <div
+            className="context-menu"
+            data-testid="problems-context-menu"
+            style={{ left: problemsCtxMenu.x, top: problemsCtxMenu.y, minWidth: 210 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="ctx-item" onClick={() => { const p = problemsCtxMenu; setProblemsCtxMenu(null); openFile(p.path, p.line); }}>
+              <span>Jump to Source (Line {problemsCtxMenu.line})</span>
+            </div>
+            <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(problemsCtxMenu.text).catch(() => {}); setProblemsCtxMenu(null); showToast('已复制诊断信息'); }}>
+              <span>Copy Problem Description</span>
+            </div>
+            <div className="ctx-sep" />
+            <div
+              className="ctx-item"
+              onClick={() => {
+                const p = problemsCtxMenu;
+                setProblemsCtxMenu(null);
+                setRightTool('ai');
+                setPendingAI({ action: 'refactor', prompt: `Fix this diagnostic issue:\n${p.text}`, attachments: [] });
+              }}
+            >
+              <span style={{ color: 'var(--cyan)' }}>✦ AI Quick Fix</span>
+            </div>
+          </div>
+        )}
 
         {/* Right Island */}
         {rightTool && (
@@ -4637,20 +5046,56 @@ export const App: React.FC = () => {
                     onRunCommand={runCommand}
                     onMavenLoaded={setMavenProjects}
                     onPythonLoaded={setPythonInfo}
+                    onOpenPythonConsole={() => setBottomTool('pyconsole')}
+                    onOpenTestRunner={(fw) => {
+                      setBottomTool('tests');
+                      setTestRunnerPending({ framework: fw || 'pytest', nonce: Date.now() });
+                    }}
                   />
                 </Suspense>
               )}
+              {typeof rightTool === 'string' && rightTool.startsWith('plugin:') && (() => {
+                const pid = rightTool.slice('plugin:'.length);
+                const plug = installedPlugins.find((p) => p.id === pid);
+                if (!plug) return null;
+                return (
+                  <Suspense fallback={<div style={{ padding: 14, color: 'var(--text-muted)', fontSize: 12 }}>Loading Plugin Tool Window…</div>}>
+                    <PluginToolWindowHost
+                      plugin={plug}
+                      workspaceRoot={workspaceRoot}
+                      activeTheme={theme}
+                      activeTab={activeTab}
+                      selectedText={selectedCode}
+                      onOpenDiff={(chg) => {
+                        openDiffTab({
+                          id: `diff:plugin:${chg.id}`,
+                          title: `JoyCode Diff: ${chg.path}`,
+                          original: chg.original,
+                          modified: chg.proposed,
+                          language: chg.language,
+                          readOnly: true,
+                        });
+                      }}
+                      onFilesChanged={() => {
+                        refreshGit();
+                        syncOpenTabsWithDisk();
+                      }}
+                      onToast={showToast}
+                    />
+                  </Suspense>
+                );
+              })()}
             </div>
           </>
         )}
 
-        {/* Cyber-Minimalist Labeled Right Activity Dock */}
+        {/* Cyber-Minimalist Labeled Right Activity Dock (with Dynamic JetBrains Plugin Tool Windows!) */}
         <div className="ide-rail ide-rail-right">
           <button className={`rail-btn ${rightTool === 'ai' ? 'active' : ''}`} title="AI 原生编程工作台 (DeepSeek / 豆包 / MiniMax / Claude / Codex / Antigravity)" onClick={() => setRightTool(rightTool === 'ai' ? null : 'ai')}>
             <Sparkles size={15.5} />
             <span className="rail-label">AI智脑</span>
           </button>
-          <button className={`rail-btn ${rightTool === 'toolchain' ? 'active' : ''}`} title="Maven / Gradle / Python 构建与虚拟环境" onClick={() => setRightTool(rightTool === 'toolchain' ? null : 'toolchain')}>
+          <button className={`rail-btn ${rightTool === 'toolchain' ? 'active' : ''}`} data-testid="right-rail-toolchain-btn" title="Maven / Gradle / Python / npm 构建与工具链" onClick={() => setRightTool(rightTool === 'toolchain' ? null : 'toolchain')}>
             <Hammer size={15.5} />
             <span className="rail-label">构建</span>
           </button>
@@ -4671,6 +5116,28 @@ export const App: React.FC = () => {
             <Globe size={15.5} />
             <span className="rail-label">预览</span>
           </button>
+
+          {dockableRightPlugins.length > 0 && <div className="rail-sep" />}
+          {dockableRightPlugins.slice(0, 6).map((plug) => {
+            const key: RightTool = `plugin:${plug.id}`;
+            const label = (plug.toolWindows?.[0]?.title || plug.name).slice(0, 7);
+            return (
+              <button
+                key={plug.id}
+                data-testid={`right-rail-plugin-${plug.id}`}
+                className={`rail-btn ${rightTool === key ? 'active' : ''}`}
+                title={`${plug.name}${plug.hasWebView ? ' (JCEF 原版界面)' : ' (JetBrains 插件工具窗口)'}`}
+                onClick={() => setRightTool(rightTool === key ? null : key)}
+              >
+                {plug.iconDataUrl ? (
+                  <img src={plug.iconDataUrl} alt="" style={{ width: 16, height: 16, borderRadius: 4 }} />
+                ) : (
+                  <Puzzle size={15} color="#ff8a6b" />
+                )}
+                <span className="rail-label">{label}</span>
+              </button>
+            );
+          })}
 
           <div className="rail-sep" />
 
@@ -4744,9 +5211,49 @@ export const App: React.FC = () => {
             </span>
           )}
           {activePyEnv && (
-            <span className="status-pill" onClick={() => setRightTool('toolchain')} title={`Active Python Interpreter: ${activePyEnv.path}`}>
-              {activePyEnv.version} ({activePyEnv.kind})
-            </span>
+            <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+              <span
+                className="status-pill"
+                data-testid="status-python-interpreter"
+                onClick={() => setShowPyInterpreterPopover((v) => !v)}
+                title={`PyCharm Python Interpreter: ${activePyEnv.path} (点击切换)`}
+              >
+                {activePyEnv.version} ({activePyEnv.kind})
+              </span>
+              {showPyInterpreterPopover && (
+                <div
+                  className="context-menu"
+                  data-testid="python-interpreter-popover"
+                  style={{ position: 'fixed', right: 165, bottom: 28, minWidth: 270, zIndex: 900 }}
+                >
+                  <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border)' }}>
+                    PyCharm Python Interpreters
+                  </div>
+                  {(pythonInfo?.environments || []).map((env: any) => (
+                    <div
+                      key={env.path}
+                      className="ctx-item"
+                      onClick={async () => {
+                        setActivePython(env.path);
+                        setShowPyInterpreterPopover(false);
+                        await api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ pythonInterpreter: env.path }) }).catch(() => {});
+                        showToast(`已切换 Python 解释器: ${env.name}`);
+                      }}
+                    >
+                      <span>{env.path === activePython ? '✓ ' : ''}{env.name} [{env.kind}]</span>
+                      <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>{env.version}</span>
+                    </div>
+                  ))}
+                  <div className="ctx-sep" />
+                  <div className="ctx-item" onClick={() => { setShowPyInterpreterPopover(false); setBottomTool('pyconsole'); }}>
+                    <span>Open Python Console (SciView)</span>
+                  </div>
+                  <div className="ctx-item" onClick={() => { setShowPyInterpreterPopover(false); setRightTool('toolchain'); }}>
+                    <span>Interpreter Settings / Packages...</span>
+                  </div>
+                </div>
+              )}
+            </div>
           )}
           <span
             className="status-pill mono"

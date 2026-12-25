@@ -90,6 +90,7 @@ export interface OpenTab {
   savedContent?: string;
   language?: string;
   dirty?: boolean;
+  pinned?: boolean;
   isBinary?: boolean;
   eol?: string;
   lineCount?: number;
@@ -594,4 +595,112 @@ export interface UpdateApplyResult {
   preservedDir: string;
   message: string;
 }
+
+export interface PluginToolWindow {
+  id: string;
+  title: string;
+  anchor: 'left' | 'right' | 'bottom' | string;
+  iconPath?: string;
+  iconDataUrl?: string;
+  secondary?: boolean;
+}
+
+export interface PluginAction {
+  id: string;
+  text: string;
+  description?: string;
+  shortcut?: string;
+  group?: string;
+}
+
+export interface PluginManifest {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author?: string;
+  kind?: string;
+  sourceIde?: string;
+  compatStatus?: string;
+  compatNote?: string;
+  capabilities?: string[];
+  enabled: boolean;
+  iconDataUrl?: string;
+  toolWindows?: PluginToolWindow[];
+  actions?: PluginAction[];
+  hasWebView?: boolean;
+  webViewEntry?: string;
+  webViewDir?: string;
+  sourcePluginDir?: string;
+  uiAdapter?: string;
+}
+
+export interface GutterRunItem {
+  line: number;
+  label: string;
+  kind: 'run' | 'test' | 'npm' | 'spring' | string;
+  framework?: string;
+  command: string;
+  args: string[];
+  testName?: string;
+}
+
+export interface PythonVariable {
+  name: string;
+  type: string;
+  shape?: string;
+  preview: string;
+  isTable?: boolean;
+  tableCols?: string[];
+  tableRows?: string[][];
+}
+
+export interface NodeProjectInfo {
+  packageJsonPath: string;
+  relPath: string;
+  name: string;
+  version: string;
+  packageManager: string;
+  framework?: string;
+  scripts: Record<string, string>;
+  dependencies: Record<string, string>;
+  devDependencies: Record<string, string>;
+  hasTypeScript: boolean;
+  hasVitest: boolean;
+  hasJest: boolean;
+  hasEslint: boolean;
+  hasPrettier: boolean;
+}
+
+export interface TestItem {
+  id: string;
+  name: string;
+  className?: string;
+  file: string;
+  relFile: string;
+  line: number;
+  framework: string;
+}
+
+export interface TestCaseResult {
+  id: string;
+  name: string;
+  file?: string;
+  line?: number;
+  status: 'passed' | 'failed' | 'skipped' | 'error' | string;
+  durationMs: number;
+  output?: string;
+}
+
+export interface TestRunReport {
+  framework: string;
+  command: string;
+  passed: number;
+  failed: number;
+  skipped: number;
+  durationMs: number;
+  cases: TestCaseResult[];
+  rawOutput: string;
+}
+
 
