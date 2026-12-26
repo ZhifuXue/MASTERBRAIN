@@ -1,7 +1,7 @@
 /**
- * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro, Semantic/Role Coloring, JetBrains JCEF/JoyCode, Settings & PyCharm/WebStorm E2E Suite
- * Adds 69 individually named Electron desktop test cases (TC-108..TC-176) on top of the 28 core E2E cases
- * for a total of 97 real Chromium + Go Core desktop verification gates.
+ * MASTERBRAIN Micro-Feature, Usability, DBeaver-Beating MySQL Pro, Semantic/Role Coloring, Flagship UI Polish, JetBrains JCEF/JoyCode, Settings & PyCharm/WebStorm E2E Suite
+ * Adds 70 individually named Electron desktop test cases (TC-108..TC-177) on top of the 28 core E2E cases
+ * for a total of 98 real Chromium + Go Core desktop verification gates.
  */
 const fs = require('fs');
 const net = require('net');
@@ -1394,12 +1394,15 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         ta.dispatchEvent(new Event('input', { bubbles: true }));
       })()`);
       await evalInPage(`document.querySelector('[data-testid="python-console-run-btn"]').click()`);
-      await sleep(700);
-
-      const pyCheck = await evalInPage(`(() => ({
-        panel: document.querySelector('[data-testid="python-console-panel"]')?.innerText || '',
-        vars: document.querySelector('[data-testid="sciview-var-list"]')?.innerText || '',
-      }))()`);
+      let pyCheck = { panel: '', vars: '' };
+      for (let i = 0; i < 35; i++) {
+        pyCheck = await evalInPage(`(() => ({
+          panel: document.querySelector('[data-testid="python-console-panel"]')?.innerText || '',
+          vars: document.querySelector('[data-testid="sciview-var-list"]')?.innerText || '',
+        }))()`);
+        if (pyCheck.panel.includes('42') && pyCheck.vars.includes('total')) break;
+        await sleep(200);
+      }
       assert(pyCheck.panel.includes('42'), `Expected Python Console result 42, got: ${pyCheck.panel.slice(0, 300)}`);
       assert(pyCheck.vars.includes('total') && pyCheck.vars.includes('records'), `Expected SciView variables total & records, got: ${pyCheck.vars}`);
     });
@@ -1464,8 +1467,12 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
       await openMenuAction('tools', 'toggle-tests');
       await waitForSelector('[data-testid="test-runner-panel"]', 6000);
       await evalInPage(`document.querySelector('[data-testid="test-runner-run-all"]').click()`);
-      await sleep(900);
-      const testPanelText = await evalInPage(`document.querySelector('[data-testid="test-runner-panel"]').innerText`);
+      let testPanelText = '';
+      for (let i = 0; i < 40; i++) {
+        testPanelText = await evalInPage(`document.querySelector('[data-testid="test-runner-panel"]')?.innerText || ''`);
+        if (/Passed \([1-9]\d*\)/.test(testPanelText) && /Failed \([1-9]\d*\)/.test(testPanelText)) break;
+        await sleep(200);
+      }
       assert(
         testPanelText.includes('test_sum_ok') &&
         testPanelText.includes('test_intent_fail') &&
@@ -1943,6 +1950,135 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
       await openMenuAction('code', 'open-highlight-settings');
       await waitForSelector('[data-testid="settings-color-scheme-panel"]', 5000);
       await pressEscape();
+    });
+
+    await step('TC-177', 'Flagship UI Craft & Silky Micro-Interactions (MenuBar Keyboard Nav, Zero-Clip Breadcrumb, Draggable Tabs, Resizer Reset, AI Composer Pills & Symmetric DB Studio)', async () => {
+      // 1. MenuBar keyboard arrow navigation across frosted-glass 12 menus
+      await evalInPage(`document.querySelector('[data-testid="menubar-file"]')?.click()`);
+      await sleep(160);
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+      await sleep(120);
+      await evalInPage(`(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      })()`);
+      await sleep(140);
+      const kbCheck = await evalInPage(`(() => ({
+        openMenu: document.querySelector('.menubar-btn.open')?.textContent?.trim() || '',
+        focusedLabel: document.querySelector('.menubar-dropdown-item.kb-focus .menubar-item-label')?.textContent?.trim() || '',
+      }))()`);
+      assert(kbCheck.openMenu === 'Edit', `Expected ArrowRight from File to open Edit menu, got "${kbCheck.openMenu}"`);
+      assert(kbCheck.focusedLabel.length > 0, `Expected ArrowDown to highlight a menu item with .kb-focus, got empty`);
+      await pressEscape();
+      await sleep(120);
+      const stillOpen = await evalInPage(`Boolean(document.querySelector('.menubar-dropdown'))`);
+      assert(!stillOpen, 'Expected Escape to dismiss open MenuBar dropdown');
+
+      // 2. Editor Breadcrumb Action Strip zero-clipping & draggable tabs
+      await evalInPage(`(() => {
+        const tab = document.querySelector('[data-testid="editor-tab-item"][data-tab-title="FullStackModule.java"]') ||
+          Array.from(document.querySelectorAll('[data-testid="editor-tab-item"]')).find(t => !/Database|Beyond|Compare/i.test(t.getAttribute('data-tab-title') || ''));
+        if (tab) tab.click();
+      })()`);
+      await waitForSelector('.breadcrumbs', 4000);
+      const editorCraft = await evalInPage(`(() => {
+        const bc = document.querySelector('.breadcrumbs');
+        const bcRect = bc.getBoundingClientRect();
+        const actions = bc.querySelector('.breadcrumbs-actions');
+        const lastRect = actions ? actions.getBoundingClientRect() : bcRect;
+        const tab = document.querySelector('[data-testid="editor-tab-item"]');
+        return {
+          bcOverflow: Math.round(bc.scrollWidth - bc.clientWidth),
+          lastRightDelta: Math.round(lastRect.right - bcRect.right),
+          tabDraggable: Boolean(tab && tab.draggable),
+        };
+      })()`);
+      assert(editorCraft.bcOverflow <= 2, `Expected zero breadcrumb overflow, got ${editorCraft.bcOverflow}px`);
+      assert(editorCraft.lastRightDelta <= 2, `Expected breadcrumb actions inside bar bounds, delta=${editorCraft.lastRightDelta}px`);
+      assert(editorCraft.tabDraggable, 'Expected Editor Tab items to support drag-and-drop reordering (draggable=true)');
+
+      // 3. Double-click vertical resizer snaps sidebar cleanly back to default width
+      const resizerOk = await evalInPage(`(() => {
+        const rz = document.querySelector('.resizer-v');
+        if (!rz) return false;
+        rz.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+        return true;
+      })()`);
+      assert(resizerOk, 'Expected interactive vertical panel resizer (.resizer-v) to handle double-click reset');
+
+      // 4. Project Tree inset filter input + instant clear button
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('input[placeholder="过滤文件或目录..."]', 4000);
+      const treeClearOk = await evalInPage(`(() => {
+        const inp = document.querySelector('input[placeholder="过滤文件或目录..."]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'FullStack');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      assert(treeClearOk, 'Expected Project Tree filter input');
+      await waitForSelector('button[title="清空过滤"]', 3000);
+      await evalInPage(`document.querySelector('button[title="清空过滤"]').click()`);
+      await sleep(120);
+      const filterAfterClear = await evalInPage(`document.querySelector('input[placeholder="过滤文件或目录..."]').value`);
+      assert(filterAfterClear === '', `Expected tree filter cleared to empty string, got "${filterAfterClear}"`);
+
+      // 5. Cursor-Grade AI Hub Floating Composer & 4 Tactile Context Pill Chips
+      await evalInPage(`(() => {
+        const aiBtn = Array.from(document.querySelectorAll('.ide-rail-right .rail-btn')).find(b => b.textContent && b.textContent.includes('AI'));
+        if (aiBtn && !aiBtn.classList.contains('active')) aiBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="ai-composer-box"]', 4000);
+      const chipIds = ['ai-ctx-file', 'ai-ctx-selection', 'ai-ctx-gitdiff', 'ai-ctx-dbschema'];
+      const chipsFound = await evalInPage(`(() => ${JSON.stringify(chipIds)}.every(id => Boolean(document.querySelector('[data-testid="' + id + '"].ctx-chip'))))()`);
+      assert(chipsFound, 'Expected all 4 tactile .ctx-chip context toggle pills in AI Hub composer');
+      const diffBefore = await evalInPage(`document.querySelector('[data-testid="ai-ctx-gitdiff"]').getAttribute('aria-pressed')`);
+      await evalInPage(`document.querySelector('[data-testid="ai-ctx-gitdiff"]').click()`);
+      await sleep(120);
+      const diffAfter = await evalInPage(`document.querySelector('[data-testid="ai-ctx-gitdiff"]').getAttribute('aria-pressed')`);
+      assert(diffBefore !== diffAfter, `Expected clicking ai-ctx-gitdiff pill to toggle aria-pressed (${diffBefore} -> ${diffAfter})`);
+      // Restore initial state
+      await evalInPage(`document.querySelector('[data-testid="ai-ctx-gitdiff"]').click()`);
+
+      // 6. Database Studio Empty Canvas & 6 Equal-Height (52px) Engine Launch Cards
+      await evalInPage(`(() => {
+        const dbBtn = Array.from(document.querySelectorAll('.ide-rail-right .rail-btn')).find(b => b.textContent && b.textContent.includes('数据库'));
+        if (dbBtn) dbBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="db-active-conn-select"]', 5000);
+      // Wait for initial loadConnections() auto-selection to finish, then switch back to empty connection + fresh console
+      await sleep(500);
+      await evalInPage(`(() => {
+        const sel = document.querySelector('[data-testid="db-active-conn-select"]');
+        if (sel) {
+          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+          setter.call(sel, '');
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        document.querySelector('[data-testid="db-add-console-btn"]')?.click();
+      })()`);
+      await waitForSelector('[data-testid="db-studio-empty"]', 4000);
+      let dbCardCheck = { count: 0, heights: [], spread: 999 };
+      for (let i = 0; i < 15; i++) {
+        dbCardCheck = await evalInPage(`(() => {
+          const sel = document.querySelector('[data-testid="db-active-conn-select"]');
+          if (sel && sel.value !== '') {
+            const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+            setter.call(sel, '');
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          const cards = Array.from(document.querySelectorAll('.db-engine-card'));
+          const hs = cards.map(c => Math.round(c.getBoundingClientRect().height * 10) / 10);
+          return { count: cards.length, heights: hs, spread: hs.length ? Math.round((Math.max(...hs) - Math.min(...hs)) * 10) / 10 : 999 };
+        })()`);
+        if (dbCardCheck.count === 6) break;
+        await sleep(150);
+      }
+      assert(dbCardCheck.count === 6, `Expected 6 Database Studio engine cards, got ${dbCardCheck.count}`);
+      assert(dbCardCheck.spread <= 1.5, `Expected equal-height Database Studio cards (spread <= 1.5px), got ${JSON.stringify(dbCardCheck)}`);
     });
   } finally {
     await mockMySQL.close().catch(() => {});

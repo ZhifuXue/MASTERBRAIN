@@ -2361,7 +2361,69 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                       ))}
                     </tbody>
                   </table>
-                ) : null}
+                ) : (
+                  <div className="db-studio-empty" data-testid="db-studio-empty">
+                    {!activeId ? (
+                      <>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, textAlign: 'center' }}>
+                          <div style={{ width: 40, height: 40, borderRadius: 11, background: 'var(--bg-panel)', border: '1px solid var(--border-strong)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 6px 18px rgba(0,0,0,0.28)' }}>
+                            <Database size={18} color="var(--cyan)" />
+                          </div>
+                          <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-bright)' }}>Database Studio</div>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(122px, 1fr))', gap: 8, width: '100%', maxWidth: 460 }}>
+                          <button type="button" className="db-engine-card" onClick={() => openNewConnectionModal('mysql')}>
+                            <Database size={15} color="#38bdf8" style={{ flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>MySQL</div>
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>JDBC / DSN</div>
+                            </div>
+                          </button>
+                          <button type="button" className="db-engine-card" onClick={() => openNewConnectionModal('postgres')}>
+                            <Database size={15} color="#818cf8" style={{ flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>PostgreSQL</div>
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Native Go</div>
+                            </div>
+                          </button>
+                          <button type="button" className="db-engine-card" onClick={() => openNewConnectionModal('sqlite')}>
+                            <Database size={15} color="#34d399" style={{ flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>SQLite</div>
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Local File</div>
+                            </div>
+                          </button>
+                          <button type="button" className="db-engine-card" onClick={() => openNewConnectionModal('redis')}>
+                            <Database size={15} color="#fb7185" style={{ flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>Redis</div>
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>Key / CLI</div>
+                            </div>
+                          </button>
+                          <button type="button" className="db-engine-card" onClick={() => openNewConnectionModal('elasticsearch')}>
+                            <Database size={15} color="#f59e0b" style={{ flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>Elasticsearch</div>
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>REST DSL</div>
+                            </div>
+                          </button>
+                          <button type="button" className="db-engine-card" onClick={importIdeaDS}>
+                            <Upload size={15} color="var(--green-bright)" style={{ flexShrink: 0 }} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap' }}>DataGrip</div>
+                              <div style={{ fontSize: 10, color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>一键导入</div>
+                            </div>
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, color: 'var(--text-muted)', fontSize: 12 }}>
+                        <Play size={18} color="var(--accent-text)" style={{ opacity: 0.7 }} />
+                        <span>点击左侧数据表即刻浏览，或按 <span className="kbd">{fmtShortcut('⌘↵')}</span> 执行上方 SQL</span>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {showInspector && activeResultObj?.isSelect && selectedRowIdx !== null && displayedRows[selectedRowIdx] && (

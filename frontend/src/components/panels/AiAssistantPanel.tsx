@@ -837,23 +837,14 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="panel-header">
         <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <Sparkles size={13} color="var(--accent-text)" /> AI Hub
+          <Sparkles size={13.5} color="var(--accent-text)" />
+          <span>AI Hub</span>
         </span>
-        <div style={{ display: 'flex', gap: 3, alignItems: 'center' }}>
-          {activeFile && onTriggerInlineEdit && (
-            <button
-              className="btn btn-sm"
-              style={{ height: 22, padding: '0 6px', fontSize: 10.5, borderColor: 'rgba(59,124,246,0.45)', color: 'var(--accent-text)' }}
-              title={`在编辑器光标/选区处呼出内联改写条 (${fmtShortcut('⌘I')})`}
-              onClick={onTriggerInlineEdit}
-            >
-              <Wand2 size={11} /> {fmtShortcut('⌘I')}
-            </button>
-          )}
-          <div className="segmented" style={{ height: 22 }}>
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+          <div className="segmented" style={{ height: 23 }}>
             <button
               className={`seg-btn ${aiMode === 'visual-edit' ? 'active' : ''}`}
-              style={{ padding: '0 6px', fontSize: 10.5 }}
+              style={{ padding: '0 7px', fontSize: 10.5 }}
               onClick={() => setAiMode('visual-edit')}
               title="自动解析多文件代码变更并生成红绿 Diff 审查卡片"
             >
@@ -861,7 +852,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             </button>
             <button
               className={`seg-btn ${aiMode === 'chat' ? 'active' : ''}`}
-              style={{ padding: '0 6px', fontSize: 10.5 }}
+              style={{ padding: '0 7px', fontSize: 10.5 }}
               onClick={() => setAiMode('chat')}
               title="架构问答与分析"
             >
@@ -870,15 +861,16 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             <button
               className={`seg-btn ${aiMode === 'desktop-web' ? 'active' : ''}`}
               data-testid="ai-mode-desktop-web"
-              style={{ padding: '0 6px', fontSize: 10.5 }}
+              style={{ padding: '0 7px', fontSize: 10.5 }}
               onClick={() => openEmbeddedDesktopSession(currentProvider?.webChatUrl)}
               title="免 API Key：直接登录 DeepSeek / 豆包 / Claude / ChatGPT 账号，持久保持登录态"
             >
-              免Key登录
+              免Key
             </button>
           </div>
           <button
             className="btn btn-ghost btn-sm"
+            style={{ width: 24, height: 23, padding: 0 }}
             title="配置服务商、Base URL 与 API Key"
             onClick={() => {
               setEditProv(currentProvider ? { ...currentProvider } : null);
@@ -886,10 +878,10 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               setShowSettings(!showSettings);
             }}
           >
-            <Settings size={12} />
+            <Settings size={12.5} />
           </button>
-          <button className="btn btn-ghost btn-sm" title="清空当前对话" onClick={() => setMessages([])}>
-            <Trash2 size={12} />
+          <button className="btn btn-ghost btn-sm" style={{ width: 24, height: 23, padding: 0 }} title="清空当前对话" onClick={() => setMessages([])}>
+            <Trash2 size={12.5} />
           </button>
         </div>
       </div>
@@ -1596,67 +1588,79 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               </div>
             ) : currentProvider.mode === 'http' && currentProvider.requiresKey && !currentProvider.detected ? (
               <div style={{
-                padding: 12, borderRadius: 10, border: '1px solid var(--border-strong)',
-                background: 'linear-gradient(155deg, rgba(59,124,246,0.09) 0%, rgba(79,192,207,0.03) 100%)',
-                display: 'flex', flexDirection: 'column', gap: 8,
+                padding: '12px 12px 11px',
+                borderRadius: 11,
+                border: '1px solid var(--border-strong)',
+                background: 'linear-gradient(155deg, rgba(66,130,246,0.11) 0%, rgba(88,184,248,0.025) 100%), var(--bg-panel-alt)',
+                boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.06)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 9,
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
-                    快速接入 · {currentProvider.name}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-bright)' }}>
+                    接入 {currentProvider.shortName || currentProvider.name}
+                  </span>
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    {currentProvider.consoleUrl && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ height: 21, padding: '0 6px', fontSize: 10.5, color: 'var(--accent-text)' }}
+                        onClick={() => openExternalUrlReliable(currentProvider.consoleUrl)}
+                        title="打开官网获取 API Key"
+                      >
+                        <ExternalLink size={10.5} /> 获取 Key
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ height: 21, padding: '0 6px', fontSize: 10.5, color: 'var(--green-bright)' }}
+                      onClick={() => {
+                        setShowDesktopSync(true);
+                        syncDesktopApps(false);
+                      }}
+                      title="自动同步本机桌面端登录态"
+                    >
+                      <RefreshCw size={10.5} /> 桌面同步
+                    </button>
                   </div>
-                  <span className="pill pill-orange">支持免 Key / Key</span>
                 </div>
-                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                  {currentProvider.webChatUrl && (
-                    <button
-                      className="btn btn-primary btn-sm"
-                      style={{ flex: 1 }}
-                      onClick={() => openEmbeddedDesktopSession(currentProvider.webChatUrl, currentProvider.id)}
-                    >
-                      <Monitor size={11.5} /> 免 Key 直接登录账号
-                    </button>
-                  )}
+
+                {currentProvider.webChatUrl && (
                   <button
-                    className="btn btn-sm"
-                    style={{ flex: 1 }}
-                    onClick={() => {
-                      setShowDesktopSync(true);
-                      syncDesktopApps(false);
-                    }}
+                    className="btn btn-primary btn-sm"
+                    style={{ height: 29, width: '100%' }}
+                    onClick={() => openEmbeddedDesktopSession(currentProvider.webChatUrl, currentProvider.id)}
                   >
-                    <RefreshCw size={11.5} color="var(--green-bright)" /> 同步本机桌面端
+                    <Monitor size={12} /> 免 Key 直接登录账号
                   </button>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  {currentProvider.consoleUrl && (
-                    <button
-                      className="btn btn-sm"
-                      style={{ flex: 1 }}
-                      onClick={() => openExternalUrlReliable(currentProvider.consoleUrl)}
-                    >
-                      <ExternalLink size={11.5} color="var(--accent-text)" /> 打开官网获取 API Key
-                    </button>
-                  )}
-                  {currentProvider.webChatUrl && (
-                    <button
-                      className="btn btn-sm"
-                      style={{ flex: 1 }}
-                      onClick={() => openExternalUrlReliable(currentProvider.webChatUrl)}
-                    >
-                      <Globe size={11.5} color="var(--cyan)" /> 浏览器打开网页版
-                    </button>
-                  )}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                )}
+
+                <div style={{ display: 'flex', gap: 5 }}>
                   <input
                     className="input mono"
                     type="password"
-                    placeholder={`粘贴 ${currentProvider.shortName || currentProvider.name} API Key...`}
+                    style={{ flex: 1, height: 28, fontSize: 11 }}
+                    placeholder={`或粘贴 ${currentProvider.shortName || currentProvider.name} API Key...`}
                     value={quickKey}
                     onChange={(e) => setQuickKey(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && quickKey.trim() && !testBusy) {
+                        const next = {
+                          ...currentProvider,
+                          apiKey: quickKey.trim(),
+                          model: activeModel.trim() || quickModel.trim() || currentProvider.model,
+                        };
+                        setActiveModel(next.model || '');
+                        saveAndTestProvider(next, false);
+                      }
+                    }}
                   />
                   <button
-                    className="btn btn-primary btn-sm"
+                    className="btn btn-sm"
+                    style={{ height: 28, padding: '0 10px' }}
                     disabled={testBusy || !quickKey.trim()}
                     onClick={() => {
                       const next = {
@@ -1668,19 +1672,20 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                       saveAndTestProvider(next, false);
                     }}
                   >
-                    {testBusy ? '正在验证并拉取模型...' : '保存并实时拉取全量模型'}
+                    {testBusy ? '验证中' : '保存'}
                   </button>
-                  {testFeedback && (
-                    <div style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, color: testFeedback.ok ? 'var(--green-bright)' : 'var(--red)' }}>
-                      {testFeedback.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
-                      <span>{testFeedback.message}</span>
-                    </div>
-                  )}
                 </div>
+
+                {testFeedback && (
+                  <div style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 5, color: testFeedback.ok ? 'var(--green-bright)' : 'var(--red)' }}>
+                    {testFeedback.ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                    <span>{testFeedback.message}</span>
+                  </div>
+                )}
               </div>
             ) : (
               <div style={{
-                padding: '9px 11px', borderRadius: 8, border: '1px solid var(--border)',
+                padding: '9px 11px', borderRadius: 10, border: '1px solid var(--border)',
                 background: 'var(--bg-panel-alt)',
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8,
               }}>
@@ -1694,50 +1699,45 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               </div>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               <button
-                className="cyber-suite-btn"
-                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="ai-prompt-chip"
                 disabled={!activeFile}
                 onClick={() => onTriggerInlineEdit?.()}
               >
-                <Wand2 size={13} color="var(--accent-text)" />
+                <Wand2 size={12} color="var(--accent-text)" />
                 <span>内联改写 {fmtShortcut('⌘I')}</span>
               </button>
               <button
-                className="cyber-suite-btn"
-                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="ai-prompt-chip"
                 disabled={!activeFile}
                 onClick={() => sendPrompt('重构当前文件代码，提升清晰度与性能，并以完整文件代码块输出以便逐块可视化审查。', 'visual-edit')}
               >
-                <Layers size={13} color="var(--cyan)" />
+                <Layers size={12} color="var(--cyan)" />
                 <span>代码重构</span>
               </button>
               <button
-                className="cyber-suite-btn"
-                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="ai-prompt-chip"
                 disabled={!activeFile}
                 onClick={() => sendPrompt('排查当前文件的潜在 Bug、空指针与边界问题，并给出可直接应用的可视化修复代码。', 'visual-edit')}
               >
-                <Bug size={13} color="var(--orange)" />
+                <Bug size={12} color="var(--orange)" />
                 <span>排查 Bug</span>
               </button>
               <button
-                className="cyber-suite-btn"
-                style={{ opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="ai-prompt-chip"
                 disabled={!activeFile}
                 onClick={() => sendPrompt('为当前文件编写完整的单元测试文件（使用准确的新建测试文件路径输出代码块）。', 'visual-edit')}
               >
-                <TestTube2 size={13} color="var(--green-bright)" />
+                <TestTube2 size={12} color="var(--green-bright)" />
                 <span>生成单测</span>
               </button>
               <button
-                className="cyber-suite-btn"
-                style={{ gridColumn: '1 / -1', justifyContent: 'center', opacity: activeFile ? 1 : 0.45, cursor: activeFile ? 'pointer' : 'not-allowed' }}
+                className="ai-prompt-chip"
                 disabled={!activeFile}
                 onClick={() => sendPrompt('清晰拆解这个文件的核心架构、数据流与关键函数逻辑。', 'explain')}
               >
-                <BookOpen size={13} color="var(--accent-text)" />
+                <BookOpen size={12} color="var(--accent-text)" />
                 <span>解释当前文件</span>
               </button>
             </div>
@@ -1808,38 +1808,19 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         </div>
       )}
 
-      {/* Composer */}
-      <div style={{ padding: 9, borderTop: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 11, color: 'var(--text-secondary)' }}>
-          <Paperclip size={11} color="var(--text-muted)" />
-          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }}>
-            <input type="checkbox" checked={attachFile} onChange={(e) => setAttachFile(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 当前文件
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }}>
-            <input type="checkbox" checked={attachSelection} onChange={(e) => setAttachSelection(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> 选区
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }}>
-            <input type="checkbox" checked={attachGitDiff} onChange={(e) => setAttachGitDiff(e.target.checked)} style={{ accentColor: 'var(--accent)' }} /> Git Diff
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: 'pointer' }} title={activeDbName ? `附带数据库 ${activeDbName} 表结构` : '附带当前连接数据库表结构'}>
-            <input type="checkbox" checked={attachDbSchema} onChange={(e) => setAttachDbSchema(e.target.checked)} style={{ accentColor: 'var(--orange)' }} />
-            <span style={attachDbSchema ? { color: 'var(--orange)', fontWeight: 500 } : undefined}>DB 表结构</span>
-          </label>
-        </div>
-        <div style={{
-          display: 'flex', gap: 6, alignItems: 'flex-end',
-          background: 'var(--bg-input)', border: '1px solid var(--border-strong)',
-          borderRadius: 9, padding: '6px 7px 6px 9px',
-        }}>
+      {/* Cursor-Grade Floating AI Composer */}
+      <div style={{ padding: '8px 9px 9px', borderTop: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
+        <div className="ai-composer-box" data-testid="ai-composer-box">
           <textarea
             rows={2}
             style={{
-              flex: 1, resize: 'none', background: 'transparent', border: 'none', outline: 'none',
-              color: 'var(--text-primary)', fontSize: 12.5, fontFamily: 'inherit', lineHeight: 1.45,
+              width: '100%', resize: 'none', background: 'transparent', border: 'none', outline: 'none',
+              color: 'var(--text-primary)', fontSize: 12.5, fontFamily: 'inherit', lineHeight: 1.48,
+              padding: 0,
             }}
             placeholder={
               aiMode === 'visual-edit'
-                ? `让 ${currentProvider?.shortName || 'AI'} 可视化写代码或改多文件...`
+                ? `让 ${currentProvider?.shortName || 'AI'} 可视化写代码或重构多文件...`
                 : `向 ${currentProvider?.shortName || 'AI'} 提问（解读 / 排查 / SQL）...`
             }
             value={input}
@@ -1851,11 +1832,73 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               }
             }}
           />
-          {streaming ? (
-            <button className="btn btn-danger btn-sm" style={{ height: 30, width: 30, padding: 0 }} onClick={() => abortRef.current?.abort()} title="停止生成"><StopCircle size={14} /></button>
-          ) : (
-            <button className="btn btn-primary btn-sm" style={{ height: 30, width: 30, padding: 0 }} disabled={!input.trim()} onClick={() => sendPrompt()} title="发送 (Enter)"><Send size={13.5} /></button>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingTop: 2 }}>
+            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center', minWidth: 0 }}>
+              <Paperclip size={11} color="var(--text-muted)" style={{ flexShrink: 0, marginRight: 1 }} />
+              <button
+                type="button"
+                data-testid="ai-ctx-file"
+                className={`ctx-chip ${attachFile ? 'active' : ''}`}
+                aria-pressed={attachFile}
+                onClick={() => setAttachFile((v) => !v)}
+                title="附带当前打开的编辑器文件作为上下文"
+              >
+                @文件
+              </button>
+              <button
+                type="button"
+                data-testid="ai-ctx-selection"
+                className={`ctx-chip ${attachSelection ? 'active' : ''}`}
+                aria-pressed={attachSelection}
+                onClick={() => setAttachSelection((v) => !v)}
+                title="仅附带编辑器中选中的代码片段"
+              >
+                @选区
+              </button>
+              <button
+                type="button"
+                data-testid="ai-ctx-gitdiff"
+                className={`ctx-chip ${attachGitDiff ? 'active' : ''}`}
+                aria-pressed={attachGitDiff}
+                onClick={() => setAttachGitDiff((v) => !v)}
+                title="附带当前仓库 Git Diff 变更"
+              >
+                @Diff
+              </button>
+              <button
+                type="button"
+                data-testid="ai-ctx-dbschema"
+                className={`ctx-chip ${attachDbSchema ? 'active-orange' : ''}`}
+                aria-pressed={attachDbSchema}
+                onClick={() => setAttachDbSchema((v) => !v)}
+                title={activeDbName ? `附带数据库 ${activeDbName} 表结构` : '附带当前连接数据库表结构'}
+              >
+                @DB
+              </button>
+            </div>
+            {streaming ? (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                style={{ height: 27, width: 27, padding: 0, borderRadius: 8, flexShrink: 0 }}
+                onClick={() => abortRef.current?.abort()}
+                title="停止生成"
+              >
+                <StopCircle size={13.5} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ height: 27, width: 27, padding: 0, borderRadius: 8, flexShrink: 0 }}
+                disabled={!input.trim()}
+                onClick={() => sendPrompt()}
+                title="发送 (Enter)"
+              >
+                <Send size={12.5} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
       </>

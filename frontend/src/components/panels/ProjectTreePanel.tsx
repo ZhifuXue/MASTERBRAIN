@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   Box, CheckCircle2, ChevronDown, ChevronRight, ChevronsDownUp, Crosshair,
   DownloadCloud, Eye, EyeOff, File, FilePlus, FolderGit2, FolderOpen,
-  FolderPlus, GitBranch, Hammer, Library, Package, RefreshCw, XCircle,
+  FolderPlus, GitBranch, Hammer, Library, Package, RefreshCw, Search, X, XCircle,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -1102,14 +1102,46 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         </div>
       ) : null}
 
-      <div style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)' }}>
-        <input
-          className="input"
-          style={{ width: '100%', padding: '4px 8px', fontSize: 11.5 }}
-          placeholder="Quick filter tree..."
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
+      <div style={{ padding: '7px 8px', borderBottom: '1px solid var(--border)' }}>
+        <div style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          height: 27,
+          padding: '0 8px',
+          borderRadius: 7,
+          background: 'var(--bg-input)',
+          border: '1px solid var(--border)',
+        }}>
+          <Search size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+          <input
+            style={{
+              flex: 1,
+              minWidth: 0,
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              boxShadow: 'none',
+              color: 'var(--text-primary)',
+              fontSize: 11.5,
+              fontFamily: 'inherit',
+            }}
+            placeholder="过滤文件或目录..."
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          {filter && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ width: 16, height: 16, padding: 0, color: 'var(--text-muted)' }}
+              onClick={() => setFilter('')}
+              title="清空过滤"
+            >
+              <X size={11} />
+            </button>
+          )}
+        </div>
       </div>
 
       <div

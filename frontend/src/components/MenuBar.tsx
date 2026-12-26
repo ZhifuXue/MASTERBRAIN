@@ -37,6 +37,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   onOpenRecent,
 }) => {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
+  const [focusIdx, setFocusIdx] = useState<number>(-1);
+  const menusRef = React.useRef<{ key: string; label: string; items: MenuEntry[] }[]>([]);
   const isWinOverlay = window.jetlite?.platform === 'win32';
   const isMacDesktop = window.jetlite?.platform === 'darwin';
 
@@ -50,11 +52,54 @@ export const MenuBar: React.FC<MenuBarProps> = ({
   }, []);
 
   useEffect(() => {
+    setFocusIdx(-1);
     if (!openMenu) return;
     window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'menubar' } }));
     const onDocClick = () => setOpenMenu(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
+      const list = menusRef.current;
+      const mIdx = list.findIndex((x) => x.key === openMenu);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setOpenMenu(null);
+        return;
+      }
+      if (e.key === 'ArrowRight' && mIdx >= 0) {
+        e.preventDefault();
+        setOpenMenu(list[(mIdx + 1) % list.length].key);
+        return;
+      }
+      if (e.key === 'ArrowLeft' && mIdx >= 0) {
+        e.preventDefault();
+        setOpenMenu(list[(mIdx - 1 + list.length) % list.length].key);
+        return;
+      }
+      if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && mIdx >= 0) {
+        e.preventDefault();
+        const items = list[mIdx].items;
+        const actionable = items.map((it, i) => (it.type === 'sep' ? -1 : i)).filter((i) => i >= 0);
+        if (actionable.length === 0) return;
+        setFocusIdx((cur) => {
+          const pos = actionable.indexOf(cur);
+          if (e.key === 'ArrowDown') return actionable[(pos + 1) % actionable.length];
+          return actionable[(pos - 1 + actionable.length) % actionable.length];
+        });
+        return;
+      }
+      if (e.key === 'Enter' && mIdx >= 0) {
+        setFocusIdx((cur) => {
+          const item = cur >= 0 ? list[mIdx].items[cur] : null;
+          if (item && item.type !== 'sep') {
+            e.preventDefault();
+            if (item.onClick) item.onClick();
+            else if (item.id) {
+              setOpenMenu(null);
+              onAction(item.id);
+            }
+          }
+          return cur;
+        });
+      }
     };
     window.addEventListener('click', onDocClick);
     window.addEventListener('keydown', onKey);
@@ -304,6 +349,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
     },
   ];
 
+  menusRef.current = menus;
+
   return (
     <div
       className="ide-menubar"
@@ -353,7 +400,8 @@ export const MenuBar: React.FC<MenuBarProps> = ({
                         type="button"
                         role="menuitem"
                         data-testid={item.id ? `menu-action-${item.id}` : undefined}
-                        className={`menubar-dropdown-item ${item.accent ? 'accent' : ''}`}
+                        className={`menubar-dropdown-item ${item.accent ? 'accent' : ''} ${focusIdx === idx ? 'kb-focus' : ''}`}
+                        onMouseEnter={() => setFocusIdx(idx)}
                         onClick={() => {
                           if (item.onClick) item.onClick();
                           else if (item.id) fire(item.id);

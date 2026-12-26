@@ -187,6 +187,9 @@ export const App: React.FC = () => {
   }, [tabs]);
   const [activeTabId, setActiveTabId] = useState<string>('');
   const [splitTabId, setSplitTabId] = useState<string>('');
+  const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
+  const [resizingSide, setResizingSide] = useState<'left' | 'right' | 'bottom' | null>(null);
   const [closedTabs, setClosedTabs] = useState<{ path: string; title: string }[]>([]);
   const [recentFiles, setRecentFiles] = useState<{ path: string; relPath: string; title: string }[]>([]);
   const [navHistory, setNavHistory] = useState<{ path: string; line?: number; col?: number }[]>([]);
@@ -2644,17 +2647,43 @@ export const App: React.FC = () => {
     const startX = e.clientX;
     const startY = e.clientY;
     const initL = leftWidth, initR = rightWidth, initB = bottomHeight;
+    setResizingSide(dir);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = dir === 'bottom' ? 'row-resize' : 'col-resize';
     const onMove = (ev: MouseEvent) => {
       if (dir === 'left') setLeftWidth(Math.max(200, Math.min(540, initL + (ev.clientX - startX))));
       if (dir === 'right') setRightWidth(Math.max(260, Math.min(640, initR - (ev.clientX - startX))));
       if (dir === 'bottom') setBottomHeight(Math.max(130, Math.min(540, initB - (ev.clientY - startY))));
     };
     const onUp = () => {
+      setResizingSide(null);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+  };
+
+  const resetPanelSize = (dir: 'left' | 'right' | 'bottom') => {
+    if (dir === 'left') setLeftWidth(270);
+    else if (dir === 'right') setRightWidth(340);
+    else setBottomHeight(250);
+    showToast('已重置面板至推荐尺寸');
+  };
+
+  const reorderTabs = (fromId: string, toId: string) => {
+    if (!fromId || !toId || fromId === toId) return;
+    setTabs((prev) => {
+      const fromIdx = prev.findIndex((t) => t.id === fromId);
+      const toIdx = prev.findIndex((t) => t.id === toId);
+      if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
   };
 
   // Clickable stack-trace lines in Run Output (e.g. src/app.py:42 or Main.java:18)
@@ -2923,37 +2952,40 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {/* Unmistakable Dedicated Update Button — always clearly visible in topbar right */}
+          {/* Unmistakable Dedicated Update Button — refined glass pill with live status */}
           <button
             type="button"
             data-testid="topbar-update-btn"
             onClick={() => setShowUpdateModal(true)}
             title="打开 MASTERBRAIN 检查更新与无感热升级中心（自动清理旧安装包，100% 保留配置与项目状态）"
             style={{
-              height: 26,
-              padding: '0 9px',
-              borderRadius: 999,
+              height: 28,
+              padding: '0 10px',
+              borderRadius: 8,
               border: updateStatus?.hasUpdate
-                ? '1px solid rgba(52, 211, 153, 0.58)'
+                ? '1px solid rgba(82, 211, 148, 0.55)'
                 : '1px solid var(--border-strong)',
               background: updateStatus?.hasUpdate
-                ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(56, 189, 248, 0.16))'
-                : 'var(--bg-surface-2)',
+                ? 'linear-gradient(135deg, rgba(56, 184, 120, 0.24), rgba(66, 130, 246, 0.14))'
+                : 'var(--bg-panel)',
               color: updateStatus?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)',
-              fontSize: 11.2,
-              fontWeight: updateStatus?.hasUpdate ? 700 : 600,
+              fontSize: 11.5,
+              fontWeight: updateStatus?.hasUpdate ? 600 : 500,
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 5,
+              gap: 6,
               cursor: 'pointer',
               whiteSpace: 'nowrap',
               flexShrink: 0,
-              boxShadow: updateStatus?.hasUpdate ? '0 0 12px rgba(52, 211, 153, 0.22)' : 'none',
+              boxShadow: updateStatus?.hasUpdate
+                ? '0 0 14px rgba(56, 184, 120, 0.22), inset 0 1px 0 rgba(255,255,255,0.1)'
+                : 'inset 0 1px 0 rgba(255,255,255,0.04)',
+              transition: 'border-color 0.14s, background 0.14s, transform 0.1s',
             }}
           >
             {updateStatus?.hasUpdate ? (
               <>
-                <Rocket size={12} color="var(--green-bright)" />
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--green-bright)', boxShadow: '0 0 8px var(--green-bright)', animation: 'pulseGlow 1.8s ease-in-out infinite' }} />
                 <span>发现新版本 · 立即更新</span>
               </>
             ) : (
@@ -3830,7 +3862,12 @@ export const App: React.FC = () => {
                 </Suspense>
               )}
             </div>
-            <div className="resizer-v" onMouseDown={(e) => startResize('left', e)} />
+            <div
+              className={`resizer-v ${resizingSide === 'left' ? 'dragging' : ''}`}
+              title="拖动调整宽度 · 双击重置默认"
+              onMouseDown={(e) => startResize('left', e)}
+              onDoubleClick={() => resetPanelSize('left')}
+            />
           </>
         )}
 
@@ -3838,7 +3875,17 @@ export const App: React.FC = () => {
         <div className="ide-center">
           <div className="editor-area">
             {tabs.length > 0 && (
-              <div className="tabbar">
+              <div
+                className="tabbar"
+                onWheel={(e) => {
+                  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    e.currentTarget.scrollLeft += e.deltaY;
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  if (e.target === e.currentTarget) openEverywhere('files');
+                }}
+              >
                 {tabs.map((t) => {
                   const tabRole = appState?.scopeFileColors !== false && t.kind === 'file'
                     ? detectFileRole(t.relPath || t.title, t.content, resolvedRoleRules)
@@ -3846,12 +3893,36 @@ export const App: React.FC = () => {
                   return (
                   <div
                     key={t.id}
+                    draggable
                     data-testid="editor-tab-item"
                     data-tab-title={t.title}
                     data-tab-role={tabRole?.id || undefined}
-                    className={`tab-item ${t.id === activeTabId ? 'active' : ''} ${t.pinned ? 'pinned' : ''}`}
-                    style={tabRole ? { boxShadow: `inset 0 2px 0 ${tabRole.color}` } : undefined}
-                    title={tabRole ? `${t.relPath || t.path || t.title} · 职能: ${tabRole.name}` : (t.relPath || t.path || t.title)}
+                    className={`tab-item ${t.id === activeTabId ? 'active' : ''} ${t.pinned ? 'pinned' : ''} ${dragOverTabId === t.id && dragTabId !== t.id ? 'drag-over' : ''}`}
+                    title={tabRole ? `${t.relPath || t.path || t.title} · 职能: ${tabRole.name} (可拖拽排序)` : `${t.relPath || t.path || t.title} (可拖拽排序)`}
+                    onDragStart={(e) => {
+                      setDragTabId(t.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', t.id);
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverTabId !== t.id) setDragOverTabId(t.id);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverTabId === t.id) setDragOverTabId(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const srcId = dragTabId || e.dataTransfer.getData('text/plain');
+                      if (srcId && srcId !== t.id) reorderTabs(srcId, t.id);
+                      setDragTabId(null);
+                      setDragOverTabId(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragTabId(null);
+                      setDragOverTabId(null);
+                    }}
                     onClick={() => {
                       if (t.id !== activeTabId && t.kind === 'file' && t.path) {
                         pushNavEntry(t.path, t.jumpLine);
@@ -3887,7 +3958,7 @@ export const App: React.FC = () => {
                           borderRadius: '50%',
                           background: tabRole.color,
                           flexShrink: 0,
-                          boxShadow: `0 0 6px ${tabRole.color}`,
+                          boxShadow: `0 0 7px ${tabRole.color}`,
                         }}
                         title={`代码职能: ${tabRole.name}`}
                       />
@@ -4165,17 +4236,17 @@ export const App: React.FC = () => {
                     )}
                     <button
                       className="btn btn-sm"
-                      style={{ padding: '2px 7px', height: 22, fontSize: 11, borderColor: 'rgba(53, 116, 240, 0.36)', background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
+                      style={{ padding: '0 8px', height: 22, fontSize: 11, borderColor: 'rgba(66, 130, 246, 0.36)', background: 'var(--accent-soft)', color: 'var(--accent-text)' }}
                       onClick={() => setInlineAiSignal((n) => n + 1)}
                       title={`AI 可视化内联改写 / 生成代码 (${fmtShortcut('⌘I')})`}
                     >
-                      <Sparkles size={11} /> AI Edit ({fmtShortcut('⌘I')})
+                      <Sparkles size={11} /> AI 改写
                     </button>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px' }} onClick={formatActiveFile} title={`Reformat Code (${fmtShortcut('⌘⌥L')})`}>
-                      <Wand2 size={11.5} /> Format
+                    <button className="btn btn-ghost btn-sm" style={{ height: 22, width: 24, padding: 0 }} onClick={formatActiveFile} title={`格式化代码 Reformat Code (${fmtShortcut('⌘⌥L')})`}>
+                      <Wand2 size={12} />
                     </button>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px' }} onClick={() => setShowHistory(true)} title="IntelliJ Local History (Revisions & Revert)">
-                      <History size={11.5} /> History
+                    <button className="btn btn-ghost btn-sm" style={{ height: 22, width: 24, padding: 0 }} onClick={() => setShowHistory(true)} title="本地修改历史 Local History (Revisions & Revert)">
+                      <History size={12} />
                     </button>
                     <div style={{ position: 'relative' }}>
                       <button
@@ -4183,7 +4254,9 @@ export const App: React.FC = () => {
                         className={`btn btn-ghost btn-sm ${openPopover === 'highlight' ? 'active' : ''}`}
                         data-testid="editor-highlight-btn"
                         style={{
-                          padding: '2px 6px',
+                          height: 22,
+                          padding: '0 6px',
+                          fontSize: 11,
                           ...(appState?.roleHighlightEnabled !== false
                             ? { color: 'var(--cyan)', background: openPopover === 'highlight' ? 'var(--bg-active-soft)' : undefined }
                             : {}),
@@ -4194,7 +4267,7 @@ export const App: React.FC = () => {
                         }}
                         title="语义语法高亮与不同职能代码分层着色配置"
                       >
-                        <Palette size={11.5} /> 职能着色
+                        <Palette size={11.5} /> 着色
                       </button>
 
                       {openPopover === 'highlight' && (
@@ -4386,14 +4459,19 @@ export const App: React.FC = () => {
                     <button
                       className={`btn btn-ghost btn-sm ${showBlame ? 'active' : ''}`}
                       data-testid="editor-blame-toggle-btn"
-                      style={{ padding: '2px 6px', ...(showBlame ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }}
+                      style={{ height: 22, width: 24, padding: 0, ...(showBlame ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }}
                       onClick={() => setShowBlame(!showBlame)}
                       title="切换全文件逐行 Git Blame（也可在左侧行号处右键 → Annotate with Git Blame）"
                     >
-                      <Eye size={11.5} /> Blame
+                      <Eye size={12} />
                     </button>
-                    <button className="btn btn-ghost btn-sm" style={{ padding: '2px 6px', ...(splitTabId ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }} onClick={() => handleAction('toggle-split')} title={`Split Right (${fmtShortcut('⌘\\')})`}>
-                      <Columns2 size={11.5} /> Split
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      style={{ height: 22, width: 24, padding: 0, ...(splitTabId ? { color: 'var(--accent-text)', background: 'var(--bg-active-soft)' } : {}) }}
+                      onClick={() => handleAction('toggle-split')}
+                      title={`右侧分屏 Split Right (${fmtShortcut('⌘\\')})`}
+                    >
+                      <Columns2 size={12} />
                     </button>
                   </div>
 
@@ -4968,7 +5046,12 @@ export const App: React.FC = () => {
           {/* Bottom Tool Window Island */}
           {bottomTool && (
             <>
-              <div className="resizer-h" onMouseDown={(e) => startResize('bottom', e)} />
+              <div
+                className={`resizer-h ${resizingSide === 'bottom' ? 'dragging' : ''}`}
+                title="拖动调整高度 · 双击重置默认"
+                onMouseDown={(e) => startResize('bottom', e)}
+                onDoubleClick={() => resetPanelSize('bottom')}
+              />
               <div className="bottom-panel" style={{ height: bottomHeight }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 8px', height: 32, borderBottom: '1px solid var(--border)' }}>
                   <div className="segmented">
@@ -5401,7 +5484,12 @@ export const App: React.FC = () => {
         {/* Right Island */}
         {rightTool && (
           <>
-            <div className="resizer-v" onMouseDown={(e) => startResize('right', e)} />
+            <div
+              className={`resizer-v ${resizingSide === 'right' ? 'dragging' : ''}`}
+              title="拖动调整宽度 · 双击重置默认"
+              onMouseDown={(e) => startResize('right', e)}
+              onDoubleClick={() => resetPanelSize('right')}
+            />
             <div className="side-panel" style={{ width: rightWidth }}>
               {rightTool === 'ai' && (
                 <Suspense fallback={null}>
@@ -5718,10 +5806,19 @@ export const App: React.FC = () => {
           <span style={{
             width: 7, height: 7, borderRadius: '50%',
             background: 'var(--green-bright)',
-            boxShadow: '0 0 8px rgba(94, 194, 110, 0.7)',
+            boxShadow: '0 0 8px rgba(82, 211, 148, 0.72)',
             flexShrink: 0,
           }} />
-          <span>{toast}</span>
+          <span style={{ flex: 1 }}>{toast}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ width: 18, height: 18, padding: 0, marginLeft: 2, opacity: 0.7 }}
+            onClick={() => setToast('')}
+            title="关闭提示"
+          >
+            <X size={11} />
+          </button>
         </div>
       )}
 
