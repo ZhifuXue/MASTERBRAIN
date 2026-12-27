@@ -6,6 +6,7 @@ import { RenameReport } from '../../types';
 interface RenameSymbolModalProps {
   open: boolean;
   initialWord: string;
+  onFlushDirty?: () => Promise<void>;
   onClose: () => void;
   onApplied: (report: RenameReport) => void;
 }
@@ -13,6 +14,7 @@ interface RenameSymbolModalProps {
 export const RenameSymbolModal: React.FC<RenameSymbolModalProps> = ({
   open,
   initialWord,
+  onFlushDirty,
   onClose,
   onApplied,
 }) => {
@@ -31,6 +33,18 @@ export const RenameSymbolModal: React.FC<RenameSymbolModalProps> = ({
     setError('');
   }, [open, initialWord]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const runPreview = async () => {
@@ -41,6 +55,7 @@ export const RenameSymbolModal: React.FC<RenameSymbolModalProps> = ({
     setBusy(true);
     setError('');
     try {
+      if (onFlushDirty) await onFlushDirty();
       const rep = await api<RenameReport>('/api/refactor/rename', {
         method: 'POST',
         body: JSON.stringify({ oldName: oldName.trim(), newName: newName.trim(), dryRun: true }),
@@ -59,6 +74,7 @@ export const RenameSymbolModal: React.FC<RenameSymbolModalProps> = ({
     setBusy(true);
     setError('');
     try {
+      if (onFlushDirty) await onFlushDirty();
       const rep = await api<RenameReport>('/api/refactor/rename', {
         method: 'POST',
         body: JSON.stringify({
@@ -79,7 +95,7 @@ export const RenameSymbolModal: React.FC<RenameSymbolModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" data-testid="rename-symbol-modal" style={{ width: 720 }} onClick={(e) => e.stopPropagation()}>
         <div className="panel-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Replace size={14} color="var(--accent-text)" /> Safe Symbol Rename <span className="kbd">⇧F6</span>

@@ -57,6 +57,11 @@ interface ProjectTreeProps {
   onWorkspaceOpened?: (newRoot: string) => Promise<void> | void;
   onCreateScratch?: (ext?: string) => void;
   onNotify?: (msg: string) => void;
+  activePython?: string;
+  onReloadIdea?: () => void;
+  onOpenSettings?: (section?: string) => void;
+  onPathRenamed?: (oldPath: string, newPath: string, isDir: boolean) => void;
+  onPathDeleted?: (deletedPath: string, isDir: boolean) => void;
 }
 
 const FILE_BADGE_MAP: Record<string, { label: string; bg: string; fg: string }> = {
@@ -188,7 +193,7 @@ function joinPath(base: string, child: string): string {
   return `${base.replace(/[\\/]+$/, '')}${sep}${cleanChild}`;
 }
 
-export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
+export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
   workspaceRoot,
   defaultProjectsDir = '',
   activePath,
@@ -231,6 +236,11 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   onWorkspaceOpened,
   onCreateScratch,
   onNotify,
+  activePython,
+  onReloadIdea,
+  onOpenSettings,
+  onPathRenamed,
+  onPathDeleted,
 }) => {
   const { showPrompt, showConfirm, showAlert } = useDialog();
   const [nodes, setNodes] = useState<FileNode[]>([]);
@@ -245,6 +255,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   const [clipboardNode, setClipboardNode] = useState<{ mode: 'cut' | 'copy'; node: FileNode } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; flipLeft: boolean; flipUp: boolean; node: FileNode } | null>(null);
   const [emptyCtxMenu, setEmptyCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [libCtxMenu, setLibCtxMenu] = useState<{ x: number; y: number; lib: { name: string; version?: string; kind: string; scope?: string } } | null>(null);
   const [createModal, setCreateModal] = useState<{ open: boolean; isDir: boolean; baseDir: string }>({
     open: false,
     isDir: false,
@@ -339,19 +350,23 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     sub.style.top = '-5px';
     const rect = sub.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
-    if (rect.right > window.innerWidth - 10) {
+    if (rect.right > window.innerWidth - 12) {
       sub.classList.add('flip-left');
     }
     const r2 = sub.getBoundingClientRect();
+    // Account for popIn keyframe (translateY(-5px) scale(0.98)) so resting bottom never exceeds viewport
+    const fullH = Math.max(r2.height, sub.offsetHeight);
+    const restingBottom = r2.top + 6 + fullH;
+    const maxBottom = window.innerHeight - 14;
     let topPx = -5;
-    if (r2.bottom > window.innerHeight - 10) {
-      topPx -= (r2.bottom - (window.innerHeight - 10));
+    if (restingBottom > maxBottom) {
+      topPx -= (restingBottom - maxBottom);
     }
     const projectedTop = r2.top + (topPx + 5);
     if (projectedTop < 8) {
       topPx += (8 - projectedTop);
     }
-    sub.style.top = `${topPx}px`;
+    sub.style.top = `${Math.round(topPx)}px`;
   };
 
   const resetSubmenuOnLeave = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -373,13 +388,13 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   }, [projectModel]);
 
   useEffect(() => {
-    const close = () => { setCtxMenu(null); setEmptyCtxMenu(null); };
+    const close = () => { setCtxMenu(null); setEmptyCtxMenu(null); setLibCtxMenu(null); };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { setCtxMenu(null); setEmptyCtxMenu(null); }
+      if (e.key === 'Escape') { setCtxMenu(null); setEmptyCtxMenu(null); setLibCtxMenu(null); }
     };
     const onGlobalClose = (ev: Event) => {
       const src = (ev as CustomEvent)?.detail?.source;
-      if (src !== 'tree') { setCtxMenu(null); setEmptyCtxMenu(null); }
+      if (src !== 'tree') { setCtxMenu(null); setEmptyCtxMenu(null); setLibCtxMenu(null); }
     };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
@@ -392,10 +407,10 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
   }, []);
 
   useEffect(() => {
-    if (ctxMenu || emptyCtxMenu) {
+    if (ctxMenu || emptyCtxMenu || libCtxMenu) {
       window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'tree' } }));
     }
-  }, [ctxMenu, emptyCtxMenu]);
+  }, [ctxMenu, emptyCtxMenu, libCtxMenu]);
 
   const loadRoot = async (clearExpandedCache = false) => {
     if (!workspaceRoot) {
@@ -657,11 +672,13 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
       confirmText: '重命名',
     });
     if (!newName || !newName.trim() || newName.trim() === node.name) return;
+    const nextPath = joinPath(parentDirOf(node.path), newName.trim());
     try {
       await api('/api/fs/rename', {
         method: 'POST',
-        body: JSON.stringify({ oldPath: node.path, newPath: joinPath(parentDirOf(node.path), newName.trim()) }),
+        body: JSON.stringify({ oldPath: node.path, newPath: nextPath }),
       });
+      onPathRenamed?.(node.path, nextPath, node.isDir);
       await loadRoot(true);
       onRefreshGit();
     } catch (e: any) {
@@ -676,12 +693,14 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     try {
       if (clipboardNode.mode === 'cut') {
         if (clipboardNode.node.path === dstPath) return;
+        const srcNode = clipboardNode.node;
         await api('/api/fs/rename', {
           method: 'POST',
-          body: JSON.stringify({ oldPath: clipboardNode.node.path, newPath: dstPath }),
+          body: JSON.stringify({ oldPath: srcNode.path, newPath: dstPath }),
         });
+        onPathRenamed?.(srcNode.path, dstPath, srcNode.isDir);
         setClipboardNode(null);
-        notify(`已移动: ${clipboardNode.node.name}`);
+        notify(`已移动: ${srcNode.name}`);
       } else {
         const res = await api<{ ok: boolean; path: string; relPath: string }>('/api/fs/copy', {
           method: 'POST',
@@ -778,6 +797,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     if (!ok) return;
     try {
       await api('/api/fs/delete', { method: 'POST', body: JSON.stringify({ path: node.path }) });
+      onPathDeleted?.(node.path, node.isDir);
       if (selected?.path === node.path) setSelected(null);
       await loadRoot(true);
       onRefreshGit();
@@ -833,18 +853,25 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
     return <File size={13} color="var(--text-secondary)" />;
   };
 
+  const nodeMatchesFilter = (n: FileNode, q: string): boolean => {
+    const label = (n.displayName || n.name).toLowerCase();
+    const rel = (n.relPath || '').toLowerCase();
+    if (label.includes(q) || rel.includes(q)) return true;
+    if (!n.isDir) return false;
+    const loadedKids = childrenMap[n.path] || n.children;
+    if (!loadedKids) return Boolean(n.hasChildren);
+    return loadedKids.some((child) => nodeMatchesFilter(child, q));
+  };
+
   const renderNodes = (list: FileNode[], depth: number): React.ReactNode => {
+    const q = filter.trim().toLowerCase();
     return list
-      .filter((n) => {
-        if (!filter) return true;
-        const label = (n.displayName || n.name).toLowerCase();
-        return label.includes(filter.toLowerCase()) || n.isDir;
-      })
+      .filter((n) => (!q ? true : nodeMatchesFilter(n, q)))
       .map((node) => {
-        const isOpen = !!expanded[node.path];
-        const isSelected = activePath === node.path || selected?.path === node.path;
         const kids = childrenMap[node.path] || node.children || [];
         const hasAnyChildren = node.isDir ? (childrenMap[node.path] ? kids.length > 0 : Boolean(node.hasChildren)) : false;
+        const isOpen = !!expanded[node.path] || (Boolean(q) && kids.length > 0);
+        const isSelected = activePath === node.path || selected?.path === node.path;
         const color = statusColor(node.relPath);
         const gst = gitMap.get(node.relPath);
         const role = effectiveRole(node);
@@ -1147,13 +1174,71 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
       <div
         className="panel-body"
         data-testid="project-tree-body"
-        style={{ padding: '4px 0' }}
+        tabIndex={0}
+        style={{ padding: '4px 0', outline: 'none' }}
+        onKeyDown={(e) => {
+          if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') return;
+          const flattenVisible = (arr: FileNode[]): FileNode[] => {
+            const q = filter.trim().toLowerCase();
+            const out: FileNode[] = [];
+            for (const n of arr) {
+              if (q && !nodeMatchesFilter(n, q)) continue;
+              out.push(n);
+              const kids = childrenMap[n.path] || n.children || [];
+              const isOpen = !!expanded[n.path] || (Boolean(q) && kids.length > 0);
+              if (n.isDir && isOpen && kids.length > 0) {
+                out.push(...flattenVisible(kids));
+              }
+            }
+            return out;
+          };
+          if (['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Enter', 'F2', 'Delete'].includes(e.key)) {
+            const flat = flattenVisible(nodes);
+            if (!flat.length) return;
+            const curPath = selected?.path || activePath || '';
+            const idx = flat.findIndex((n) => n.path === curPath);
+            const curNode = idx >= 0 ? flat[idx] : flat[0];
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              const next = flat[Math.min(flat.length - 1, idx + 1)] || flat[0];
+              setSelected(next);
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              const prev = flat[Math.max(0, idx <= 0 ? 0 : idx - 1)];
+              setSelected(prev);
+            } else if (e.key === 'ArrowRight' && curNode) {
+              e.preventDefault();
+              if (curNode.isDir && !expanded[curNode.path]) toggleDir(curNode);
+              else if (!curNode.isDir) onOpenFile(curNode.path);
+            } else if (e.key === 'ArrowLeft' && curNode) {
+              e.preventDefault();
+              if (curNode.isDir && expanded[curNode.path]) {
+                setExpanded((p) => ({ ...p, [curNode.path]: false }));
+              } else {
+                const pDir = parentDirOf(curNode.path);
+                const parentNode = flat.find((n) => n.path === pDir);
+                if (parentNode) setSelected(parentNode);
+              }
+            } else if (e.key === 'Enter' && curNode) {
+              e.preventDefault();
+              if (curNode.isDir) toggleDir(curNode);
+              else onOpenFile(curNode.path);
+            } else if (e.key === 'F2' && curNode) {
+              e.preventDefault();
+              handleRename(curNode);
+            } else if (e.key === 'Delete' && curNode) {
+              e.preventDefault();
+              handleDelete(curNode);
+            }
+          }
+        }}
         onContextMenu={(e) => {
           if ((e.target as HTMLElement)?.closest?.('.tree-row')) return;
           if (!workspaceRoot) return;
           e.preventDefault();
           e.stopPropagation();
           setCtxMenu(null);
+          setLibCtxMenu(null);
           const mw = 230;
           const mh = 290;
           setEmptyCtxMenu({
@@ -1205,8 +1290,20 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
                     <div
                       key={`${lib.kind}-${lib.name}-${idx}`}
                       className="tree-row"
+                      data-testid="project-extlib-row"
                       style={{ paddingLeft: 26, height: 22, fontSize: 11, color: 'var(--text-secondary)' }}
                       title={`${lib.name}${lib.version ? `:${lib.version}` : ''}${lib.scope ? ` (${lib.scope})` : ''}`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCtxMenu(null);
+                        setEmptyCtxMenu(null);
+                        setLibCtxMenu({
+                          x: Math.max(8, Math.min(e.clientX, window.innerWidth - 245)),
+                          y: Math.max(8, Math.min(e.clientY, window.innerHeight - 180)),
+                          lib,
+                        });
+                      }}
                     >
                       <span className="file-ext-badge" style={{ background: 'var(--accent-soft)', color: 'var(--accent-text)', fontSize: 8.5 }}>
                         {lib.kind === 'maven' ? 'JAR' : lib.kind.slice(0, 2).toUpperCase()}
@@ -1687,29 +1784,32 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
           )}
 
           {/* 9. Maven / Python / npm ▸ (Contextual Build & Runtime Actions) */}
-          {(ctxNode.extension === 'py' || ctxNode.name === 'pyproject.toml' || ctxNode.name === 'requirements.txt') && onRunCommand && (
-            <div className="ctx-submenu-wrap" data-testid="ctx-submenu-python" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
-              <div className="ctx-item">
-                <span>Python (PyCharm)</span>
-                <span style={{ opacity: 0.65 }}>▸</span>
-              </div>
-              <div className={subCls}>
-                {ctxNode.extension === 'py' && (
-                  <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand(`Python · ${n.name}`, 'python3', [n.path], parentDirOf(n.path)); }}>
-                    <span>▶ Run '{ctxNode.name}'</span>
-                  </div>
-                )}
-                <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand(`Pytest · ${n.name}`, 'python3', ['-m', 'pytest', '-vv', n.path], workspaceRoot); }}>
-                  <span>▶ Run Pytest on Target</span>
+          {(ctxNode.extension === 'py' || ctxNode.name === 'pyproject.toml' || ctxNode.name === 'requirements.txt') && onRunCommand && (() => {
+            const pyBin = activePython || 'python3';
+            return (
+              <div className="ctx-submenu-wrap" data-testid="ctx-submenu-python" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
+                <div className="ctx-item">
+                  <span>Python (PyCharm)</span>
+                  <span style={{ opacity: 0.65 }}>▸</span>
                 </div>
-                {ctxNode.name === 'requirements.txt' && (
-                  <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand('pip install -r requirements.txt', 'python3', ['-m', 'pip', 'install', '-r', n.path], workspaceRoot); }}>
-                    <span>Install requirements.txt</span>
+                <div className={subCls}>
+                  {ctxNode.extension === 'py' && (
+                    <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand(`Python · ${n.name}`, pyBin, [n.path], parentDirOf(n.path)); }}>
+                      <span>▶ Run '{ctxNode.name}'</span>
+                    </div>
+                  )}
+                  <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand(`Pytest · ${n.name}`, pyBin, ['-m', 'pytest', '-vv', n.path], workspaceRoot); }}>
+                    <span>▶ Run Pytest on Target</span>
                   </div>
-                )}
+                  {ctxNode.name === 'requirements.txt' && (
+                    <div className="ctx-item" onClick={() => { const n = ctxNode; setCtxMenu(null); onRunCommand('pip install -r requirements.txt', pyBin, ['-m', 'pip', 'install', '-r', n.path], workspaceRoot); }}>
+                      <span>Install requirements.txt</span>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
           {ctxIsMaven && onRunCommand && (
             <div className="ctx-submenu-wrap" data-testid="ctx-submenu-maven" onMouseEnter={clampSubmenuOnEnter} onMouseLeave={resetSubmenuOnLeave}>
               <div className="ctx-item">
@@ -1762,6 +1862,11 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
               </div>
             </div>
           )}
+          {(ctxNode.name === '.idea' || ctxNode.extension === 'iml' || (ctxNode.relPath || '').startsWith('.idea/')) && onReloadIdea && (
+            <div className="ctx-item" data-testid="ctx-reload-idea" onClick={() => { setCtxMenu(null); onReloadIdea(); }}>
+              <span style={{ color: 'var(--cyan)', fontWeight: 600 }}>↻ Reload .idea Project Configuration</span>
+            </div>
+          )}
 
           {/* 10. AI Assistant ▸ */}
           {onAiActionOnPath && (
@@ -1806,6 +1911,68 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
         </div>
       )}
 
+      {/* JetBrains External Libraries Right-Click Menu */}
+      {libCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="project-extlib-context-menu"
+          style={{ left: libCtxMenu.x, top: libCtxMenu.y, minWidth: 228 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const coord = `${libCtxMenu.lib.name}${libCtxMenu.lib.version ? `:${libCtxMenu.lib.version}` : ''}`;
+              navigator.clipboard?.writeText(coord).catch(() => {});
+              setLibCtxMenu(null);
+              notify(`已复制依赖坐标: ${coord}`);
+            }}
+          >
+            <span>Copy Coordinates</span>
+          </div>
+          <div
+            className="ctx-item"
+            onClick={() => {
+              navigator.clipboard?.writeText(libCtxMenu.lib.name).catch(() => {});
+              setLibCtxMenu(null);
+              notify(`已复制依赖名: ${libCtxMenu.lib.name}`);
+            }}
+          >
+            <span>Copy Library Name</span>
+          </div>
+          {(() => {
+            const manifestNames = ['pom.xml', 'build.gradle', 'build.gradle.kts', 'package.json', 'pyproject.toml', 'requirements.txt', 'go.mod'];
+            const buildNode = nodes.find((n) => !n.isDir && manifestNames.includes(n.name));
+            return buildNode ? (
+              <div
+                className="ctx-item"
+                onClick={() => {
+                  setLibCtxMenu(null);
+                  onOpenFile(buildNode.path);
+                }}
+              >
+                <span>Open Build Config ({buildNode.name})</span>
+              </div>
+            ) : null;
+          })()}
+          {onOpenSettings && (
+            <>
+              <div className="ctx-sep" />
+              <div
+                className="ctx-item"
+                onClick={() => {
+                  const kind = libCtxMenu.lib.kind;
+                  setLibCtxMenu(null);
+                  onOpenSettings(kind === 'python' ? 'python' : 'maven');
+                }}
+              >
+                <span>Configure SDK / Maven...</span>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* JetBrains Empty Project Tree Right-Click Menu */}
       {emptyCtxMenu && (
         <div
@@ -1838,6 +2005,11 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
             </div>
           )}
           <div className="ctx-sep" />
+          {onReloadIdea && (
+            <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); onReloadIdea(); }}>
+              <span>Reload .idea Project Configuration</span>
+            </div>
+          )}
           <div className="ctx-item" onClick={() => { setEmptyCtxMenu(null); setExpanded({}); }}>
             <span>Collapse All</span>
           </div>
@@ -1873,4 +2045,4 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = ({
       )}
     </div>
   );
-};
+});

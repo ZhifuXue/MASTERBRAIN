@@ -4,7 +4,127 @@ import { setSemanticHighlighterOptions } from '../../editor/semanticHighlighter'
 import { analyzeCodeRoleBlocks, hexToRgba, resolveRoleRules } from '../../editor/roleColorizer';
 import { DiagnosticItem, GitBlameLine, GutterNavItem, GutterRunItem, RoleColorRule, SymbolItem } from '../../types';
 import { fmtShortcut, isMacPlatform } from '../../utils/platform';
+import { useDialog } from '../modals/DialogContext';
 import { InlineAiOverlay, InlineEditRange } from './InlineAiOverlay';
+
+const MODEL_CACHE_MAX = 40;
+const modelLruOrder: string[] = [];
+let nextEditorInstanceId = 1;
+let activeEditorInstanceId = 0;
+
+function toFileUri(cleanPath: string): monaco.Uri {
+  const normalized = (cleanPath || '/untitled').replace(/\\/g, '/');
+  return monaco.Uri.file(normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized) ? normalized : `/${normalized}`);
+}
+
+function getOrCreateFileModel(cleanPath: string, initialValue: string, language: string): monaco.editor.ITextModel {
+  const uri = toFileUri(cleanPath);
+  const uriKey = uri.toString();
+  let model = monaco.editor.getModel(uri);
+  if (!model || model.isDisposed()) {
+    model = monaco.editor.createModel(initialValue, language || 'plaintext', uri);
+  } else {
+    if (language && model.getLanguageId() !== language) {
+      monaco.editor.setModelLanguage(model, language);
+    }
+    if (model.getValue() !== initialValue) {
+      model.pushEditOperations([], [{ range: model.getFullModelRange(), text: initialValue }], () => null);
+    }
+  }
+  const existingIdx = modelLruOrder.indexOf(uriKey);
+  if (existingIdx >= 0) modelLruOrder.splice(existingIdx, 1);
+  modelLruOrder.push(uriKey);
+
+  if (modelLruOrder.length > MODEL_CACHE_MAX) {
+    const attached = new Set(
+      monaco.editor.getEditors().map((e) => e.getModel()?.uri.toString()).filter(Boolean)
+    );
+    for (let i = 0; i < modelLruOrder.length && modelLruOrder.length > MODEL_CACHE_MAX; ) {
+      const candidate = modelLruOrder[i];
+      if (!attached.has(candidate)) {
+        modelLruOrder.splice(i, 1);
+        const stale = monaco.editor.getModel(monaco.Uri.parse(candidate));
+        if (stale && !stale.isDisposed()) stale.dispose();
+      } else {
+        i++;
+      }
+    }
+  }
+  return model;
+}
+
+function evictCachedFileModel(cleanPath: string) {
+  if (!cleanPath) return;
+  const uri = toFileUri(cleanPath);
+  const uriKey = uri.toString();
+  const idx = modelLruOrder.indexOf(uriKey);
+  if (idx >= 0) modelLruOrder.splice(idx, 1);
+  const m = monaco.editor.getModel(uri);
+  if (m && !m.isDisposed()) {
+    const attached = monaco.editor.getEditors().some((e) => e.getModel() === m);
+    if (!attached) m.dispose();
+  }
+}
+
+function applyUndoableFullEdit(
+  ed: monaco.editor.IStandaloneCodeEditor,
+  nextText: string,
+  source = 'masterbrain-edit'
+) {
+  const model = ed.getModel();
+  if (!model || model.getValue() === nextText) return;
+  const pos = ed.getPosition();
+  const scrollTop = ed.getScrollTop();
+  ed.pushUndoStop();
+  ed.executeEdits(source, [{ range: model.getFullModelRange(), text: nextText }]);
+  ed.pushUndoStop();
+  if (pos) {
+    const safeLine = Math.min(pos.lineNumber, model.getLineCount());
+    const safeCol = Math.min(pos.column, model.getLineMaxColumn(safeLine));
+    ed.setPosition({ lineNumber: safeLine, column: safeCol });
+  }
+  ed.setScrollTop(scrollTop);
+}
+
+function buildSurroundText(kind: string, body: string, lang: string, baseIndent: string, tabUnit: string): string {
+  const isPy = lang === 'python';
+  const isGo = lang === 'go';
+  const isMarkup = lang === 'html' || lang === 'xml';
+  const lines = body.split('\n');
+  const indented = lines.map((ln) => (ln.trim() ? `${tabUnit}${ln}` : ln)).join('\n');
+
+  if (isPy) {
+    switch (kind) {
+      case 'if': return `${baseIndent}if condition:\n${indented}`;
+      case 'if-else': return `${baseIndent}if condition:\n${indented}\n${baseIndent}else:\n${baseIndent}${tabUnit}pass`;
+      case 'try-catch': return `${baseIndent}try:\n${indented}\n${baseIndent}except Exception as err:\n${baseIndent}${tabUnit}raise err`;
+      case 'try-finally': return `${baseIndent}try:\n${indented}\n${baseIndent}finally:\n${baseIndent}${tabUnit}pass`;
+      case 'loop': return `${baseIndent}for item in items:\n${indented}`;
+      default: return `${baseIndent}# region Folded Block\n${body}\n${baseIndent}# endregion`;
+    }
+  }
+  if (isMarkup) {
+    if (kind === 'region') return `${baseIndent}<!-- region -->\n${body}\n${baseIndent}<!-- endregion -->`;
+    const tag = kind === 'if' ? 'section' : 'div';
+    return `${baseIndent}<${tag}>\n${indented}\n${baseIndent}</${tag}>`;
+  }
+  if (isGo) {
+    switch (kind) {
+      case 'if': return `${baseIndent}if err != nil {\n${indented}\n${baseIndent}}`;
+      case 'if-else': return `${baseIndent}if cond {\n${indented}\n${baseIndent}} else {\n${baseIndent}${tabUnit}\n${baseIndent}}`;
+      case 'loop': return `${baseIndent}for i := 0; i < n; i++ {\n${indented}\n${baseIndent}}`;
+      default: return `${baseIndent}// region\n${body}\n${baseIndent}// endregion`;
+    }
+  }
+  switch (kind) {
+    case 'if': return `${baseIndent}if (condition) {\n${indented}\n${baseIndent}}`;
+    case 'if-else': return `${baseIndent}if (condition) {\n${indented}\n${baseIndent}} else {\n${baseIndent}${tabUnit}\n${baseIndent}}`;
+    case 'try-catch': return `${baseIndent}try {\n${indented}\n${baseIndent}} catch (err) {\n${baseIndent}${tabUnit}console.error(err);\n${baseIndent}}`;
+    case 'try-finally': return `${baseIndent}try {\n${indented}\n${baseIndent}} finally {\n${baseIndent}${tabUnit}\n${baseIndent}}`;
+    case 'loop': return `${baseIndent}for (const item of items) {\n${indented}\n${baseIndent}}`;
+    default: return `${baseIndent}// region\n${body}\n${baseIndent}// endregion`;
+  }
+}
 
 interface CodeEditorProps {
   path: string;
@@ -39,6 +159,7 @@ interface CodeEditorProps {
   blameLines?: GitBlameLine[];
   showBlame?: boolean;
   diagnostics?: DiagnosticItem[];
+  bookmarkedLines?: number[];
   onChange: (val: string) => void;
   onSave: () => void;
   onCursorChange?: (line: number, col: number, selectedText: string) => void;
@@ -95,9 +216,7 @@ function formatExactDate(unixSec: number, fallback?: string): string {
 
 function cleanExtractedSQL(raw: string): string {
   let s = raw.trim();
-  // Strip Python/Java/JS string delimiters if user selected a string literal
   s = s.replace(/^("""|'''|["'`])/, '').replace(/("""|'''|["'`]);?$/, '');
-  // Strip simple MyBatis XML tags (<select ...>, </select>, <where>, etc.)
   if (s.includes('<select') || s.includes('<update') || s.includes('<delete') || s.includes('<insert')) {
     s = s.replace(/<\/?[a-zA-Z][^>]*>/g, ' ');
   }
@@ -150,6 +269,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   blameLines,
   showBlame,
   diagnostics,
+  bookmarkedLines,
   onChange,
   onSave,
   onCursorChange,
@@ -183,14 +303,25 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onSendToJoyCode,
   onToast,
 }) => {
+  const { showPrompt } = useDialog();
+  const instanceIdRef = useRef<number>(nextEditorInstanceId++);
   const containerRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const viewStatesRef = useRef<Map<string, monaco.editor.ICodeEditorViewState | null>>(new Map());
+  const prevPathRef = useRef<string>('');
+  const isSwitchingModelRef = useRef<boolean>(false);
+  const perPathConsumedJumpRef = useRef<Map<string, string>>(new Map());
+  const breakpointsByFileRef = useRef<Map<string, Set<number>>>(new Map());
+  const [breakpointsVersion, setBreakpointsVersion] = useState(0);
+  const [columnSelectionMode, setColumnSelectionMode] = useState(false);
+
   const decorationsRef = useRef<string[]>([]);
   const aiDecsRef = useRef<string[]>([]);
   const blameLineDecRef = useRef<string[]>([]);
   const gutterNavDecsRef = useRef<string[]>([]);
   const gutterRunDecsRef = useRef<string[]>([]);
   const roleDecsRef = useRef<string[]>([]);
+  const bookmarkDecsRef = useRef<string[]>([]);
   const cmdHoverDecRef = useRef<string[]>([]);
   const jumpFlashDecRef = useRef<string[]>([]);
   const jumpFlashTimerRef = useRef<number | null>(null);
@@ -201,39 +332,61 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
   const [inlineAiRange, setInlineAiRange] = useState<InlineEditRange>({ startLine: 1, endLine: 1, selectedText: '', isInsert: true });
 
-  // Line-click Git Blame popover, Gutter menu, JetBrains Code Area menu, Quick-Fix & Generate popups
+  const cleanPath = useMemo(() => (path || '').replace(/#split$/, ''), [path]);
+
+  // Line-click Git Blame popover, Gutter menu, JetBrains Code Area menu, Quick-Fix, Generate & Surround popups
   const [cachedBlame, setCachedBlame] = useState<GitBlameLine[]>([]);
+  const cachedBlamePathRef = useRef<string>('');
   const [blameLoading, setBlameLoading] = useState(false);
   const [blameError, setBlameError] = useState('');
   const [copiedHash, setCopiedHash] = useState(false);
   const [blamePopover, setBlamePopover] = useState<{ line: number; top: number; left: number } | null>(null);
   const [gutterCtxMenu, setGutterCtxMenu] = useState<{ line: number; x: number; y: number } | null>(null);
-  const [editorCtxMenu, setEditorCtxMenu] = useState<{ line: number; col: number; word: string; selectedText: string; x: number; y: number; flipLeft: boolean } | null>(null);
+  const [editorCtxMenu, setEditorCtxMenu] = useState<{ line: number; col: number; word: string; selectedText: string; x: number; y: number; flipLeft: boolean; flipUp: boolean } | null>(null);
   const [quickFixPopup, setQuickFixPopup] = useState<{ line: number; x: number; y: number; fixes: any[]; loading: boolean } | null>(null);
   const [generatePopup, setGeneratePopup] = useState<{ line: number; x: number; y: number } | null>(null);
+  const [surroundPopup, setSurroundPopup] = useState<{ x: number; y: number } | null>(null);
   const [blameScrollTop, setBlameScrollTop] = useState(0);
   const [blameLineHeight, setBlameLineHeight] = useState(20);
 
+  const toggleLineBreakpoint = (ln: number) => {
+    if (!cleanPath || ln < 1) return;
+    let set = breakpointsByFileRef.current.get(cleanPath);
+    if (!set) {
+      set = new Set<number>();
+      breakpointsByFileRef.current.set(cleanPath, set);
+    }
+    if (set.has(ln)) {
+      set.delete(ln);
+    } else {
+      set.add(ln);
+    }
+    setBreakpointsVersion((v) => v + 1);
+  };
+
   useEffect(() => {
-    setCachedBlame(blameLines && blameLines.length > 0 ? blameLines : []);
+    if (cachedBlamePathRef.current !== cleanPath) {
+      setCachedBlame(blameLines && blameLines.length > 0 ? blameLines : []);
+      cachedBlamePathRef.current = blameLines && blameLines.length > 0 ? cleanPath : '';
+    }
     setBlamePopover(null);
     setGutterCtxMenu(null);
     setEditorCtxMenu(null);
     setQuickFixPopup(null);
     setGeneratePopup(null);
-    setBlameScrollTop(0);
+    setSurroundPopup(null);
     setBlameError('');
     gutterNavRef.current = new Map();
     gutterRunRef.current = new Map();
     setGutterNavItems([]);
     setGutterRunItems([]);
-  }, [path]);
+  }, [cleanPath, path]);
 
-  // Fetch IntelliJ-style ↓/↑ nav badges AND green ▶ clickable Gutter Run icons
+  // Fetch IntelliJ-style ↓/↑ nav badges AND green ▶ clickable Gutter Run icons (including .http / .rest / .sh)
   useEffect(() => {
-    const cleanPath = (path || '').replace(/#split$/, '');
-    const supportedLangs = new Set(['java', 'kotlin', 'groovy', 'typescript', 'javascript', 'python', 'rust', 'go', 'xml', 'json']);
-    if (!cleanPath || !supportedLangs.has((language || '').toLowerCase())) {
+    const supportedLangs = new Set(['java', 'kotlin', 'groovy', 'typescript', 'javascript', 'python', 'rust', 'go', 'xml', 'json', 'shell', 'http']);
+    const isHttpOrShellExt = /\.(http|rest|sh|bash)$/i.test(cleanPath);
+    if (!cleanPath || (!supportedLangs.has((language || '').toLowerCase()) && !isHttpOrShellExt)) {
       gutterNavRef.current = new Map();
       gutterRunRef.current = new Map();
       setGutterNavItems([]);
@@ -273,22 +426,24 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [path, language, workspaceRoot, gutterRefreshNonce]);
+  }, [cleanPath, language, workspaceRoot, gutterRefreshNonce]);
 
   useEffect(() => {
     if (blameLines && blameLines.length > 0) {
       setCachedBlame(blameLines);
+      cachedBlamePathRef.current = cleanPath;
     }
-  }, [blameLines]);
+  }, [blameLines, cleanPath]);
 
   const loadFullFileBlame = async () => {
     try {
       const { api } = await import('../../api/client');
-      const targetPath = fileRelPath || path;
+      const targetPath = fileRelPath || cleanPath;
       if (!targetPath) return;
       const rows = await api<GitBlameLine[]>(`/api/git/blame?path=${encodeURIComponent(targetPath)}`);
       if (Array.isArray(rows)) {
         setCachedBlame(rows);
+        cachedBlamePathRef.current = cleanPath;
       }
     } catch (e: any) {
       setBlameError(e?.message || '当前文件尚未纳入 Git 仓库');
@@ -301,13 +456,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setBlamePopover({ line: lineNumber, top: topPx, left: leftPx });
     setCopiedHash(false);
     setBlameError('');
+    if (cachedBlamePathRef.current === cleanPath && cachedBlame.length > 0) {
+      setBlameLoading(false);
+      return;
+    }
     setBlameLoading(true);
     try {
       const { api } = await import('../../api/client');
-      const targetPath = fileRelPath || path;
+      const targetPath = fileRelPath || cleanPath;
       const rows = await api<GitBlameLine[]>(`/api/git/blame?path=${encodeURIComponent(targetPath)}`);
       if (Array.isArray(rows)) {
         setCachedBlame(rows);
+        cachedBlamePathRef.current = cleanPath;
       }
     } catch (e: any) {
       setBlameError(e?.message || '当前文件尚未纳入 Git 仓库');
@@ -318,27 +478,30 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
   const openGutterMenuAt = (lineNumber: number, clientX: number, clientY: number) => {
     const menuW = 258;
-    const menuH = 290;
+    const menuH = 320;
     const clampedX = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
     const clampedY = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
     setBlamePopover(null);
     setEditorCtxMenu(null);
     setQuickFixPopup(null);
     setGeneratePopup(null);
+    setSurroundPopup(null);
     setGutterCtxMenu({ line: Math.max(1, lineNumber), x: clampedX, y: clampedY });
   };
 
   const openEditorCodeMenuAt = (line: number, col: number, word: string, selectedText: string, clientX: number, clientY: number) => {
     const menuW = 264;
-    const menuH = 440;
+    const menuH = Math.min(480, window.innerHeight - 24);
     const clampedX = Math.max(8, Math.min(clientX, window.innerWidth - menuW - 8));
     const clampedY = Math.max(8, Math.min(clientY, window.innerHeight - menuH - 8));
-    const flipLeft = clampedX + menuW + 225 > window.innerWidth;
+    const flipLeft = clampedX + menuW + 230 > window.innerWidth;
+    const flipUp = clampedY + 280 > window.innerHeight;
     setBlamePopover(null);
     setGutterCtxMenu(null);
     setQuickFixPopup(null);
     setGeneratePopup(null);
-    setEditorCtxMenu({ line, col, word, selectedText, x: clampedX, y: clampedY, flipLeft });
+    setSurroundPopup(null);
+    setEditorCtxMenu({ line, col, word, selectedText, x: clampedX, y: clampedY, flipLeft, flipUp });
   };
 
   const runOptimizeImports = async () => {
@@ -348,10 +511,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const { api } = await import('../../api/client');
       const res = await api<any>('/api/workspace/code-action', {
         method: 'POST',
-        body: JSON.stringify({ action: 'optimize-imports', path, language, content: ed.getValue() }),
+        body: JSON.stringify({ action: 'optimize-imports', path: cleanPath, language, content: ed.getValue() }),
       });
       if (res?.content && res.content !== ed.getValue()) {
-        ed.setValue(res.content);
+        applyUndoableFullEdit(ed, res.content, 'optimize-imports');
         onToast?.(res.removedCount > 0 ? `已优化导入（移除 ${res.removedCount} 个未使用导入）` : '已整理并排序导入');
       } else {
         onToast?.('导入已是最佳状态');
@@ -371,6 +534,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const y = Math.max(12, Math.min(customY ?? ((rect?.top || 100) + (scrolled?.top || 40) + 22), window.innerHeight - 260));
     setEditorCtxMenu(null);
     setGeneratePopup(null);
+    setSurroundPopup(null);
     setQuickFixPopup({ line: pos.lineNumber, x, y, fixes: [], loading: true });
     try {
       const { api } = await import('../../api/client');
@@ -378,7 +542,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         method: 'POST',
         body: JSON.stringify({
           action: 'quick-fixes',
-          path,
+          path: cleanPath,
           language,
           content: ed.getValue(),
           line: pos.lineNumber,
@@ -401,7 +565,45 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const y = Math.max(12, Math.min(customY ?? ((rect?.top || 100) + (scrolled?.top || 40) + 22), window.innerHeight - 240));
     setEditorCtxMenu(null);
     setQuickFixPopup(null);
+    setSurroundPopup(null);
     setGeneratePopup({ line: pos.lineNumber, x, y });
+  };
+
+  const openSurroundPopupAtCursor = (customX?: number, customY?: number) => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    const pos = ed.getPosition() || { lineNumber: 1, column: 1 };
+    const rect = containerRef.current?.getBoundingClientRect();
+    const scrolled = ed.getScrolledVisiblePosition(pos);
+    const x = Math.max(12, Math.min(customX ?? ((rect?.left || 100) + (scrolled?.left || 60)), window.innerWidth - 280));
+    const y = Math.max(12, Math.min(customY ?? ((rect?.top || 100) + (scrolled?.top || 40) + 22), window.innerHeight - 260));
+    setEditorCtxMenu(null);
+    setQuickFixPopup(null);
+    setGeneratePopup(null);
+    setSurroundPopup({ x, y });
+  };
+
+  const applySurroundWith = (kind: string) => {
+    const ed = editorRef.current;
+    const model = ed?.getModel();
+    setSurroundPopup(null);
+    if (!ed || !model) return;
+    const sel = ed.getSelection();
+    const pos = ed.getPosition() || { lineNumber: 1, column: 1 };
+    const startLine = sel && !sel.isEmpty() ? sel.startLineNumber : pos.lineNumber;
+    const endLine = sel && !sel.isEmpty()
+      ? (sel.endColumn === 1 && sel.endLineNumber > startLine ? sel.endLineNumber - 1 : sel.endLineNumber)
+      : pos.lineNumber;
+    const range = new monaco.Range(startLine, 1, endLine, model.getLineMaxColumn(endLine));
+    const body = model.getValueInRange(range);
+    const firstLine = model.getLineContent(startLine);
+    const baseIndent = (firstLine.match(/^\s*/)?.[0]) || '';
+    const tabUnit = insertSpaces ? ' '.repeat(Math.max(2, tabSize || 4)) : '\t';
+    const wrapped = buildSurroundText(kind, body, (language || '').toLowerCase(), baseIndent, tabUnit);
+    ed.pushUndoStop();
+    ed.executeEdits('surround-with', [{ range, text: wrapped }]);
+    ed.pushUndoStop();
+    ed.focus();
   };
 
   const applyCodeGenerate = async (kind: string) => {
@@ -413,10 +615,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const { api } = await import('../../api/client');
       const res = await api<any>('/api/workspace/code-action', {
         method: 'POST',
-        body: JSON.stringify({ action: 'generate', path, language, content: ed.getValue(), line, kind }),
+        body: JSON.stringify({ action: 'generate', path: cleanPath, language, content: ed.getValue(), line, kind }),
       });
       if (res?.content) {
-        ed.setValue(res.content);
+        applyUndoableFullEdit(ed, res.content, 'code-generate');
         if (res.line) {
           ed.revealLineInCenter(res.line);
           ed.setPosition({ lineNumber: res.line, column: 1 });
@@ -436,25 +638,36 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       onToast?.('请先选中需要提取的表达式或代码块');
       return;
     }
+    const defaultName = kind === 'extract-variable' ? 'extractedVal' : 'extractedHelper';
+    const chosen = await showPrompt({
+      title: kind === 'extract-variable' ? 'Extract Variable · 提取局部变量' : 'Extract Method · 提取方法',
+      message: kind === 'extract-variable' ? '输入新局部变量名称：' : '输入新方法/函数名称：',
+      defaultValue: defaultName,
+      placeholder: defaultName,
+      confirmText: 'Extract',
+    });
+    if (!chosen || !chosen.trim()) return;
+    const cleanName = chosen.trim();
     try {
       const { api } = await import('../../api/client');
       const res = await api<any>('/api/workspace/code-action', {
         method: 'POST',
         body: JSON.stringify({
           action: kind,
-          path,
+          path: cleanPath,
           language,
           content: ed.getValue(),
           line: sel.startLineNumber,
           endLine: sel.endLineNumber,
           startCol: sel.startColumn,
           endCol: sel.endColumn,
-          name: kind === 'extract-variable' ? 'extractedVal' : 'extractedHelper',
+          name: cleanName,
         }),
       });
       if (res?.content) {
-        ed.setValue(res.content);
-        onToast?.(kind === 'extract-variable' ? '已提取局部变量 (extractedVal)' : '已提取方法 (extractedHelper)');
+        applyUndoableFullEdit(ed, res.content, kind);
+        ed.focus();
+        onToast?.(kind === 'extract-variable' ? `已提取局部变量 (${cleanName})` : `已提取方法 (${cleanName})`);
       }
     } catch (e: any) {
       onToast?.(`提取失败: ${e?.message || e}`);
@@ -469,6 +682,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         setEditorCtxMenu(null);
         setQuickFixPopup(null);
         setGeneratePopup(null);
+        setSurroundPopup(null);
       }
     };
     window.addEventListener('mb:close-menus', onGlobalClose);
@@ -476,7 +690,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!gutterCtxMenu && !editorCtxMenu && !blamePopover && !quickFixPopup && !generatePopup) return;
+    if (!gutterCtxMenu && !editorCtxMenu && !blamePopover && !quickFixPopup && !generatePopup && !surroundPopup) return;
     if (gutterCtxMenu || editorCtxMenu) {
       window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'editor' } }));
     }
@@ -485,6 +699,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       setEditorCtxMenu(null);
       setQuickFixPopup(null);
       setGeneratePopup(null);
+      setSurroundPopup(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -493,6 +708,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         setBlamePopover(null);
         setQuickFixPopup(null);
         setGeneratePopup(null);
+        setSurroundPopup(null);
       }
     };
     window.addEventListener('click', onDocClick);
@@ -501,7 +717,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       window.removeEventListener('click', onDocClick);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [gutterCtxMenu, editorCtxMenu, blamePopover, quickFixPopup, generatePopup]);
+  }, [gutterCtxMenu, editorCtxMenu, blamePopover, quickFixPopup, generatePopup, surroundPopup]);
 
   const openInlineAiAtEditor = (ed?: monaco.editor.ICodeEditor | null) => {
     const editor = ed || editorRef.current;
@@ -537,14 +753,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     onJumpToSymbols, onFileStructure, onNavigateBack, onNavigateForward, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
     onScrollChange, onRunTarget, onExecuteInPythonConsole, language, keymap, openInlineAiAtEditor,
-    fetchBlameForLine, openGutterMenuAt, openEditorCodeMenuAt, runOptimizeImports, openQuickFixAtCursor, openGeneratePopupAtCursor,
+    fetchBlameForLine, openGutterMenuAt, openEditorCodeMenuAt, runOptimizeImports, openQuickFixAtCursor,
+    openGeneratePopupAtCursor, openSurroundPopupAtCursor, runExtractCodeAction, toggleLineBreakpoint, onToast,
   });
   callbacksRef.current = {
     onChange, onSave, onCursorChange, onAIAction, onGoToDefinition, onGoToImplementation,
     onJumpToSymbols, onFileStructure, onNavigateBack, onNavigateForward, onNextDiagnostic, onFindUsages, onRenameSymbol, onExecuteSQL,
     onToggleBookmark, onFormat, onCompareClipboard, onToggleBlame, onOpenCommitDiff,
     onScrollChange, onRunTarget, onExecuteInPythonConsole, language, keymap, openInlineAiAtEditor,
-    fetchBlameForLine, openGutterMenuAt, openEditorCodeMenuAt, runOptimizeImports, openQuickFixAtCursor, openGeneratePopupAtCursor,
+    fetchBlameForLine, openGutterMenuAt, openEditorCodeMenuAt, runOptimizeImports, openQuickFixAtCursor,
+    openGeneratePopupAtCursor, openSurroundPopupAtCursor, runExtractCodeAction, toggleLineBreakpoint, onToast,
   };
   const [blameReady, setBlameReady] = useState(false);
 
@@ -552,13 +770,194 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     ? `${fontFamily}, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace`
     : '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, Consolas, monospace';
 
+  // Listen to MenuBar / App command bus without requiring App.tsx to statically import monaco-editor
+  useEffect(() => {
+    const onEditorCmd = async (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || !detail.cmd) return;
+      if (detail.cmd === 'evict-model') {
+        if (detail.path) evictCachedFileModel(String(detail.path));
+        return;
+      }
+      const isPrimary = !(path || '').endsWith('#split');
+      const isTarget = activeEditorInstanceId === instanceIdRef.current || (activeEditorInstanceId === 0 && isPrimary);
+      if (!isTarget) return;
+      const ed = editorRef.current;
+      const model = ed?.getModel();
+      if (!ed || !model) return;
+
+      switch (detail.cmd) {
+        case 'undo':
+          ed.focus();
+          ed.trigger('menu', 'undo', null);
+          break;
+        case 'redo':
+          ed.focus();
+          ed.trigger('menu', 'redo', null);
+          break;
+        case 'cut': {
+          ed.focus();
+          const sel = ed.getSelection();
+          if (sel && !sel.isEmpty()) {
+            const txt = model.getValueInRange(sel);
+            navigator.clipboard?.writeText(txt).catch(() => {});
+            ed.executeEdits('menu-cut', [{ range: sel, text: '' }]);
+          } else {
+            const ln = ed.getPosition()?.lineNumber || 1;
+            const lineTxt = model.getLineContent(ln);
+            navigator.clipboard?.writeText(lineTxt + '\n').catch(() => {});
+            ed.trigger('menu', 'editor.action.deleteLines', null);
+          }
+          break;
+        }
+        case 'copy': {
+          const sel = ed.getSelection();
+          const txt = sel && !sel.isEmpty()
+            ? model.getValueInRange(sel)
+            : model.getLineContent(ed.getPosition()?.lineNumber || 1);
+          if (txt) navigator.clipboard?.writeText(txt).catch(() => {});
+          break;
+        }
+        case 'paste': {
+          try {
+            const txt = await navigator.clipboard.readText();
+            if (txt) {
+              ed.focus();
+              const sel = ed.getSelection() || new monaco.Range(1, 1, 1, 1);
+              ed.executeEdits('menu-paste', [{ range: sel, text: txt }]);
+            }
+          } catch {}
+          break;
+        }
+        case 'select-all':
+          ed.focus();
+          ed.setSelection(model.getFullModelRange());
+          break;
+        case 'find':
+          ed.focus();
+          ed.trigger('menu', 'actions.find', null);
+          break;
+        case 'replace':
+          ed.focus();
+          ed.trigger('menu', 'editor.action.startFindReplaceAction', null);
+          break;
+        case 'duplicate-line': {
+          ed.focus();
+          const sel = ed.getSelection();
+          if (sel && !sel.isEmpty()) {
+            const txt = model.getValueInRange(sel);
+            ed.executeEdits('duplicate', [{ range: new monaco.Range(sel.endLineNumber, sel.endColumn, sel.endLineNumber, sel.endColumn), text: txt }]);
+          } else {
+            const ln = ed.getPosition()?.lineNumber || 1;
+            const col = ed.getPosition()?.column || 1;
+            const lineTxt = model.getLineContent(ln);
+            const maxCol = model.getLineMaxColumn(ln);
+            ed.executeEdits('duplicate-line', [{ range: new monaco.Range(ln, maxCol, ln, maxCol), text: '\n' + lineTxt }]);
+            ed.setPosition({ lineNumber: ln + 1, column: col });
+          }
+          break;
+        }
+        case 'delete-line':
+          ed.focus();
+          ed.trigger('menu', 'editor.action.deleteLines', null);
+          break;
+        case 'toggle-case': {
+          ed.focus();
+          const sel = ed.getSelection();
+          if (sel && !sel.isEmpty()) {
+            ed.executeEdits('toggle-case', [{ range: sel, text: toggleIdentifierCase(model.getValueInRange(sel)) }]);
+          } else {
+            const pos = ed.getPosition();
+            const w = pos ? model.getWordAtPosition(pos) : null;
+            if (pos && w?.word) {
+              const r = new monaco.Range(pos.lineNumber, w.startColumn, pos.lineNumber, w.endColumn);
+              ed.executeEdits('toggle-case', [{ range: r, text: toggleIdentifierCase(w.word) }]);
+            }
+          }
+          break;
+        }
+        case 'comment-line':
+          ed.focus();
+          ed.trigger('menu', 'editor.action.commentLine', null);
+          break;
+        case 'comment-block':
+          ed.focus();
+          ed.trigger('menu', 'editor.action.blockComment', null);
+          break;
+        case 'optimize-imports':
+          callbacksRef.current.runOptimizeImports();
+          break;
+        case 'generate':
+          callbacksRef.current.openGeneratePopupAtCursor();
+          break;
+        case 'surround-with':
+          callbacksRef.current.openSurroundPopupAtCursor();
+          break;
+        case 'quick-fixes':
+          callbacksRef.current.openQuickFixAtCursor();
+          break;
+        case 'extract-variable':
+          callbacksRef.current.runExtractCodeAction('extract-variable');
+          break;
+        case 'extract-method':
+          callbacksRef.current.runExtractCodeAction('extract-method');
+          break;
+        case 'column-selection': {
+          const next = !ed.getOption(monaco.editor.EditorOption.columnSelection);
+          ed.updateOptions({ columnSelection: next });
+          setColumnSelectionMode(next);
+          callbacksRef.current.onToast?.(next ? '已开启列选择模式 (Column Selection Mode)' : '已关闭列选择模式');
+          break;
+        }
+        case 'join-lines': {
+          ed.focus();
+          const sel = ed.getSelection();
+          const startLn = sel ? sel.startLineNumber : (ed.getPosition()?.lineNumber || 1);
+          const endLn = sel && !sel.isEmpty() ? Math.max(startLn, sel.endLineNumber) : Math.min(model.getLineCount(), startLn + 1);
+          if (endLn > startLn) {
+            const pieces: string[] = [];
+            for (let ln = startLn; ln <= endLn; ln++) {
+              pieces.push(ln === startLn ? model.getLineContent(ln).replace(/\s+$/, '') : model.getLineContent(ln).trim());
+            }
+            ed.executeEdits('join-lines', [{
+              range: new monaco.Range(startLn, 1, endLn, model.getLineMaxColumn(endLn)),
+              text: pieces.join(' '),
+            }]);
+          }
+          break;
+        }
+        case 'move-line-up':
+          ed.focus();
+          ed.trigger('menu', 'editor.action.moveLinesUpAction', null);
+          break;
+        case 'move-line-down':
+          ed.focus();
+          ed.trigger('menu', 'editor.action.moveLinesDownAction', null);
+          break;
+        case 'expand-all':
+          ed.focus();
+          ed.trigger('menu', 'editor.unfoldAll', null);
+          break;
+        case 'collapse-all':
+          ed.focus();
+          ed.trigger('menu', 'editor.foldAll', null);
+          break;
+      }
+    };
+    window.addEventListener('mb:editor-command', onEditorCmd);
+    return () => window.removeEventListener('mb:editor-command', onEditorCmd);
+  }, [path]);
+
+  // Create the standalone Monaco Editor instance ONCE on mount (tab switches swap ITextModel in <2ms!)
   useEffect(() => {
     initMonaco();
     if (!containerRef.current) return;
 
+    const initialModel = getOrCreateFileModel(cleanPath || '/untitled', value, language || 'plaintext');
+    prevPathRef.current = path;
+
     const ed = monaco.editor.create(containerRef.current, {
-      value,
-      language: language || 'plaintext',
+      model: initialModel,
       theme: monacoThemeForApp(theme),
       fontSize: fontSize || 13,
       fontFamily: resolvedFont,
@@ -584,20 +983,54 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       padding: { top: 8, bottom: 16 },
     });
     editorRef.current = ed;
+    if (!(path || '').endsWith('#split')) {
+      activeEditorInstanceId = instanceIdRef.current;
+    }
 
+    const dFocus = ed.onDidFocusEditorWidget(() => {
+      activeEditorInstanceId = instanceIdRef.current;
+    });
+
+    let scrollRaf = 0;
     ed.onDidScrollChange(() => {
-      if (!callbacksRef.current.onScrollChange) return;
-      const scrollTop = ed.getScrollTop();
-      const maxScroll = Math.max(1, ed.getScrollHeight() - ed.getLayoutInfo().height);
-      const frac = Math.min(1, Math.max(0, scrollTop / maxScroll));
-      const ranges = ed.getVisibleRanges();
-      const topLine = ranges[0]?.startLineNumber || 1;
-      callbacksRef.current.onScrollChange(frac, topLine);
+      if (!callbacksRef.current.onScrollChange || scrollRaf) return;
+      scrollRaf = window.requestAnimationFrame(() => {
+        scrollRaf = 0;
+        if (!editorRef.current || !callbacksRef.current.onScrollChange) return;
+        const scrollTop = ed.getScrollTop();
+        const maxScroll = Math.max(1, ed.getScrollHeight() - ed.getLayoutInfo().height);
+        const frac = Math.min(1, Math.max(0, scrollTop / maxScroll));
+        const ranges = ed.getVisibleRanges();
+        const topLine = ranges[0]?.startLineNumber || 1;
+        callbacksRef.current.onScrollChange(frac, topLine);
+      });
     });
 
     // Ctrl/Cmd+S save
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       callbacksRef.current.onSave();
+    });
+
+    // IntelliJ Cmd+D / Ctrl+D Duplicate Line or Selection
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyD, () => {
+      if (callbacksRef.current.keymap === 'vscode') {
+        ed.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch', null);
+        return;
+      }
+      const model = ed.getModel();
+      if (!model) return;
+      const sel = ed.getSelection();
+      if (sel && !sel.isEmpty()) {
+        const txt = model.getValueInRange(sel);
+        ed.executeEdits('duplicate', [{ range: new monaco.Range(sel.endLineNumber, sel.endColumn, sel.endLineNumber, sel.endColumn), text: txt }]);
+      } else {
+        const ln = ed.getPosition()?.lineNumber || 1;
+        const col = ed.getPosition()?.column || 1;
+        const lineTxt = model.getLineContent(ln);
+        const maxCol = model.getLineMaxColumn(ln);
+        ed.executeEdits('duplicate-line', [{ range: new monaco.Range(ln, maxCol, ln, maxCol), text: '\n' + lineTxt }]);
+        ed.setPosition({ lineNumber: ln + 1, column: col });
+      }
     });
 
     // Override Monaco's built-in Outdent/Indent (Cmd+[/]) so IntelliJ Navigate Back/Forward NEVER mutates code!
@@ -693,7 +1126,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           callbacksRef.current.onJumpToSymbols?.(nav.targets, `Go to Super of "${nav.symbol}" (${nav.targets.length})`);
           return;
         }
-        // Fallback: jump to class-level super if cursor is inside class body
         for (const it of gutterNavRef.current.values()) {
           if (it.direction === 'super' && it.targets.length > 0) {
             callbacksRef.current.onJumpToSymbols?.(it.targets, `Go to Super of "${it.symbol}" (${it.targets.length})`);
@@ -745,6 +1177,46 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         if (!pos || !model) return;
         const w = model.getWordAtPosition(pos);
         if (w?.word) callbacksRef.current.onRenameSymbol?.(w.word);
+      },
+    });
+
+    // Cmd/Ctrl+Alt+V Extract Variable, Cmd/Ctrl+Alt+M Extract Method, Cmd/Ctrl+Alt+T Surround With
+    ed.addAction({
+      id: 'jetlite.extractVariable',
+      label: `Extract Variable... (${fmtShortcut('⌘⌥V')})`,
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyV],
+      run: () => callbacksRef.current.runExtractCodeAction('extract-variable'),
+    });
+    ed.addAction({
+      id: 'jetlite.extractMethod',
+      label: `Extract Method... (${fmtShortcut('⌘⌥M')})`,
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyM],
+      run: () => callbacksRef.current.runExtractCodeAction('extract-method'),
+    });
+    ed.addAction({
+      id: 'jetlite.surroundWith',
+      label: `Surround With... (${fmtShortcut('⌘⌥T')})`,
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyT],
+      run: () => callbacksRef.current.openSurroundPopupAtCursor(),
+    });
+    ed.addAction({
+      id: 'jetlite.toggleBreakpoint',
+      label: `Toggle Line Breakpoint (${fmtShortcut('⌘F8')})`,
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.F8],
+      run: (editor) => {
+        const ln = editor.getPosition()?.lineNumber;
+        if (ln) callbacksRef.current.toggleLineBreakpoint(ln);
+      },
+    });
+    ed.addAction({
+      id: 'jetlite.columnSelection',
+      label: `Column Selection Mode (${fmtShortcut('⇧⌘8')})`,
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Digit8],
+      run: (editor) => {
+        const next = !editor.getOption(monaco.editor.EditorOption.columnSelection);
+        editor.updateOptions({ columnSelection: next });
+        setColumnSelectionMode(next);
+        callbacksRef.current.onToast?.(next ? '已开启列选择模式 (Column Selection Mode)' : '已关闭列选择模式');
       },
     });
 
@@ -802,14 +1274,24 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // Everyday Code Utilities: Toggle Case (camelCase <-> snake_case) & Sort Lines
     ed.addAction({
       id: 'jetlite.toggleCase',
-      label: 'Transform Case (camelCase ↔ snake_case)',
+      label: `Transform Case (camelCase ↔ snake_case) (${fmtShortcut('⇧⌘U')})`,
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyU],
       contextMenuGroupId: '1_modification',
       run: (editor) => {
         const sel = editor.getSelection();
         const model = editor.getModel();
-        if (!sel || !model || sel.isEmpty()) return;
-        const next = toggleIdentifierCase(model.getValueInRange(sel));
-        editor.executeEdits('jetlite.toggleCase', [{ range: sel, text: next }]);
+        if (!model) return;
+        if (sel && !sel.isEmpty()) {
+          const next = toggleIdentifierCase(model.getValueInRange(sel));
+          editor.executeEdits('jetlite.toggleCase', [{ range: sel, text: next }]);
+        } else {
+          const pos = editor.getPosition();
+          const w = pos ? model.getWordAtPosition(pos) : null;
+          if (pos && w?.word) {
+            const r = new monaco.Range(pos.lineNumber, w.startColumn, pos.lineNumber, w.endColumn);
+            editor.executeEdits('jetlite.toggleCase', [{ range: r, text: toggleIdentifierCase(w.word) }]);
+          }
+        }
       },
     });
 
@@ -913,19 +1395,21 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     });
 
     const d1 = ed.onDidChangeModelContent(() => {
+      if (isSwitchingModelRef.current) return;
       callbacksRef.current.onChange(ed.getValue());
     });
 
     const d2 = ed.onDidChangeCursorSelection(() => {
+      if (isSwitchingModelRef.current) return;
       const pos = ed.getPosition();
       const sel = ed.getSelection();
       const model = ed.getModel();
-      const txt = sel && model ? model.getValueInRange(sel) : '';
+      const txt = sel && model && !sel.isEmpty() ? model.getValueInRange(sel) : '';
       if (pos) callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, txt);
     });
 
     // 1. Clicking ▶ or ↓/↑ glyph icon in Gutter Glyph Margin -> Run Target OR Go to Implementation / Super!
-    // 2. Clicking Gutter Line Number -> Instant Git Blame Popover Card!
+    // 2. Clicking Gutter Line Number -> Instant Git Blame Popover Card (preserves TC-084)!
     // 3. Cmd+Alt+Click -> Go to Implementation(s); Cmd+Click -> Go to Declaration / Implementation / Usages!
     const d3 = ed.onMouseDown((e) => {
       const t = e.target.type;
@@ -966,12 +1450,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         return;
       }
 
-      // Dismiss popovers & menus on normal content click
       setBlamePopover(null);
       setGutterCtxMenu(null);
       setEditorCtxMenu(null);
       setQuickFixPopup(null);
       setGeneratePopup(null);
+      setSurroundPopup(null);
 
       if ((e.event.metaKey || e.event.ctrlKey) && e.event.leftButton && e.target.position) {
         const model = ed.getModel();
@@ -1010,7 +1494,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       }
     });
 
-    // Silky IntelliJ Cmd/Ctrl-Hover Symbol Link Underline
     const clearCmdHover = () => {
       if (cmdHoverDecRef.current.length > 0) {
         cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, []);
@@ -1070,19 +1553,27 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     setBlameReady(true);
 
     return () => {
+      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
       window.removeEventListener('keyup', onModKeyUp);
       window.removeEventListener('blur', clearCmdHover);
       if (jumpFlashTimerRef.current) {
         window.clearTimeout(jumpFlashTimerRef.current);
         jumpFlashTimerRef.current = null;
       }
-      decorationsRef.current = [];
-      blameLineDecRef.current = [];
-      aiDecsRef.current = [];
-      gutterNavDecsRef.current = [];
-      gutterRunDecsRef.current = [];
-      cmdHoverDecRef.current = [];
-      jumpFlashDecRef.current = [];
+      if (activeEditorInstanceId === instanceIdRef.current) {
+        activeEditorInstanceId = 0;
+      }
+      // Clear per-instance decorations before detaching model so cached ITextModels stay clean!
+      decorationsRef.current = ed.deltaDecorations(decorationsRef.current, []);
+      blameLineDecRef.current = ed.deltaDecorations(blameLineDecRef.current, []);
+      aiDecsRef.current = ed.deltaDecorations(aiDecsRef.current, []);
+      gutterNavDecsRef.current = ed.deltaDecorations(gutterNavDecsRef.current, []);
+      gutterRunDecsRef.current = ed.deltaDecorations(gutterRunDecsRef.current, []);
+      roleDecsRef.current = ed.deltaDecorations(roleDecsRef.current, []);
+      bookmarkDecsRef.current = ed.deltaDecorations(bookmarkDecsRef.current, []);
+      cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, []);
+      jumpFlashDecRef.current = ed.deltaDecorations(jumpFlashDecRef.current, []);
+      dFocus.dispose();
       d1.dispose();
       d2.dispose();
       d3.dispose();
@@ -1091,10 +1582,50 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       dLeave.dispose();
       d4.dispose();
       dConf.dispose();
+      ed.setModel(null);
       ed.dispose();
       editorRef.current = null;
     };
-  }, [path]);
+  }, []);
+
+  // Swap per-file ITextModel + ViewState in <2ms on tab switch (preserving full Cmd+Z Undo stack & folds!)
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (prevPathRef.current === path) return;
+
+    isSwitchingModelRef.current = true;
+    try {
+      // Clear per-editor decorations from outgoing model before switching
+      decorationsRef.current = ed.deltaDecorations(decorationsRef.current, []);
+      blameLineDecRef.current = ed.deltaDecorations(blameLineDecRef.current, []);
+      aiDecsRef.current = ed.deltaDecorations(aiDecsRef.current, []);
+      gutterNavDecsRef.current = ed.deltaDecorations(gutterNavDecsRef.current, []);
+      gutterRunDecsRef.current = ed.deltaDecorations(gutterRunDecsRef.current, []);
+      roleDecsRef.current = ed.deltaDecorations(roleDecsRef.current, []);
+      bookmarkDecsRef.current = ed.deltaDecorations(bookmarkDecsRef.current, []);
+      cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, []);
+      jumpFlashDecRef.current = ed.deltaDecorations(jumpFlashDecRef.current, []);
+
+      if (prevPathRef.current) {
+        viewStatesRef.current.set(prevPathRef.current, ed.saveViewState());
+      }
+      const nextModel = getOrCreateFileModel(cleanPath || '/untitled', value, language || 'plaintext');
+      if (ed.getModel() !== nextModel) {
+        ed.setModel(nextModel);
+      }
+      const savedState = viewStatesRef.current.get(path);
+      if (savedState) {
+        ed.restoreViewState(savedState);
+      }
+      prevPathRef.current = path;
+      setBlameScrollTop(ed.getScrollTop());
+      const pos = ed.getPosition();
+      if (pos) callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, '');
+    } finally {
+      isSwitchingModelRef.current = false;
+    }
+  }, [path, cleanPath]);
 
   // Highlight clicked line when Git Blame popover is open
   useEffect(() => {
@@ -1204,33 +1735,35 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             : monaco.MarkerSeverity.Info,
     }));
     monaco.editor.setModelMarkers(model, 'jetlite-diagnostics', markers);
-  }, [diagnostics, blameReady]);
+  }, [diagnostics, blameReady, path]);
 
-  // Sync external content changes (e.g. reload or AI Diff Apply)
+  // Sync external content changes (e.g. Reformat Code, Reload from Disk, or AI Diff Apply) WITHOUT wiping Undo history!
   useEffect(() => {
     const ed = editorRef.current;
-    if (!ed) return;
-    if (ed.getValue() !== value) {
-      const pos = ed.getPosition();
-      ed.setValue(value);
-      if (pos) ed.setPosition(pos);
+    if (!ed || isSwitchingModelRef.current) return;
+    const model = ed.getModel();
+    if (model && model.getValue() !== value) {
+      applyUndoableFullEdit(ed, value, 'external-sync');
     }
   }, [value]);
 
-  // Sync language / theme / font
+  // Sync language / theme / font / tabSize
   useEffect(() => {
     const ed = editorRef.current;
     if (!ed) return;
     const model = ed.getModel();
-    if (model && language) monaco.editor.setModelLanguage(model, language);
-  }, [language]);
+    if (model && language && model.getLanguageId() !== language) {
+      monaco.editor.setModelLanguage(model, language);
+    }
+  }, [language, path]);
 
   useEffect(() => {
     monaco.editor.setTheme(monacoThemeForApp(theme));
   }, [theme]);
 
   useEffect(() => {
-    editorRef.current?.updateOptions({
+    const ed = editorRef.current;
+    ed?.updateOptions({
       fontSize,
       fontFamily: resolvedFont,
       lineHeight: lineHeight && lineHeight > 0 ? Math.round((fontSize || 13) * lineHeight) : 0,
@@ -1244,12 +1777,20 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       bracketPairColorization: { enabled: bracketColorization },
       'semanticHighlighting.enabled': semanticHighlighting,
     });
+    ed?.getModel()?.updateOptions({ tabSize: tabSize || 4, insertSpaces });
     setSemanticHighlighterOptions({ enabled: semanticHighlighting, varColors: semanticVarColors });
-  }, [fontSize, resolvedFont, lineHeight, fontLigatures, tabSize, insertSpaces, wordWrap, minimap, stickyScroll, showLineNumbers, bracketColorization, semanticHighlighting, semanticVarColors]);
+  }, [fontSize, resolvedFont, lineHeight, fontLigatures, tabSize, insertSpaces, wordWrap, minimap, stickyScroll, showLineNumbers, bracketColorization, semanticHighlighting, semanticVarColors, path]);
 
+  // Consume jumpLine / jumpCol once per (path, jumpLine, jumpCol, jumpNonce) so tab switches never re-teleport cursor!
   useEffect(() => {
     const ed = editorRef.current;
     if (ed && jumpLine && jumpLine > 0) {
+      const jumpKey = `${cleanPath}:${jumpLine}:${jumpCol || 0}:${jumpNonce || 0}`;
+      if (perPathConsumedJumpRef.current.get(path) === jumpKey) {
+        return;
+      }
+      perPathConsumedJumpRef.current.set(path, jumpKey);
+
       const model = ed.getModel();
       const maxLine = model ? model.getLineCount() : jumpLine;
       const safeLine = Math.min(Math.max(1, jumpLine), Math.max(1, maxLine));
@@ -1279,17 +1820,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         jumpFlashTimerRef.current = null;
       }, 1300);
     }
-  }, [jumpLine, jumpCol, jumpNonce, blameReady]);
+  }, [jumpLine, jumpCol, jumpNonce, path, cleanPath, blameReady]);
 
   // Inline Git Blame (Annotate) gutter/end-of-line decorations
   const activeBlameRows = blameLines && blameLines.length > 0 ? blameLines : cachedBlame;
 
-  // Ensure turning on full-file Git Blame from any entry point always loads blame rows
   useEffect(() => {
     if (showBlame && activeBlameRows.length === 0) {
       loadFullFileBlame();
     }
-  }, [showBlame, path]);
+  }, [showBlame, cleanPath]);
 
   useEffect(() => {
     const ed = editorRef.current;
@@ -1372,12 +1912,73 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     gutterRunDecsRef.current = ed.deltaDecorations(gutterRunDecsRef.current, decs);
   }, [gutterRunItems, blameReady, path]);
 
+  // Bookmark & Line Breakpoint gutter markers
+  useEffect(() => {
+    const ed = editorRef.current;
+    if (!ed || !blameReady) return;
+    const model = ed.getModel();
+    const maxLine = model ? model.getLineCount() : 0;
+    const bpSet = breakpointsByFileRef.current.get(cleanPath);
+    const bmLines = bookmarkedLines || [];
+    if ((!bpSet || bpSet.size === 0) && bmLines.length === 0) {
+      bookmarkDecsRef.current = ed.deltaDecorations(bookmarkDecsRef.current, []);
+      return;
+    }
+    const decs: monaco.editor.IModelDeltaDecoration[] = [];
+    for (const ln of bmLines) {
+      if (ln >= 1 && (maxLine === 0 || ln <= maxLine)) {
+        decs.push({
+          range: new monaco.Range(ln, 1, ln, 1),
+          options: {
+            isWholeLine: false,
+            linesDecorationsClassName: 'mb-gutter-bookmark-mark',
+            hoverMessage: { value: `**Bookmark** · Line ${ln} (F11)` },
+          },
+        });
+      }
+    }
+    if (bpSet) {
+      bpSet.forEach((ln) => {
+        if (ln >= 1 && (maxLine === 0 || ln <= maxLine)) {
+          decs.push({
+            range: new monaco.Range(ln, 1, ln, 1),
+            options: {
+              isWholeLine: true,
+              className: 'mb-breakpoint-line',
+              glyphMarginClassName: 'mb-gutter-breakpoint-dot',
+              glyphMarginHoverMessage: { value: `**Line Breakpoint** · Line ${ln}` },
+            },
+          });
+        }
+      });
+    }
+    bookmarkDecsRef.current = ed.deltaDecorations(bookmarkDecsRef.current, decs);
+  }, [bookmarkedLines, breakpointsVersion, blameReady, path, cleanPath]);
+
+  // Debounce role analysis on typing (140ms), immediate on file switch -> zero keystroke stall!
+  const [debouncedRoleState, setDebouncedRoleState] = useState<{ pathKey: string; text: string }>({
+    pathKey: cleanPath,
+    text: value || '',
+  });
+  useEffect(() => {
+    if (debouncedRoleState.pathKey !== cleanPath) {
+      setDebouncedRoleState({ pathKey: cleanPath, text: value || '' });
+      return;
+    }
+    const t = window.setTimeout(() => {
+      setDebouncedRoleState({ pathKey: cleanPath, text: value || '' });
+    }, 140);
+    return () => window.clearTimeout(t);
+  }, [value, cleanPath]);
+
+  const effectiveRoleText = debouncedRoleState.pathKey === cleanPath ? debouncedRoleState.text : (value || '');
+
   // Architectural / Functional Role Code Coloring (API / Service / DAO-SQL / Config / Test / UI + custom rules)
   const resolvedRoleRules = useMemo(() => resolveRoleRules(roleRules), [roleRules]);
   const roleBlocks = useMemo(() => {
     if (!roleHighlightEnabled) return [];
-    return analyzeCodeRoleBlocks(value || '', language || '', fileRelPath || path, resolvedRoleRules);
-  }, [roleHighlightEnabled, value, language, fileRelPath, path, resolvedRoleRules]);
+    return analyzeCodeRoleBlocks(effectiveRoleText, language || '', fileRelPath || cleanPath, resolvedRoleRules);
+  }, [roleHighlightEnabled, effectiveRoleText, language, fileRelPath, cleanPath, resolvedRoleRules]);
 
   const roleCss = useMemo(() => {
     const isLight = theme === 'intellij-light';
@@ -1571,6 +2172,28 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           background: rgba(53, 116, 240, 0.28);
           transform: scale(1.08);
         }
+        .mb-gutter-bookmark-mark {
+          border-left: 3px solid #eab308 !important;
+          margin-left: 1px;
+        }
+        .mb-breakpoint-line {
+          background: rgba(239, 68, 68, 0.1) !important;
+        }
+        .mb-gutter-breakpoint-dot {
+          cursor: pointer !important;
+          display: flex !important;
+          align-items: center;
+          justify-content: center;
+        }
+        .mb-gutter-breakpoint-dot::before {
+          content: '';
+          width: 11px;
+          height: 11px;
+          border-radius: 50%;
+          background: #ef4444;
+          border: 1.5px solid #fca5a5;
+          box-shadow: 0 0 6px rgba(239, 68, 68, 0.55);
+        }
       `}</style>
 
       {/* Authentic IntelliJ Left-Side Git Blame Annotation Gutter Column */}
@@ -1641,164 +2264,181 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         style={{ flex: 1, minWidth: 0, height: '100%' }}
       />
 
-      {/* Authentic IntelliJ Gutter Right-Click Context Menu (Annotate with Git Blame, Bookmarks, Nav) */}
-      {gutterCtxMenu && (
-        <div
-          className="context-menu"
-          data-testid="editor-gutter-context-menu"
-          style={{ left: gutterCtxMenu.x, top: gutterCtxMenu.y, minWidth: 242 }}
-          onClick={(e) => e.stopPropagation()}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
+      {/* Authentic IntelliJ Gutter Right-Click Context Menu (Annotate with Git Blame, Breakpoints, Bookmarks, Nav) */}
+      {gutterCtxMenu && (() => {
+        const hasBookmark = (bookmarkedLines || []).includes(gutterCtxMenu.line);
+        const hasBreakpoint = Boolean(breakpointsByFileRef.current.get(cleanPath)?.has(gutterCtxMenu.line));
+        return (
           <div
-            className="ctx-item"
-            data-testid="gutter-ctx-annotate-blame"
-            onClick={() => {
-              const turningOn = !showBlame;
-              setGutterCtxMenu(null);
-              if (turningOn) loadFullFileBlame();
-              onToggleBlame?.();
-            }}
+            className="context-menu"
+            data-testid="editor-gutter-context-menu"
+            style={{ left: gutterCtxMenu.x, top: gutterCtxMenu.y, minWidth: 248 }}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
           >
-            <span>{showBlame ? '✓ 关闭全文件 Git Blame (Close Annotate)' : 'Annotate with Git Blame (显示全文件 Blame)'}</span>
-          </div>
-          <div
-            className="ctx-item"
-            data-testid="gutter-ctx-line-blame"
-            onClick={() => {
-              const ln = gutterCtxMenu.line;
-              const ed = editorRef.current;
-              const layout = ed?.getLayoutInfo();
-              const hostH = containerRef.current?.clientHeight || 500;
-              const totalW = containerRef.current?.parentElement?.clientWidth || 600;
-              const rawTop = ed ? ed.getTopForLineNumber(ln) - ed.getScrollTop() : 40;
-              const clampedTop = Math.max(8, Math.min(hostH - 165, rawTop - 6));
-              const preferredLeft = (showBlame ? 176 : 0) + Math.max(54, (layout?.contentLeft || 60) + 6);
-              const leftPx = Math.max(12, Math.min(preferredLeft, totalW - 350));
-              fetchBlameForLine(ln, clampedTop, leftPx);
-            }}
-          >
-            <span>查看第 {gutterCtxMenu.line} 行 Git Blame 详情</span>
-          </div>
-          {(onShowFileDiff || onShowFileHistory || onCompareFileRevision) && <div className="ctx-sep" />}
-          {onShowFileDiff && (
             <div
               className="ctx-item"
-              data-testid="gutter-ctx-show-diff"
+              data-testid="gutter-ctx-annotate-blame"
               onClick={() => {
+                const turningOn = !showBlame;
                 setGutterCtxMenu(null);
-                onShowFileDiff();
+                if (turningOn) loadFullFileBlame();
+                onToggleBlame?.();
               }}
             >
-              <span>Show Diff (当前文件差异)</span>
+              <span>{showBlame ? '✓ 关闭全文件 Git Blame (Close Annotate)' : 'Annotate with Git Blame (显示全文件 Blame)'}</span>
             </div>
-          )}
-          {onShowFileHistory && (
             <div
               className="ctx-item"
-              data-testid="gutter-ctx-show-history"
+              data-testid="gutter-ctx-line-blame"
               onClick={() => {
-                setGutterCtxMenu(null);
-                onShowFileHistory();
+                const ln = gutterCtxMenu.line;
+                const ed = editorRef.current;
+                const layout = ed?.getLayoutInfo();
+                const hostH = containerRef.current?.clientHeight || 500;
+                const totalW = containerRef.current?.parentElement?.clientWidth || 600;
+                const rawTop = ed ? ed.getTopForLineNumber(ln) - ed.getScrollTop() : 40;
+                const clampedTop = Math.max(8, Math.min(hostH - 165, rawTop - 6));
+                const preferredLeft = (showBlame ? 176 : 0) + Math.max(54, (layout?.contentLeft || 60) + 6);
+                const leftPx = Math.max(12, Math.min(preferredLeft, totalW - 350));
+                fetchBlameForLine(ln, clampedTop, leftPx);
               }}
             >
-              <span>Show History (当前文件历史)</span>
+              <span>查看第 {gutterCtxMenu.line} 行 Git Blame 详情</span>
             </div>
-          )}
-          {onCompareFileRevision && (
-            <div
-              className="ctx-item"
-              data-testid="gutter-ctx-compare-rev"
-              onClick={() => {
-                setGutterCtxMenu(null);
-                onCompareFileRevision();
-              }}
-            >
-              <span>Compare with Revision...</span>
-            </div>
-          )}
-          {gutterMenuNav && gutterMenuNav.targets.length > 0 && (
-            <>
-              <div className="ctx-sep" />
+            {(onShowFileDiff || onShowFileHistory || onCompareFileRevision) && <div className="ctx-sep" />}
+            {onShowFileDiff && (
               <div
                 className="ctx-item"
-                data-testid="gutter-ctx-nav"
+                data-testid="gutter-ctx-show-diff"
                 onClick={() => {
-                  const nav = gutterMenuNav;
                   setGutterCtxMenu(null);
-                  const title =
-                    nav.direction === 'implementations'
-                      ? `Choose Implementation of "${nav.symbol}" (${nav.targets.length})`
-                      : `Go to Super Declaration of "${nav.symbol}" (${nav.targets.length})`;
-                  onJumpToSymbols?.(nav.targets, title);
+                  onShowFileDiff();
                 }}
               >
-                <span>
-                  {gutterMenuNav.direction === 'implementations' ? '↓ 跳转到实现' : '↑ 跳转到父接口'} ({gutterMenuNav.symbol})
-                </span>
+                <span>Show Diff (当前文件差异)</span>
               </div>
-            </>
-          )}
-          {gutterMenuRun && onRunTarget && (
-            <>
-              <div className="ctx-sep" />
+            )}
+            {onShowFileHistory && (
               <div
                 className="ctx-item"
-                data-testid="gutter-ctx-run"
+                data-testid="gutter-ctx-show-history"
                 onClick={() => {
-                  const target = gutterMenuRun;
                   setGutterCtxMenu(null);
-                  onRunTarget(target);
+                  onShowFileHistory();
                 }}
               >
-                <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ {gutterMenuRun.label}</span>
+                <span>Show History (当前文件历史)</span>
               </div>
-            </>
-          )}
-          <div className="ctx-sep" />
-          <div
-            className="ctx-item"
-            data-testid="gutter-ctx-bookmark"
-            onClick={() => {
-              const ln = gutterCtxMenu.line;
-              setGutterCtxMenu(null);
-              onToggleBookmark?.(ln);
-            }}
-          >
-            <span>添加书签 (Line {gutterCtxMenu.line})</span>
-            <span className="kbd">F11</span>
-          </div>
-          <div
-            className="ctx-item"
-            data-testid="gutter-ctx-copy-ref"
-            onClick={() => {
-              const refText = `${fileRelPath || path}:${gutterCtxMenu.line}`;
-              setGutterCtxMenu(null);
-              navigator.clipboard?.writeText(refText).catch(() => {});
-            }}
-          >
-            <span>复制位置引用 ({(fileRelPath || path).split(/[\\/]/).pop()}:{gutterCtxMenu.line})</span>
-          </div>
-          {(onToggleWordWrap || onToggleMinimap) && <div className="ctx-sep" />}
-          {onToggleWordWrap && (
-            <div className="ctx-item" onClick={() => { setGutterCtxMenu(null); onToggleWordWrap(); }}>
-              <span>{wordWrap === 'on' ? '✓ ' : ''}Soft-Wrap (自动换行)</span>
+            )}
+            {onCompareFileRevision && (
+              <div
+                className="ctx-item"
+                data-testid="gutter-ctx-compare-rev"
+                onClick={() => {
+                  setGutterCtxMenu(null);
+                  onCompareFileRevision();
+                }}
+              >
+                <span>Compare with Revision...</span>
+              </div>
+            )}
+            {gutterMenuNav && gutterMenuNav.targets.length > 0 && (
+              <>
+                <div className="ctx-sep" />
+                <div
+                  className="ctx-item"
+                  data-testid="gutter-ctx-nav"
+                  onClick={() => {
+                    const nav = gutterMenuNav;
+                    setGutterCtxMenu(null);
+                    const title =
+                      nav.direction === 'implementations'
+                        ? `Choose Implementation of "${nav.symbol}" (${nav.targets.length})`
+                        : `Go to Super Declaration of "${nav.symbol}" (${nav.targets.length})`;
+                    onJumpToSymbols?.(nav.targets, title);
+                  }}
+                >
+                  <span>
+                    {gutterMenuNav.direction === 'implementations' ? '↓ 跳转到实现' : '↑ 跳转到父接口'} ({gutterMenuNav.symbol})
+                  </span>
+                </div>
+              </>
+            )}
+            {gutterMenuRun && onRunTarget && (
+              <>
+                <div className="ctx-sep" />
+                <div
+                  className="ctx-item"
+                  data-testid="gutter-ctx-run"
+                  onClick={() => {
+                    const target = gutterMenuRun;
+                    setGutterCtxMenu(null);
+                    onRunTarget(target);
+                  }}
+                >
+                  <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ {gutterMenuRun.label}</span>
+                </div>
+              </>
+            )}
+            <div className="ctx-sep" />
+            <div
+              className="ctx-item"
+              data-testid="gutter-ctx-breakpoint"
+              onClick={() => {
+                const ln = gutterCtxMenu.line;
+                setGutterCtxMenu(null);
+                toggleLineBreakpoint(ln);
+              }}
+            >
+              <span>{hasBreakpoint ? '✓ 移除行断点' : '● 切换行断点'} (Line {gutterCtxMenu.line})</span>
+              <span className="kbd">{fmtShortcut('⌘F8')}</span>
             </div>
-          )}
-          {onToggleMinimap && (
-            <div className="ctx-item" onClick={() => { setGutterCtxMenu(null); onToggleMinimap(); }}>
-              <span>{minimap ? '✓ ' : ''}Show Minimap (显示代码缩略图)</span>
+            <div
+              className="ctx-item"
+              data-testid="gutter-ctx-bookmark"
+              onClick={() => {
+                const ln = gutterCtxMenu.line;
+                setGutterCtxMenu(null);
+                onToggleBookmark?.(ln);
+              }}
+            >
+              <span>{hasBookmark ? '✓ 移除书签' : '添加书签'} (Line {gutterCtxMenu.line})</span>
+              <span className="kbd">F11</span>
             </div>
-          )}
-        </div>
-      )}
+            <div
+              className="ctx-item"
+              data-testid="gutter-ctx-copy-ref"
+              onClick={() => {
+                const refText = `${fileRelPath || cleanPath}:${gutterCtxMenu.line}`;
+                setGutterCtxMenu(null);
+                navigator.clipboard?.writeText(refText).catch(() => {});
+              }}
+            >
+              <span>复制位置引用 ({(fileRelPath || cleanPath).split(/[\\/]/).pop()}:{gutterCtxMenu.line})</span>
+            </div>
+            {(onToggleWordWrap || onToggleMinimap) && <div className="ctx-sep" />}
+            {onToggleWordWrap && (
+              <div className="ctx-item" onClick={() => { setGutterCtxMenu(null); onToggleWordWrap(); }}>
+                <span>{wordWrap === 'on' ? '✓ ' : ''}Soft-Wrap (自动换行)</span>
+              </div>
+            )}
+            {onToggleMinimap && (
+              <div className="ctx-item" onClick={() => { setGutterCtxMenu(null); onToggleMinimap(); }}>
+                <span>{minimap ? '✓ ' : ''}Show Minimap (显示代码缩略图)</span>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Authentic JetBrains (IntelliJ + PyCharm + WebStorm) Editor Code Right-Click Context Menu */}
       {editorCtxMenu && (() => {
-        const subCls = editorCtxMenu.flipLeft ? 'ctx-submenu ctx-submenu-left' : 'ctx-submenu';
+        const subCls = `${editorCtxMenu.flipLeft ? 'ctx-submenu flip-left' : 'ctx-submenu'}${editorCtxMenu.flipUp ? ' flip-up' : ''}`;
         const lineRun = gutterRunRef.current.get(editorCtxMenu.line) || gutterRunItems[0] || null;
-        const isPy = language === 'python' || path.endsWith('.py');
-        const isSQL = language === 'sql' || path.endsWith('.sql') || /\b(SELECT|INSERT|UPDATE|DELETE)\b/i.test(editorCtxMenu.selectedText);
+        const isPy = language === 'python' || cleanPath.endsWith('.py');
+        const isSQL = language === 'sql' || cleanPath.endsWith('.sql') || /\b(SELECT|INSERT|UPDATE|DELETE)\b/i.test(editorCtxMenu.selectedText);
+        const hasWord = Boolean(editorCtxMenu.word);
         return (
           <div
             className="context-menu"
@@ -1813,7 +2453,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               onClick={() => openQuickFixAtCursor(editorCtxMenu.x, editorCtxMenu.y)}
             >
               <span style={{ fontWeight: 600, color: 'var(--yellow)' }}>💡 Show Context Actions</span>
-              <span className="kbd">⌥↵</span>
+              <span className="kbd">{fmtShortcut('⌥↵')}</span>
             </div>
             <div className="ctx-sep" />
 
@@ -1826,10 +2466,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 if (ed) {
                   ed.focus();
                   const sel = ed.getSelection();
-                  const txt = sel && ed.getModel() ? ed.getModel()!.getValueInRange(sel) : '';
-                  if (txt) {
+                  const model = ed.getModel();
+                  if (sel && model && !sel.isEmpty()) {
+                    const txt = model.getValueInRange(sel);
                     navigator.clipboard?.writeText(txt).catch(() => {});
-                    ed.executeEdits('ctx-cut', [{ range: sel!, text: '' }]);
+                    ed.executeEdits('ctx-cut', [{ range: sel, text: '' }]);
+                  } else if (model) {
+                    const lineTxt = model.getLineContent(editorCtxMenu.line);
+                    navigator.clipboard?.writeText(lineTxt + '\n').catch(() => {});
+                    ed.trigger('ctx', 'editor.action.deleteLines', null);
                   }
                 }
               }}
@@ -1876,14 +2521,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 <span style={{ opacity: 0.65 }}>▸</span>
               </div>
               <div className={subCls}>
-                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(path).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制绝对路径'); }}>
+                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(cleanPath).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制绝对路径'); }}>
                   <span>Absolute Path</span>
                 </div>
-                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(fileRelPath || path).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制相对路径'); }}>
+                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(fileRelPath || cleanPath).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制相对路径'); }}>
                   <span>Path From Content Root</span>
                 </div>
-                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(`${fileRelPath || path}:${editorCtxMenu.line}`).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制行号引用'); }}>
-                  <span>Copy Reference ({(fileRelPath || path).split(/[\\/]/).pop()}:{editorCtxMenu.line})</span>
+                <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(`${fileRelPath || cleanPath}:${editorCtxMenu.line}`).catch(() => {}); setEditorCtxMenu(null); onToast?.('已复制行号引用'); }}>
+                  <span>Copy Reference ({(fileRelPath || cleanPath).split(/[\\/]/).pop()}:{editorCtxMenu.line})</span>
                 </div>
               </div>
             </div>
@@ -1897,10 +2542,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 <span style={{ opacity: 0.65 }}>▸</span>
               </div>
               <div className={subCls}>
-                <div className="ctx-item" onClick={() => { const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); if (w) onGoToDefinition?.(w, ln); }}>
+                <div className={`ctx-item${!hasWord ? ' disabled' : ''}`} onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); onGoToDefinition?.(w, ln); }}>
                   <span>Declaration or Usages</span><span className="kbd">{fmtShortcut('⌘B')}</span>
                 </div>
-                <div className="ctx-item" onClick={() => { const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); if (w) onGoToImplementation?.(w, ln); }}>
+                <div className={`ctx-item${!hasWord ? ' disabled' : ''}`} onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); onGoToImplementation?.(w, ln); }}>
                   <span>Implementation(s)</span><span className="kbd">{fmtShortcut('⌘⌥B')}</span>
                 </div>
                 <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onFileStructure?.(); }}>
@@ -1916,9 +2561,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               </div>
             </div>
             <div
-              className="ctx-item"
+              className={`ctx-item${!hasWord ? ' disabled' : ''}`}
               data-testid="editor-ctx-find-usages"
-              onClick={() => { const w = editorCtxMenu.word; setEditorCtxMenu(null); if (w) onFindUsages?.(w); }}
+              onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; setEditorCtxMenu(null); onFindUsages?.(w); }}
             >
               <span>Find Usages{editorCtxMenu.word ? ` (${editorCtxMenu.word})` : ''}</span>
               <span className="kbd">⌥F7</span>
@@ -1931,7 +2576,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 <span style={{ opacity: 0.65 }}>▸</span>
               </div>
               <div className={subCls}>
-                <div className="ctx-item" onClick={() => { const w = editorCtxMenu.word; setEditorCtxMenu(null); if (w) onRenameSymbol?.(w); }}>
+                <div className={`ctx-item${!hasWord ? ' disabled' : ''}`} onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; setEditorCtxMenu(null); onRenameSymbol?.(w); }}>
                   <span>Rename...</span><span className="kbd">⇧F6</span>
                 </div>
                 <div className="ctx-item" data-testid="editor-ctx-extract-var" onClick={() => { setEditorCtxMenu(null); runExtractCodeAction('extract-variable'); }}>
@@ -1955,10 +2600,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                     const model = ed.getModel();
                     if (sel && model && !sel.isEmpty()) {
                       ed.executeEdits('ctx-case', [{ range: sel, text: toggleIdentifierCase(model.getValueInRange(sel)) }]);
+                    } else if (model && editorCtxMenu.word) {
+                      const pos = { lineNumber: editorCtxMenu.line, column: editorCtxMenu.col };
+                      const w = model.getWordAtPosition(pos);
+                      if (w) {
+                        ed.executeEdits('ctx-case', [{ range: new monaco.Range(pos.lineNumber, w.startColumn, pos.lineNumber, w.endColumn), text: toggleIdentifierCase(w.word) }]);
+                      }
                     }
                   }
                 }}>
-                  <span>Toggle Case (camel ↔ snake)</span>
+                  <span>Toggle Case (camel ↔ snake)</span><span className="kbd">{fmtShortcut('⇧⌘U')}</span>
                 </div>
               </div>
             </div>
@@ -1969,6 +2620,13 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               onClick={() => openGeneratePopupAtCursor(editorCtxMenu.x, editorCtxMenu.y)}
             >
               <span>Generate...</span><span className="kbd">⌥Ins</span>
+            </div>
+            <div
+              className="ctx-item"
+              data-testid="editor-ctx-surround"
+              onClick={() => openSurroundPopupAtCursor(editorCtxMenu.x, editorCtxMenu.y)}
+            >
+              <span>Surround With...</span><span className="kbd">{fmtShortcut('⌘⌥T')}</span>
             </div>
 
             {/* Contextual Run / PyCharm Console / SQL */}
@@ -2054,6 +2712,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             <div className="ctx-item" onClick={() => { const ln = editorCtxMenu.line; setEditorCtxMenu(null); onToggleBookmark?.(ln); }}>
               <span>Toggle Bookmark (Line {editorCtxMenu.line})</span><span className="kbd">F11</span>
             </div>
+            <div className="ctx-item" onClick={() => {
+              const ed = editorRef.current;
+              setEditorCtxMenu(null);
+              if (ed) {
+                const next = !ed.getOption(monaco.editor.EditorOption.columnSelection);
+                ed.updateOptions({ columnSelection: next });
+                setColumnSelectionMode(next);
+                onToast?.(next ? '已开启列选择模式 (Column Selection Mode)' : '已关闭列选择模式');
+              }
+            }}>
+              <span>{columnSelectionMode ? '✓ ' : ''}Column Selection Mode</span><span className="kbd">{fmtShortcut('⇧⌘8')}</span>
+            </div>
 
             {/* Open In ▸ */}
             {(onRevealInProject || onRevealInOS) && (
@@ -2133,12 +2803,24 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                   const ed = editorRef.current;
                   setQuickFixPopup(null);
                   if (fx.kind === 'edit' && fx.newContent && ed) {
-                    ed.setValue(fx.newContent);
+                    applyUndoableFullEdit(ed, fx.newContent, 'quick-fix');
                     onToast?.(`已应用: ${fx.title}`);
                   } else if (fx.action === 'ai-fix') {
                     openInlineAiAtEditor();
                   } else if (fx.kind === 'command' && fx.command) {
-                    onToast?.(`建议命令: ${fx.command}`);
+                    if (onRunTarget) {
+                      const parts = String(fx.command).trim().split(/\s+/);
+                      onRunTarget({
+                        line: quickFixPopup.line,
+                        kind: 'shell',
+                        label: fx.title || fx.command,
+                        command: parts[0],
+                        args: parts.slice(1),
+                        cwd: workspaceRoot || undefined,
+                      });
+                    } else {
+                      onToast?.(`执行命令: ${fx.command}`);
+                    }
                   }
                 }}
               >
@@ -2160,14 +2842,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', borderBottom: '1px solid var(--border)' }}>
             Generate... ({language || 'code'})
           </div>
-          {(language === 'python' || path.endsWith('.py')) ? (
+          {(language === 'python' || cleanPath.endsWith('.py')) ? (
             <>
               <div className="ctx-item" onClick={() => applyCodeGenerate('docstring')}><span>Google Docstring Stub</span></div>
               <div className="ctx-item" onClick={() => applyCodeGenerate('init')}><span>__init__() Constructor</span></div>
               <div className="ctx-item" onClick={() => applyCodeGenerate('repr')}><span>__repr__() Method</span></div>
               <div className="ctx-item" onClick={() => applyCodeGenerate('main')}><span>if __name__ == "__main__"</span></div>
             </>
-          ) : (language === 'java' || path.endsWith('.java')) ? (
+          ) : (language === 'java' || cleanPath.endsWith('.java')) ? (
             <>
               <div className="ctx-item" onClick={() => applyCodeGenerate('constructor')}><span>Constructor</span></div>
               <div className="ctx-item" onClick={() => applyCodeGenerate('getters-setters')}><span>Getters and Setters</span></div>
@@ -2181,6 +2863,27 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               <div className="ctx-item" onClick={() => applyCodeGenerate('interface')}><span>TypeScript Interface</span></div>
             </>
           )}
+        </div>
+      )}
+
+      {/* Cmd+Alt+T / Ctrl+Alt+T JetBrains Surround With... Floating Popup */}
+      {surroundPopup && (
+        <div
+          className="context-menu"
+          data-testid="editor-surround-popup"
+          style={{ left: surroundPopup.x, top: surroundPopup.y, minWidth: 255 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--accent-text)', borderBottom: '1px solid var(--border)' }}>
+            Surround With... ({fmtShortcut('⌘⌥T')})
+          </div>
+          <div className="ctx-item" onClick={() => applySurroundWith('if')}><span>1. if (...)</span></div>
+          <div className="ctx-item" onClick={() => applySurroundWith('if-else')}><span>2. if / else</span></div>
+          <div className="ctx-item" onClick={() => applySurroundWith('try-catch')}><span>3. try / catch (except)</span></div>
+          <div className="ctx-item" onClick={() => applySurroundWith('try-finally')}><span>4. try / finally</span></div>
+          <div className="ctx-item" onClick={() => applySurroundWith('loop')}><span>5. for loop</span></div>
+          <div className="ctx-sep" />
+          <div className="ctx-item" onClick={() => applySurroundWith('region')}><span>6. Folding // region ... // endregion</span></div>
         </div>
       )}
 

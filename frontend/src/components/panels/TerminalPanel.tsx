@@ -4,6 +4,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { Plus, X, Terminal, Eraser, Trash2 } from 'lucide-react';
 import { wsUrl } from '../../api/client';
+import { fmtShortcut } from '../../utils/platform';
 
 interface TermTab {
   id: string;
@@ -43,9 +44,12 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   useEffect(() => {
     if (!hostRef.current) return;
+    const hostEl = hostRef.current;
     const term = new XTerm({
       fontFamily: '"JetBrains Mono", "Fira Code", Menlo, Consolas, monospace',
       fontSize: 12.5,
@@ -56,12 +60,15 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.open(hostRef.current);
+    term.open(hostEl);
 
     // Ensure Backspace, Delete, Ctrl+C/V/W/U/H are handled directly by XTerm and never swallowed by global shortcuts!
     term.attachCustomKeyEventHandler((ev) => {
       if ((ev.ctrlKey || ev.metaKey) && ev.key === '`') {
         return false; // allow Ctrl+` toggle panel
+      }
+      if (ev.altKey && ev.key === 'F12') {
+        return false; // allow Alt+F12 toggle terminal
       }
       return true;
     });
@@ -85,12 +92,28 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
     wsRef.current = ws;
 
     let disposed = false;
-    ws.onopen = () => {
-      if (disposed) return;
+    let rafId = 0;
+    const syncFitAndPty = () => {
+      if (disposed || !activeRef.current) return;
+      if (hostEl.clientWidth < 20 || hostEl.clientHeight < 20) return;
       try {
         fit.fit();
-        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        if (ws.readyState === WebSocket.OPEN && term.cols > 0 && term.rows > 0) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
       } catch {}
+    };
+    const scheduleResize = () => {
+      if (disposed || rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncFitAndPty();
+      });
+    };
+
+    ws.onopen = () => {
+      if (disposed) return;
+      syncFitAndPty();
     };
     ws.onmessage = (ev) => {
       if (disposed) return;
@@ -115,20 +138,18 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
       }
     });
 
-    const onResize = () => {
-      if (disposed) return;
-      try {
-        fit.fit();
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-        }
-      } catch {}
-    };
-    window.addEventListener('resize', onResize);
+    window.addEventListener('resize', scheduleResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => scheduleResize());
+      ro.observe(hostEl);
+    }
 
     return () => {
       disposed = true;
-      window.removeEventListener('resize', onResize);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', scheduleResize);
+      ro?.disconnect();
       disp.dispose();
       try { ws.close(); } catch {}
       wsRef.current = null;
@@ -176,7 +197,12 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
       setTimeout(() => {
         try {
           fitRef.current?.fit();
-          termRef.current?.focus();
+          const ws = wsRef.current;
+          const term = termRef.current;
+          if (ws?.readyState === WebSocket.OPEN && term && term.cols > 0 && term.rows > 0) {
+            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+          }
+          term?.focus();
         } catch {}
       }, 30);
     }
@@ -190,7 +216,7 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
       onClick={() => termRef.current?.focus()}
       onContextMenu={(e) => onContextMenu?.(e, tab.id)}
       onKeyDown={(e) => {
-        if (!((e.ctrlKey || e.metaKey) && e.key === '`')) {
+        if (!((e.ctrlKey || e.metaKey) && e.key === '`') && !(e.altKey && e.key === 'F12')) {
           e.stopPropagation();
         }
       }}
@@ -214,7 +240,7 @@ interface TerminalPanelProps {
   onOpenPythonConsole?: () => void;
 }
 
-export const TerminalPanel: React.FC<TerminalPanelProps> = ({
+export const TerminalPanel: React.FC<TerminalPanelProps> = React.memo(({
   workspaceRoot,
   theme,
   externalLaunch,
@@ -229,7 +255,18 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
   const [renameDraft, setRenameDraft] = useState('');
 
   useEffect(() => {
+    const onGlobalClose = (ev: Event) => {
+      if ((ev as CustomEvent)?.detail?.source !== 'terminal') {
+        setCtxMenu(null);
+      }
+    };
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => window.removeEventListener('mb:close-menus', onGlobalClose);
+  }, []);
+
+  useEffect(() => {
     if (!ctxMenu) return;
+    window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'terminal' } }));
     const close = () => setCtxMenu(null);
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCtxMenu(null); };
     window.addEventListener('click', close);
@@ -449,17 +486,17 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
           onClick={(e) => e.stopPropagation()}
         >
           <div className="ctx-item" data-testid="term-ctx-copy" onClick={() => { triggerTabAction(ctxMenu.tabId, 'copy'); setCtxMenu(null); }}>
-            <span>Copy</span><span className="kbd">⌘C</span>
+            <span>Copy</span><span className="kbd">{fmtShortcut('⌘C')}</span>
           </div>
           <div className="ctx-item" data-testid="term-ctx-paste" onClick={() => { triggerTabAction(ctxMenu.tabId, 'paste'); setCtxMenu(null); }}>
-            <span>Paste</span><span className="kbd">⌘V</span>
+            <span>Paste</span><span className="kbd">{fmtShortcut('⌘V')}</span>
           </div>
           <div className="ctx-item" onClick={() => { triggerTabAction(ctxMenu.tabId, 'select-all'); setCtxMenu(null); }}>
             <span>Select All</span>
           </div>
           <div className="ctx-sep" />
           <div className="ctx-item" data-testid="term-ctx-clear" onClick={() => { clearTab(ctxMenu.tabId); setCtxMenu(null); }}>
-            <span>Clear Buffer</span><span className="kbd">⌘K</span>
+            <span>Clear Buffer</span><span className="kbd">{fmtShortcut('⌘K')}</span>
           </div>
           <div className="ctx-item" onClick={() => { triggerTabAction(ctxMenu.tabId, 'ctrl-c'); setCtxMenu(null); }}>
             <span>Send Interrupt (Ctrl+C)</span>
@@ -492,4 +529,5 @@ export const TerminalPanel: React.FC<TerminalPanelProps> = ({
       )}
     </div>
   );
-};
+});
+

@@ -8,23 +8,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 )
 
 type IdeaProjectInfo struct {
-	HasIdeaDir   bool              `json:"hasIdeaDir"`
-	ProjectName  string            `json:"projectName"`
-	Modules      []string          `json:"modules"`
-	JDKName      string            `json:"jdkName,omitempty"`
-	LanguageLvl  string            `json:"languageLevel,omitempty"`
-	VCSMappings  []string          `json:"vcsMappings"`
-	EditorConfig map[string]string `json:"editorConfig"`
-	HasDataSrc   bool              `json:"hasDataSources"`
+	HasIdeaDir          bool              `json:"hasIdeaDir"`
+	ProjectName         string            `json:"projectName"`
+	Modules             []string          `json:"modules"`
+	JDKName             string            `json:"jdkName,omitempty"`
+	JDKType             string            `json:"jdkType,omitempty"`
+	LanguageLvl         string            `json:"languageLevel,omitempty"`
+	BytecodeTarget      string            `json:"bytecodeTarget,omitempty"`
+	DefaultEncoding     string            `json:"defaultEncoding,omitempty"`
+	TabSize             int               `json:"tabSize,omitempty"`
+	NodeInterpreter     string            `json:"nodeInterpreter,omitempty"`
+	PackageManager      string            `json:"packageManager,omitempty"`
+	MavenActiveProfiles []string          `json:"mavenActiveProfiles,omitempty"`
+	HTTPEnvNames        []string          `json:"httpEnvNames,omitempty"`
+	VCSMappings         []string          `json:"vcsMappings"`
+	EditorConfig        map[string]string `json:"editorConfig"`
+	HasDataSrc          bool              `json:"hasDataSources"`
 }
 
 type ImportedTheme struct {
@@ -153,57 +159,44 @@ window.__JETLITE_PLUGINS__["jetlite-devtools"] = {
 }
 
 func (m *Manager) InspectIdeaProject(root string) *IdeaProjectInfo {
-	info := &IdeaProjectInfo{
-		ProjectName:  filepath.Base(root),
-		Modules:      []string{},
-		VCSMappings:  []string{},
-		EditorConfig: map[string]string{},
-	}
+	full := m.ExtractFullIdeaProject(root)
 	ideaDir := filepath.Join(root, ".idea")
-	if st, err := os.Stat(ideaDir); err == nil && st.IsDir() {
-		info.HasIdeaDir = true
-	}
-	if b, err := os.ReadFile(filepath.Join(ideaDir, ".name")); err == nil && strings.TrimSpace(string(b)) != "" {
-		info.ProjectName = strings.TrimSpace(string(b))
-	}
-	if b, err := os.ReadFile(filepath.Join(ideaDir, "modules.xml")); err == nil {
-		re := regexp.MustCompile(`fileurl="file://\$PROJECT_DIR\$/([^"]+)"`)
-		for _, match := range re.FindAllStringSubmatch(string(b), -1) {
-			info.Modules = append(info.Modules, match[1])
-		}
-	}
-	if b, err := os.ReadFile(filepath.Join(ideaDir, "misc.xml")); err == nil {
-		s := string(b)
-		if m := regexp.MustCompile(`project-jdk-name="([^"]+)"`).FindStringSubmatch(s); m != nil {
-			info.JDKName = m[1]
-		}
-		if m := regexp.MustCompile(`languageLevel="([^"]+)"`).FindStringSubmatch(s); m != nil {
-			info.LanguageLvl = m[1]
-		}
-	}
-	if b, err := os.ReadFile(filepath.Join(ideaDir, "vcs.xml")); err == nil {
-		re := regexp.MustCompile(`vcs="([^"]+)"`)
-		for _, match := range re.FindAllStringSubmatch(string(b), -1) {
-			if match[1] != "" {
-				info.VCSMappings = append(info.VCSMappings, match[1])
-			}
-		}
-	}
+	hasDS := false
 	if _, err := os.Stat(filepath.Join(ideaDir, "dataSources.xml")); err == nil {
-		info.HasDataSrc = true
+		hasDS = true
+	} else if _, err := os.Stat(filepath.Join(ideaDir, "dataSources.local.xml")); err == nil {
+		hasDS = true
 	}
-	if b, err := os.ReadFile(filepath.Join(root, ".editorconfig")); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
-				continue
-			}
-			if kv := strings.SplitN(line, "=", 2); len(kv) == 2 {
-				info.EditorConfig[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
-			}
-		}
+	ec := full.EditorConfigGlobal
+	if ec == nil {
+		ec = map[string]string{}
 	}
-	return info
+	mods := full.ModuleIMLPaths
+	if mods == nil {
+		mods = []string{}
+	}
+	vcs := full.VCSMappings
+	if vcs == nil {
+		vcs = []string{}
+	}
+	return &IdeaProjectInfo{
+		HasIdeaDir:          full.HasIdeaDir,
+		ProjectName:         full.ProjectName,
+		Modules:             mods,
+		JDKName:             full.JDKName,
+		JDKType:             full.JDKType,
+		LanguageLvl:         full.LanguageLevel,
+		BytecodeTarget:      full.BytecodeTarget,
+		DefaultEncoding:     full.DefaultEncoding,
+		TabSize:             full.TabSize,
+		NodeInterpreter:     full.NodeInterpreter,
+		PackageManager:      full.PackageManager,
+		MavenActiveProfiles: full.MavenActiveProfiles,
+		HTTPEnvNames:        full.HTTPEnvNames,
+		VCSMappings:         vcs,
+		EditorConfig:        ec,
+		HasDataSrc:          hasDS,
+	}
 }
 
 func normalizeHex(val string) string {
@@ -689,83 +682,5 @@ func (m *Manager) DefaultLiveTemplates() []LiveTemplate {
 
 // ExecuteHTTPRequest executes IntelliJ-style .http requests directly locally.
 func ExecuteHTTPRequest(raw string) (*HTTPRequestResult, error) {
-	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
-	vars := map[string]string{}
-	var reqLines []string
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "@") && strings.Contains(t, "=") {
-			kv := strings.SplitN(strings.TrimPrefix(t, "@"), "=", 2)
-			vars[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
-			continue
-		}
-		if strings.HasPrefix(t, "###") || strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") {
-			continue
-		}
-		reqLines = append(reqLines, l)
-	}
-	// Substitute {{var}}
-	text := strings.Join(reqLines, "\n")
-	for k, v := range vars {
-		text = strings.ReplaceAll(text, "{{"+k+"}}", v)
-	}
-	reqLines = strings.Split(strings.TrimSpace(text), "\n")
-	if len(reqLines) == 0 || strings.TrimSpace(reqLines[0]) == "" {
-		return nil, errors.New("empty HTTP request")
-	}
-
-	firstParts := strings.Fields(strings.TrimSpace(reqLines[0]))
-	method := "GET"
-	targetURL := firstParts[0]
-	if len(firstParts) >= 2 {
-		method = strings.ToUpper(firstParts[0])
-		targetURL = firstParts[1]
-	}
-
-	headers := map[string]string{}
-	bodyStart := len(reqLines)
-	for i := 1; i < len(reqLines); i++ {
-		if strings.TrimSpace(reqLines[i]) == "" {
-			bodyStart = i + 1
-			break
-		}
-		if kv := strings.SplitN(reqLines[i], ":", 2); len(kv) == 2 {
-			headers[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
-		}
-	}
-	bodyStr := ""
-	if bodyStart < len(reqLines) {
-		bodyStr = strings.Join(reqLines[bodyStart:], "\n")
-	}
-
-	req, err := http.NewRequest(method, targetURL, strings.NewReader(bodyStr))
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	start := time.Now()
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 5*1024*1024))
-	respHeaders := map[string]string{}
-	for k, vals := range resp.Header {
-		respHeaders[k] = strings.Join(vals, ", ")
-	}
-	return &HTTPRequestResult{
-		Method:     method,
-		URL:        targetURL,
-		StatusCode: resp.StatusCode,
-		Status:     resp.Status,
-		DurationMs: time.Since(start).Milliseconds(),
-		Headers:    respHeaders,
-		Body:       string(respBody),
-		SizeBytes:  len(respBody),
-	}, nil
+	return ExecuteHTTPRequestWithOpts(raw, HTTPExecOptions{BlockIndex: -1})
 }

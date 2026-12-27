@@ -58,15 +58,9 @@ func packCoord(cols, rows uint16) uintptr {
 }
 
 func buildUTF16EnvBlock(env []string) (*uint16, error) {
-	joined := strings.Join(env, "\x00") + "\x00\x00"
-	u16, err := syscall.UTF16FromString(joined)
-	if err != nil {
-		return nil, err
-	}
-	// UTF16FromString strips after first NUL if used directly; encode rune-by-rune preserving NULs
 	var buf []uint16
 	for _, entry := range env {
-		if entry == "" {
+		if entry == "" || strings.ContainsRune(entry, 0) {
 			continue
 		}
 		s, err := syscall.UTF16FromString(entry)
@@ -75,8 +69,11 @@ func buildUTF16EnvBlock(env []string) (*uint16, error) {
 		}
 		buf = append(buf, s...) // includes trailing 0
 	}
-	buf = append(buf, 0)
-	_ = u16
+	if len(buf) == 0 {
+		buf = []uint16{0, 0}
+	} else {
+		buf = append(buf, 0)
+	}
 	return &buf[0], nil
 }
 

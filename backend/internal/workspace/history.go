@@ -191,7 +191,7 @@ func (m *Manager) ScanTodos(limit int) ([]TodoItem, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if DefaultIgnoredDirs[d.Name()] {
+			if m.IsExcludedDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -283,25 +283,175 @@ func FormatCode(language, content string) (string, string, error) {
 		}
 
 	case "python":
-		if bin, err := exec.LookPath("ruff"); err == nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, bin, "format", "-")
-			cmd.Stdin = strings.NewReader(content)
-			var out, stderr bytes.Buffer
-			cmd.Stdout = &out
-			cmd.Stderr = &stderr
-			if err := cmd.Run(); err == nil {
-				return out.String(), "ruff-format", nil
+		for _, tool := range []struct {
+			bin  string
+			args []string
+			name string
+		}{
+			{"ruff", []string{"format", "-"}, "ruff-format"},
+			{"black", []string{"-q", "-"}, "black"},
+		} {
+			if bin, err := exec.LookPath(tool.bin); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				cmd := exec.CommandContext(ctx, bin, tool.args...)
+				cmd.Stdin = strings.NewReader(content)
+				var out, stderr bytes.Buffer
+				cmd.Stdout = &out
+				cmd.Stderr = &stderr
+				runErr := cmd.Run()
+				cancel()
+				if runErr == nil {
+					return out.String(), tool.name, nil
+				}
 			}
 		}
+
+	case "rust":
+		if bin, err := exec.LookPath("rustfmt"); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bin)
+			cmd.Stdin = strings.NewReader(content)
+			var out bytes.Buffer
+			cmd.Stdout = &out
+			if cmd.Run() == nil {
+				return out.String(), "rustfmt", nil
+			}
+		}
+
+	case "javascript", "typescript", "javascriptreact", "typescriptreact", "jsx", "tsx", "css", "scss", "less", "html", "vue", "yaml", "markdown":
+		parserMap := map[string]string{
+			"javascript": "babel", "javascriptreact": "babel", "jsx": "babel",
+			"typescript": "typescript", "typescriptreact": "typescript", "tsx": "typescript",
+			"css": "css", "scss": "scss", "less": "less", "html": "html",
+			"vue": "vue", "yaml": "yaml", "markdown": "markdown",
+		}
+		if parser := parserMap[lang]; parser != "" {
+			if bin, err := exec.LookPath("prettier"); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				cmd := exec.CommandContext(ctx, bin, "--parser", parser)
+				cmd.Stdin = strings.NewReader(content)
+				var out bytes.Buffer
+				cmd.Stdout = &out
+				runErr := cmd.Run()
+				cancel()
+				if runErr == nil && out.Len() > 0 {
+					return out.String(), "prettier", nil
+				}
+			}
+		}
+		if lang != "yaml" && lang != "markdown" && lang != "html" && lang != "vue" {
+			return formatBraceCode(content, 2), "builtin-js-ts", nil
+		}
+
+	case "java", "kotlin", "c", "cpp", "csharp":
+		if (lang == "c" || lang == "cpp" || lang == "java") {
+			if bin, err := exec.LookPath("clang-format"); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				cmd := exec.CommandContext(ctx, bin)
+				cmd.Stdin = strings.NewReader(content)
+				var out bytes.Buffer
+				cmd.Stdout = &out
+				runErr := cmd.Run()
+				cancel()
+				if runErr == nil && out.Len() > 0 {
+					return out.String(), "clang-format", nil
+				}
+			}
+		}
+		return formatBraceCode(content, 4), "builtin-java", nil
 	}
+
 	// Trim trailing whitespace per line as clean universal fallback
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], " \t")
 	}
 	return strings.Join(lines, "\n"), "trim-whitespace", nil
+}
+
+func formatBraceCode(src string, indentWidth int) string {
+	norm := strings.ReplaceAll(src, "\r\n", "\n")
+	rawLines := strings.Split(norm, "\n")
+	unit := strings.Repeat(" ", indentWidth)
+	depth := 0
+	inBlockComment := false
+	out := make([]string, 0, len(rawLines))
+
+	for _, raw := range rawLines {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			out = append(out, "")
+			continue
+		}
+		if inBlockComment {
+			out = append(out, strings.Repeat(unit, depth)+" "+trimmed)
+			if strings.Contains(trimmed, "*/") {
+				inBlockComment = false
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "/*") && !strings.Contains(trimmed, "*/") {
+			out = append(out, strings.Repeat(unit, depth)+trimmed)
+			inBlockComment = true
+			continue
+		}
+
+		// Dedent line if it starts with closing delimiter
+		leadCloses := 0
+		for _, ch := range trimmed {
+			if ch == '}' || ch == ']' || ch == ')' {
+				leadCloses++
+			} else {
+				break
+			}
+		}
+		lineDepth := depth - leadCloses
+		if lineDepth < 0 {
+			lineDepth = 0
+		}
+		out = append(out, strings.Repeat(unit, lineDepth)+trimmed)
+
+		// Count net brace delta ignoring string literals and // line comments
+		delta := 0
+		inStr := rune(0)
+		escaped := false
+		runes := []rune(trimmed)
+		for i := 0; i < len(runes); i++ {
+			ch := runes[i]
+			if inStr != 0 {
+				if escaped {
+					escaped = false
+					continue
+				}
+				if ch == '\\' {
+					escaped = true
+					continue
+				}
+				if ch == inStr {
+					inStr = 0
+				}
+				continue
+			}
+			if ch == '/' && i+1 < len(runes) && runes[i+1] == '/' {
+				break
+			}
+			if ch == '"' || ch == '\'' || ch == '`' {
+				inStr = ch
+				continue
+			}
+			if ch == '{' || ch == '[' {
+				delta++
+			} else if ch == '}' || ch == ']' {
+				delta--
+			}
+		}
+		depth += delta
+		if depth < 0 {
+			depth = 0
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 func formatXML(src string) (string, error) {

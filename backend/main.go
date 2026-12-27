@@ -18,9 +18,10 @@ import (
 )
 
 func main() {
-	// Keep Go core RSS ultra-compact (~5-12 MB) instead of letting arenas grow lazily
-	debug.SetGCPercent(50)
-	debug.SetMemoryLimit(48 * 1024 * 1024)
+	// Keep Go core cold-boot RSS ultra-compact (~5-10 MB) while allowing up to 192 MiB soft ceiling
+	// during large-repo symbol indexing so Go GC never CPU-thrashes at 48 MiB.
+	debug.SetGCPercent(75)
+	debug.SetMemoryLimit(192 * 1024 * 1024)
 
 	port := flag.Int("port", 0, "TCP port to listen on (0 for ephemeral)")
 	host := flag.String("host", "127.0.0.1", "Host interface to bind")
@@ -56,6 +57,7 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-sigCh
+		srv.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)

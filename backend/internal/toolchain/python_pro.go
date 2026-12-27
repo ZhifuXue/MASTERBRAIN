@@ -308,16 +308,20 @@ func NewPythonConsoleManager() *PythonConsoleManager {
 
 func (pm *PythonConsoleManager) ensureStartedLocked(pyBin, cwd string) error {
 	py := resolvePythonBinary(pyBin)
-	if pm.running && pm.cmd != nil && pm.cmd.Process != nil && pm.pyBin == py {
+	cleanCwd := ""
+	if cwd != "" {
+		if st, err := os.Stat(cwd); err == nil && st.IsDir() {
+			cleanCwd = filepath.Clean(cwd)
+		}
+	}
+	if pm.running && pm.cmd != nil && pm.cmd.Process != nil && pm.pyBin == py && pm.cwd == cleanCwd {
 		return nil
 	}
 	pm.closeLocked()
 
 	cmd := exec.Command(py, "-u", "-c", pyREPLWorkerScript)
-	if cwd != "" {
-		if st, err := os.Stat(cwd); err == nil && st.IsDir() {
-			cmd.Dir = cwd
-		}
+	if cleanCwd != "" {
+		cmd.Dir = cleanCwd
 	}
 	cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8", "MPLBACKEND=Agg")
 	stdin, err := cmd.StdinPipe()
@@ -358,7 +362,7 @@ func (pm *PythonConsoleManager) ensureStartedLocked(pyBin, cwd string) error {
 	pm.stdin = stdin
 	pm.stdout = rd
 	pm.pyBin = py
-	pm.cwd = cwd
+	pm.cwd = cleanCwd
 	pm.running = true
 	return nil
 }

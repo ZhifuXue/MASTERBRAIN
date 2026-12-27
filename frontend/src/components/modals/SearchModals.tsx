@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Search, FileCode, Hash, Command, Replace, X } from 'lucide-react';
+import { Search, FileCode, Hash, Command, Replace } from 'lucide-react';
 import { api } from '../../api/client';
-import { ImportedTheme } from '../../types';
 import { useDialog } from './DialogContext';
 
 export type SearchEverywhereScope = 'all' | 'classes' | 'files' | 'symbols' | 'actions';
@@ -16,16 +15,32 @@ interface SearchEverywhereModalProps {
 
 const IDE_ACTIONS = [
   { id: 'new-project', name: '新建项目向导 (New Project Wizard: Java / Spring Boot / Python / Go / Web)', detail: 'File · New Project' },
+  { id: 'reload-idea', name: '直接读取 / 同步 JetBrains .idea 与 *.iml 工程配置 (Reload .idea Project)', detail: 'File · JetBrains Compatibility' },
   { id: 'open-feature-hub', name: '打开全景功能矩阵 (All 30+ Features & Command Hub)', detail: 'View · Feature Hub' },
+  { id: 'switcher-popup', name: 'Switcher 标签页与工具窗口快速切换器 (Ctrl+Tab)', detail: 'View · Switcher' },
+  { id: 'quick-definition', name: 'Quick Definition 快速内联预览符号定义 (⌥Space)', detail: 'View · Quick Definition' },
+  { id: 'refactor-this', name: 'Refactor This... 重构快捷菜单 (Ctrl+T)', detail: 'Refactor · Quick List' },
+  { id: 'code-generate', name: 'Generate... 生成构造器 / Getter / Docstring (Alt+Ins)', detail: 'Code · Generate' },
+  { id: 'code-surround-with', name: 'Surround With... 代码块包裹 (if / try-catch / region · ⌘⌥T)', detail: 'Code · Surround' },
+  { id: 'extract-variable', name: 'Extract / Introduce Variable 提取局部变量 (⌘⌥V)', detail: 'Refactor · Extract' },
+  { id: 'extract-method', name: 'Extract Method / Function 提取方法 (⌘⌥M)', detail: 'Refactor · Extract' },
+  { id: 'rename-symbol', name: 'Rename Symbol... 跨文件安全重命名 (⇧F6)', detail: 'Refactor · Rename' },
   { id: 'toggle-web-preview', name: 'WebStorm 内置网页与响应式实时预览 (Live Browser Preview)', detail: 'WebStorm Preview' },
   { id: 'toggle-file-preview', name: '切换 Markdown / Mermaid / HTML / CSV / OpenAPI 分屏预览', detail: 'Editor · Live Preview' },
   { id: 'edit-run-configs', name: '运行与调试配置管理 (Edit Run/Debug Configurations...)', detail: 'Run · Configurations' },
+  { id: 'run-selected', name: 'Run Selected Configuration 运行当前配置 (Ctrl+R)', detail: 'Run' },
+  { id: 'run-current-file', name: 'Run Current File 直接运行当前编辑器文件 (Ctrl+Shift+R)', detail: 'Run · Context' },
+  { id: 'build-project', name: 'Build Project 编译当前工程 (⌘F9)', detail: 'Build' },
+  { id: 'rebuild-project', name: 'Rebuild Project 全量清理并重新编译', detail: 'Build' },
   { id: 'open-maven-settings', name: 'Maven 路径、settings.xml 与本地仓库配置', detail: 'Settings · Maven' },
   { id: 'check-updates', name: '检查更新与一键无感热升级 (Check for Updates · 100% 保留配置状态)', detail: 'Help · Seamless Update' },
   { id: 'open-download-portal', name: '官方安装包下载门户 (evergreen-8b.vercel.app/masterbrain)', detail: 'Help · Portal' },
+  { id: 'open-about', name: 'About MASTERBRAIN 关于与系统架构信息', detail: 'Help · About' },
   { id: 'git-clone', name: '从 Git 克隆 / 拉取工程 (Get from Version Control...)', detail: 'File / Git' },
   { id: 'new-file', name: '新建文件 (New File...)', detail: 'File' },
   { id: 'new-folder', name: '新建文件夹 / 包 (New Directory...)', detail: 'File' },
+  { id: 'save-all', name: 'Save All 保存全部修改 (⌘⌥S)', detail: 'File' },
+  { id: 'reload-from-disk', name: 'Reload All from Disk 从磁盘重新同步文件', detail: 'File' },
   { id: 'inline-ai-edit', name: '✨ AI 可视化内联改写 / 生成代码 (⌘I / Ctrl+I)', detail: 'Visual AI Inline Edit' },
   { id: 'open-folder', name: 'Open Project Folder...', detail: 'Workspace Action' },
   { id: 'vcs-popup', name: 'Git / VCS Operations Quick Popup (Ctrl+V / Alt+`)', detail: 'VCS Quick Menu' },
@@ -33,6 +48,7 @@ const IDE_ACTIONS = [
   { id: 'file-structure', name: 'File Structure Popup (⌘F12 / Ctrl+F12)', detail: 'Navigate' },
   { id: 'goto-class', name: 'Go to Class... (⌘O / Ctrl+N)', detail: 'Navigate' },
   { id: 'goto-symbol', name: 'Go to Symbol... (⌘⌥O)', detail: 'Navigate' },
+  { id: 'goto-test', name: 'Go to Test / Test Subject (⌘⇧T)', detail: 'Navigate' },
   { id: 'last-edit-location', name: 'Navigate to Last Edit Location (⌘⇧⌫)', detail: 'Navigate' },
   { id: 'locate-in-tree', name: 'Select Opened File in Project Tree (Alt+F1)', detail: 'Navigate' },
   { id: 'open-migrate', name: '一键导入 IntelliJ / VS Code / Eclipse 全部配置与插件', detail: '1-Click IDE Migration Wizard' },
@@ -42,20 +58,25 @@ const IDE_ACTIONS = [
   { id: 'new-scratch-http', name: 'New HTTP Request Scratch File', detail: 'Scratch · REST Client' },
   { id: 'new-scratch-py', name: 'New Python Scratch File', detail: 'Scratch · PyCharm' },
   { id: 'db-autodiscover', name: 'Database: Auto-Discover from Project Configs', detail: 'DataGrip Fusion' },
-  { id: 'toggle-db', name: 'Database Explorer & SQL Console (MySQL / PG / SQLite)', detail: 'DataGrip Tool' },
+  { id: 'toggle-db', name: 'Database Explorer & SQL Console (MySQL / PG / SQLite / Redis / ES)', detail: 'DataGrip Tool' },
   { id: 'toggle-compare', name: 'Beyond Compare: Folder / Text / Hex Diff', detail: 'Compare Tool' },
   { id: 'show-ports', name: 'Local Listening Ports & Kill Process', detail: 'Dev Services' },
   { id: 'toggle-git', name: 'Git Commit & Local Changes (⌘K)', detail: 'VCS Tool' },
   { id: 'toggle-git-log', name: 'Git Log Graph, Branches & Stash Diff (Alt+9)', detail: 'VCS Tool' },
   { id: 'toggle-ai', name: 'AI Hub (DeepSeek / 豆包 / MiniMax / Claude / Codex / Antigravity)', detail: 'AI Assistant' },
-  { id: 'toggle-maven', name: 'Maven, Gradle & Python Toolchain', detail: 'Build & Run' },
-  { id: 'toggle-terminal', name: 'Toggle Embedded Terminal (⌘`)', detail: 'Terminal' },
-  { id: 'global-search', name: 'Find & Replace in Files (⌘⇧F)', detail: 'Search' },
+  { id: 'activate-joycode', name: 'JoyCode Agent / Plan / Ask Tool Window', detail: 'AI Plugin' },
+  { id: 'toggle-maven', name: 'Maven, Gradle, npm & Python Toolchain', detail: 'Build & Run' },
+  { id: 'toggle-terminal', name: 'Toggle Embedded Terminal (Alt+F12 / ⌘`)', detail: 'Terminal' },
+  { id: 'global-search', name: 'Find in Files (⌘⇧F)', detail: 'Search' },
+  { id: 'replace-in-files', name: 'Replace in Files (⌘⇧R)', detail: 'Search · Replace' },
   { id: 'toggle-split', name: 'Toggle Split Editor Right (⌘\\)', detail: 'Editor' },
+  { id: 'toggle-zen-mode', name: 'Toggle Distraction Free / Zen Mode', detail: 'View · Appearance' },
+  { id: 'hide-all-tool-windows', name: 'Hide / Restore All Tool Windows (⌘⇧F12)', detail: 'View · Layout' },
   { id: 'toggle-blame', name: 'Toggle Git Blame (Annotate)', detail: 'Git' },
-  { id: 'cycle-theme', name: '切换界面外观主题 (Cyber Carbon / Tactical Onyx / Polar Light)', detail: 'View · Theme' },
+  { id: 'open-highlight-settings', name: '代码语义与职能分层着色设置 (Semantic & Role Highlighting)', detail: 'Editor · Color Scheme' },
+  { id: 'cycle-theme', name: '切换界面外观主题 (Darcula / Midnight Obsidian / Daylight Light)', detail: 'View · Theme' },
   { id: 'trim-memory', name: '立即释放空闲内存与 GC 回收 (<100MB Memory Trim)', detail: 'System · Performance' },
-  { id: 'open-settings', name: 'Settings & Keymap (Ctrl+Alt+S · IntelliJ / VS Code / Eclipse)', detail: 'Preferences' },
+  { id: 'open-settings', name: 'Settings & Keymap (Ctrl+Alt+S / ⌘,)', detail: 'Preferences' },
 ];
 
 export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
@@ -123,7 +144,7 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 670 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" data-testid="search-everywhere-modal" style={{ width: 670 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-toolbar)' }}>
           <div className="segmented">
             {(['all', 'classes', 'files', 'symbols', 'actions'] as const).map((s) => (
@@ -196,10 +217,11 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
 
 interface GlobalSearchPanelProps {
   onOpenFile: (path: string, line?: number) => void;
+  onFilesModified?: () => void;
   initialScope?: { glob: string; replace?: boolean; nonce: number } | null;
 }
 
-export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile, initialScope }) => {
+export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = React.memo(({ onOpenFile, onFilesModified, initialScope }) => {
   const { showConfirm } = useDialog();
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
@@ -248,6 +270,7 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile
         body: JSON.stringify({ query, replacement, regex, caseSensitive, wholeWord, includeGlob }),
       });
       setStatus(`Replaced ${r.replacements} match(es) in ${r.filesModified} file(s)`);
+      onFilesModified?.();
       doSearch();
     } catch (e: any) {
       setStatus(`Replace error: ${e.message}`);
@@ -257,7 +280,7 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
       <div className="panel-header">
-        <span>Find in Files (Ctrl+Shift+F)</span>
+        <span>Find in Files</span>
         <button className="btn btn-ghost btn-sm" onClick={() => setShowReplace(!showReplace)} title="Toggle Replace">
           <Replace size={13} />
         </button>
@@ -269,7 +292,7 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile
         </div>
         {showReplace && (
           <div style={{ display: 'flex', gap: 4 }}>
-            <input className="input" style={{ flex: 1 }} placeholder="Replace with..." value={replacement} onChange={(e) => setReplacement(e.target.value)} />
+            <input className="input" style={{ flex: 1 }} placeholder="Replace with..." value={replacement} onChange={(e) => setReplacement(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doReplaceAll()} />
             <button className="btn btn-danger btn-sm" onClick={doReplaceAll}>All</button>
           </div>
         )}
@@ -298,195 +321,5 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = ({ onOpenFile
       </div>
     </div>
   );
-};
+});
 
-interface SettingsModalProps {
-  open: boolean;
-  onClose: () => void;
-  theme: string;
-  fontSize: number;
-  tabSize: number;
-  keymap: string;
-  appState?: any;
-  importedThemes: ImportedTheme[];
-  onOpenMigrate?: () => void;
-  onSave: (patch: Record<string, any>) => void;
-}
-
-export const SettingsModal: React.FC<SettingsModalProps> = ({
-  open, onClose, theme, fontSize, tabSize, keymap, appState, importedThemes, onOpenMigrate, onSave,
-}) => {
-  if (!open) return null;
-  const shortcuts = [
-    ['Shift + Shift', 'Search Everywhere (IntelliJ: Classes, Files, Symbols, Actions)'],
-    ['⌘O / Ctrl+N', 'Go to Class / Interface / Struct (IntelliJ)'],
-    ['⌘⇧O / Ctrl+Shift+N', 'Go to File (supports file:line syntax, e.g. App.tsx:120)'],
-    ['⌘⌥O / Ctrl+Alt+Shift+N', 'Go to Symbol (IntelliJ)'],
-    ['⌘⇧A / ⌘⇧P', 'Find Action / Command Palette (IntelliJ / VS Code)'],
-    ['⌘F12 / Ctrl+F12', 'File Structure Popup — fuzzy jump to class/method/field (IntelliJ)'],
-    ['⌘B / ⌘+Click / F12', 'Go to Declaration or Usages (auto-switches to Usages on definition!)'],
-    ['⌘⌥B / Ctrl+Alt+B', 'Go to Implementation(s) (Java / TS / Python / Go / Rust)'],
-    ['Alt + F7 / ⌘⇧G', 'Find Usages Across Project (IntelliJ / Eclipse)'],
-    ['⌘⇧⌫ / Ctrl+Shift+⌫', 'Navigate to Last Edit Location (IntelliJ)'],
-    ['⌘⌥←/→ · ⌘[/] · Alt+←/→', 'Navigate Back / Forward History (IntelliJ)'],
-    ['Alt + F1', 'Select Opened File in Project Tree (IntelliJ)'],
-    ['F2 / Shift+F2', 'Next / Previous Highlighted Error (IntelliJ) · Rename in VS Code'],
-    ['Shift+F6 / ⌥⇧R', 'Safe Symbol Rename with Preview (IntelliJ / Eclipse)'],
-    ['Ctrl+V (Mac) / Alt+`', 'VCS Operations Quick Popup (Commit, Pull, Push, Compare, Stash, Merge)'],
-    ['⌘K / ⌘T / ⌘⇧K', 'Git Commit / Update (Pull) / Push with Conflict & Push-Rejected Recovery'],
-    ['⌘E', 'Recent Files & Tool Windows Switcher'],
-    ['⌘⇧F', 'Find & Replace in Files (Format in Eclipse keymap)'],
-    ['⌘⇧Enter', 'Execute Selected SQL in Active Database'],
-    ['⌘⌥L', 'Reformat Code (JSON / XML / SQL / Go / Python)'],
-    ['⌘L / ⌘G', 'Go to Line'],
-    ['F11', 'Toggle Bookmark at Current Line'],
-    ['⌘` / ⌘\\ / ⌘,', 'Embedded Terminal / Split Editor / Settings & Keymap'],
-  ];
-  const customKbs: any[] = appState?.customKeybindings || [];
-  const importedSdks: any[] = appState?.importedSdks || [];
-
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 650, maxHeight: '85vh' }} onClick={(e) => e.stopPropagation()}>
-        <div className="panel-header">
-          <span>Settings &amp; Multi-IDE Keymap (IntelliJ · VS Code · Eclipse)</span>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {onOpenMigrate && (
-              <button className="btn btn-primary btn-sm" onClick={() => { onClose(); onOpenMigrate(); }}>
-                一键从 IntelliJ / VS Code / Eclipse 导入
-              </button>
-            )}
-            <button className="btn btn-ghost btn-sm" onClick={onClose}><X size={14} /></button>
-          </div>
-        </div>
-        <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12, overflow: 'auto' }}>
-          {appState?.lastMigratedFrom && (
-            <div style={{ fontSize: 11.5, color: 'var(--green-bright)', background: 'rgba(94,194,110,0.08)', border: '1px solid rgba(94,194,110,0.3)', borderRadius: 7, padding: '6px 10px' }}>
-              ✓ 已同步历史配置来源：<b>{appState.lastMigratedFrom}</b>
-            </div>
-          )}
-
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>UI &amp; Editor Theme</span>
-              <select className="select" value={theme} onChange={(e) => onSave({ activeTheme: e.target.value })}>
-                <option value="darcula">JetBrains Darcula (Islands Dark)</option>
-                <option value="islands-dark">Midnight Obsidian Pro</option>
-                <option value="intellij-light">IntelliJ Daylight Light</option>
-                {importedThemes.map((t) => (
-                  <option key={t.id} value={t.id}>{t.name} (Imported Theme)</option>
-                ))}
-              </select>
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Keymap Preset</span>
-              <select className="select" value={keymap} onChange={(e) => onSave({ keymap: e.target.value })}>
-                <option value="intellij-mac">IntelliJ IDEA Classic (macOS)</option>
-                <option value="intellij-win">IntelliJ IDEA Classic (Windows/Linux)</option>
-                <option value="vscode">VS Code (⌘⇧P / ⌘P / F2)</option>
-                <option value="eclipse">Eclipse (⌘⇧R / ⌘⇧T / ⌥⇧R / ⌘⇧F Format)</option>
-              </select>
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Editor Font Family</span>
-              <input
-                className="input mono"
-                placeholder="JetBrains Mono, Fira Code"
-                value={appState?.fontFamily || ''}
-                onChange={(e) => onSave({ fontFamily: e.target.value })}
-              />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Editor Font Size ({fontSize}px)</span>
-              <input className="input" type="number" min={10} max={24} value={fontSize} onChange={(e) => onSave({ fontSize: Number(e.target.value) })} />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Tab Size &amp; Indentation</span>
-              <select className="select" value={tabSize} onChange={(e) => onSave({ tabSize: Number(e.target.value) })}>
-                <option value={2}>2 spaces</option>
-                <option value={4}>4 spaces</option>
-              </select>
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Word Wrap</span>
-              <select className="select" value={appState?.wordWrap || 'off'} onChange={(e) => onSave({ wordWrap: e.target.value })}>
-                <option value="off">Off</option>
-                <option value="on">On (Soft Wrap)</option>
-                <option value="bounded">Bounded</option>
-              </select>
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>Default Encoding</span>
-              <input className="input mono" value={appState?.encoding || 'UTF-8'} onChange={(e) => onSave({ encoding: e.target.value })} />
-            </label>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <span style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>HTTP Proxy (Migrated / Optional)</span>
-              <input className="input mono" placeholder="http://127.0.0.1:7890" value={appState?.httpProxy || ''} onChange={(e) => onSave({ httpProxy: e.target.value })} />
-            </label>
-          </div>
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12, color: 'var(--text-secondary)', padding: '6px 10px', borderRadius: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border)' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-              <input type="checkbox" checked={appState?.insertSpaces !== false} onChange={(e) => onSave({ insertSpaces: e.target.checked })} /> Insert Spaces
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!appState?.minimap} onChange={(e) => onSave({ minimap: e.target.checked })} /> Show Minimap
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!appState?.formatOnSave} onChange={(e) => onSave({ formatOnSave: e.target.checked })} /> Format on Save
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-              <input type="checkbox" checked={!!appState?.trimTrailingWhitespace} onChange={(e) => onSave({ trimTrailingWhitespace: e.target.checked })} /> Trim Trailing Whitespace
-            </label>
-          </div>
-
-          {importedSdks.length > 0 && (
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 5 }}>已同步本机 SDK / JDK / Python ({importedSdks.length})</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                {importedSdks.slice(0, 8).map((sdk, idx) => (
-                  <div key={idx} style={{ display: 'flex', gap: 8, fontSize: 11, padding: '4px 8px', borderRadius: 6, background: 'var(--bg-panel-alt)', alignItems: 'center' }}>
-                    <span className="pill pill-blue">{sdk.kind.toUpperCase()}</span>
-                    <b>{sdk.name || sdk.kind}</b>
-                    <span className="mono" style={{ color: 'var(--text-muted)', marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis' }}>{sdk.path}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {customKbs.length > 0 && (
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 5 }}>已导入自定义快捷键映射 ({customKbs.length})</div>
-              <table className="data-table">
-                <tbody>
-                  {customKbs.slice(0, 12).map((kb, i) => (
-                    <tr key={i}>
-                      <td style={{ width: 90 }}><span className="pill">{kb.source}</span></td>
-                      <td style={{ width: 145, color: 'var(--cyan)', fontWeight: 600 }}>{kb.key}</td>
-                      <td className="mono">{kb.command}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 12, marginBottom: 6 }}>Unified Multi-IDE Keyboard Shortcuts Reference</div>
-            <table className="data-table">
-              <tbody>
-                {shortcuts.map(([k, desc]) => (
-                  <tr key={k}>
-                    <td style={{ width: 175, color: 'var(--cyan)', fontWeight: 600 }}>{k}</td>
-                    <td style={{ fontFamily: 'var(--font-ui)' }}>{desc}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};

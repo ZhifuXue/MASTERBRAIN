@@ -1725,4 +1725,241 @@ x`,
 			"customRoleColors":     []any{},
 		}, tok), nil)
 	})
+
+	t.Run("TC248_FullIdeaDirectCompatibilityAndCharset", func(t *testing.T) {
+		ideaWS := t.TempDir()
+		mustWrite := func(rel string, data []byte, perm os.FileMode) string {
+			abs := filepath.Join(ideaWS, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+				t.Fatalf("mkdir %s: %v", rel, err)
+			}
+			if err := os.WriteFile(abs, data, perm); err != nil {
+				t.Fatalf("write %s: %v", rel, err)
+			}
+			return abs
+		}
+
+		mustWrite(".idea/.name", []byte("OrderHub-JetBrains\n"), 0o644)
+		mustWrite(".idea/modules.xml", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectModuleManager">
+    <modules>
+      <module fileurl="file://$PROJECT_DIR$/core-service/core-service.iml" filepath="$PROJECT_DIR$/core-service/core-service.iml" />
+    </modules>
+  </component>
+</project>`), 0o644)
+
+		mustWrite("core-service/core-service.iml", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<module type="JAVA_MODULE" version="4">
+  <component name="NewModuleRootManager" inherit-compiler-output="true">
+    <content url="file://$MODULE_DIR$">
+      <sourceFolder url="file://$MODULE_DIR$/custom-src" isTestSource="false" />
+      <sourceFolder url="file://$MODULE_DIR$/custom-test" isTestSource="true" />
+      <excludeFolder url="file://$MODULE_DIR$/gen-cache" />
+    </content>
+    <orderEntry type="sourceFolder" forTests="false" />
+    <orderEntry type="library" scope="COMPILE" name="Maven: com.google.guava:guava:33.2.0-jre" level="project" />
+  </component>
+</module>`), 0o644)
+
+		mustWrite(".idea/misc.xml", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ProjectRootManager" version="2" languageLevel="JDK_21" project-jdk-name="21" project-jdk-type="JavaSDK" />
+</project>`), 0o644)
+
+		mustWrite(".idea/codeStyles/Project.xml", []byte(`<component name="ProjectCodeStyleConfiguration">
+  <code_scheme name="Project" version="173">
+    <codeStyleSettings language="JAVA">
+      <indentOptions>
+        <option name="INDENT_SIZE" value="2" />
+        <option name="TAB_SIZE" value="2" />
+      </indentOptions>
+    </codeStyleSettings>
+  </code_scheme>
+</component>`), 0o644)
+
+		mustWrite(".idea/encodings.xml", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="Encoding" defaultCharsetForPropertiesFiles="UTF-8">
+    <file url="file://$PROJECT_DIR$/core-service/custom-src/LegacyGbk.java" charset="GBK" />
+  </component>
+</project>`), 0o644)
+
+		mustWrite(".idea/workspace.xml", []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="RunManager" selected="Application.OrderAppMain">
+    <configuration name="OrderAppMain" type="Application" factoryName="Application">
+      <option name="MAIN_CLASS_NAME" value="com.acme.OrderApp" />
+      <option name="PROGRAM_PARAMETERS" value="--server.port=9090" />
+      <envs>
+        <env name="SPRING_PROFILES_ACTIVE" value="local" />
+      </envs>
+    </configuration>
+  </component>
+</project>`), 0o644)
+
+		mustWrite(".idea/runConfigurations/PyWorker.xml", []byte(`<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="PyWorker" type="PythonConfigurationType" factoryName="Python">
+    <option name="SCRIPT_NAME" value="$PROJECT_DIR$/worker.py" />
+    <option name="PARAMETERS" value="--once" />
+  </configuration>
+</component>`), 0o644)
+
+		// Raw GBK bytes for: public class LegacyGbk { String msg = "你好世界"; }
+		gbkHello := []byte{0xc4, 0xe3, 0xba, 0xc3, 0xca, 0xc0, 0xbd, 0xe7}
+		gbkSrc := append([]byte("public class LegacyGbk { String msg = \""), gbkHello...)
+		gbkSrc = append(gbkSrc, []byte("\"; }\n")...)
+		gbkFile := mustWrite("core-service/custom-src/LegacyGbk.java", gbkSrc, 0o644)
+		mustWrite("core-service/custom-test/OrderAppTest.java", []byte("class OrderAppTest {}\n"), 0o644)
+		mustWrite("core-service/gen-cache/Ignored.java", []byte("// SHOULD_BE_EXCLUDED_BY_IML_991\n"), 0o644)
+		execScript := mustWrite("deploy.sh", []byte("#!/usr/bin/env bash\necho ok\n"), 0o755)
+
+		// Open the .idea workspace directly (zero manual migration step!)
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]string{"path": ideaWS}, tok), nil)
+
+		var info map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/workspace/info", nil, tok), &info)
+		if info["name"] != "OrderHub-JetBrains" {
+			t.Fatalf("expected .idea/.name OrderHub-JetBrains, got %#v", info["name"])
+		}
+		ideaMap, _ := info["idea"].(map[string]any)
+		if ideaMap == nil || ideaMap["hasIdeaDir"] != true || ideaMap["languageLevel"] != "JDK_21" {
+			t.Fatalf("expected rich .idea metadata with JDK_21, got %#v", ideaMap)
+		}
+
+		// Verify .iml sourceFolder, excludeFolder, and library orderEntry in /api/project/model
+		var pm map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/project/model", nil, tok), &pm)
+		roles, _ := pm["directoryRoles"].(map[string]any)
+		if roles["core-service/custom-src"] != "sources" || roles["core-service/custom-test"] != "test-sources" || roles["core-service/gen-cache"] != "excluded" {
+			t.Fatalf("expected .iml directoryRoles (sources/test-sources/excluded), got %#v", roles)
+		}
+		extLibs, _ := pm["externalLibraries"].([]any)
+		foundGuava := false
+		for _, rawLib := range extLibs {
+			if m, ok := rawLib.(map[string]any); ok && strings.Contains(fmt.Sprint(m["name"]), "guava") {
+				foundGuava = true
+			}
+		}
+		if !foundGuava {
+			t.Fatalf("expected .iml orderEntry library guava in externalLibraries, got %#v", extLibs)
+		}
+
+		// Verify .iml <excludeFolder> is honored by global grep search
+		var grepRes map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/search/grep", map[string]any{"query": "SHOULD_BE_EXCLUDED_BY_IML_991"}, tok), &grepRes)
+		if grepRes["totalMatches"] != float64(0) {
+			t.Fatalf("expected 0 grep hits inside .iml <excludeFolder>, got %#v", grepRes)
+		}
+
+		// Verify .idea/workspace.xml RunManager selected config + env & .idea/runConfigurations/*.xml
+		var rcs []map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/run/configs", nil, tok), &rcs)
+		foundOrderMain := false
+		foundPyWorker := false
+		for _, rc := range rcs {
+			if rc["name"] == "OrderAppMain" {
+				foundOrderMain = true
+				if rc["selected"] != true {
+					t.Fatalf("expected OrderAppMain selected=true from RunManager, got %#v", rc)
+				}
+				envs, _ := rc["env"].(map[string]any)
+				if envs["SPRING_PROFILES_ACTIVE"] != "local" {
+					t.Fatalf("expected OrderAppMain env SPRING_PROFILES_ACTIVE=local, got %#v", envs)
+				}
+			}
+			if rc["name"] == "PyWorker" {
+				foundPyWorker = true
+			}
+		}
+		if !foundOrderMain || !foundPyWorker {
+			t.Fatalf("expected both OrderAppMain and PyWorker run configs, got %#v", rcs)
+		}
+
+		// Verify lossless GBK read & write round-trip via encodings.xml
+		var fc map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/fs/read?path="+url.QueryEscape(gbkFile), nil, tok), &fc)
+		if fc["encoding"] != "GBK" || !strings.Contains(fmt.Sprint(fc["content"]), "你好世界") {
+			t.Fatalf("expected GBK decode with 你好世界, got encoding=%v content=%q", fc["encoding"], fc["content"])
+		}
+		updatedContent := strings.ReplaceAll(fmt.Sprint(fc["content"]), "你好世界", "你好GBK")
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]any{
+			"path":     gbkFile,
+			"content":  updatedContent,
+			"encoding": "GBK",
+		}, tok), nil)
+		rawDisk, err := os.ReadFile(gbkFile)
+		if err != nil {
+			t.Fatalf("read raw gbk file: %v", err)
+		}
+		// "你好" in GBK is 0xc4 0xe3 0xba 0xc3 (NOT UTF-8 0xe4 0xbd 0xa0)
+		if !bytes.Contains(rawDisk, []byte{0xc4, 0xe3, 0xba, 0xc3}) || bytes.Contains(rawDisk, []byte("你好")) {
+			t.Fatalf("expected raw GBK bytes preserved on disk, got %x", rawDisk)
+		}
+
+		// Verify 0755 executable permission preservation on /api/fs/write & overwrite-safe /api/fs/rename
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/fs/write", map[string]any{
+			"path":    execScript,
+			"content": "#!/usr/bin/env bash\necho updated\n",
+		}, tok), nil)
+		stInfo, err := os.Stat(execScript)
+		if err != nil || stInfo.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("expected executable bit preserved on deploy.sh, got mode=%v err=%v", stInfo.Mode(), err)
+		}
+		otherFile := mustWrite("other.sh", []byte("existing\n"), 0o644)
+		rrCollision := reqJSON(t, h, http.MethodPost, "/api/fs/rename", map[string]string{
+			"oldPath": execScript,
+			"newPath": otherFile,
+		}, tok)
+		if rrCollision.Code == 200 {
+			t.Fatalf("expected rename collision onto existing file to be rejected, got HTTP 200")
+		}
+
+		// Verify multi-block ### .http execution with http-client.env.json + private env + # inside JSON body
+		var capturedAuth, capturedBody string
+		httpMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			capturedAuth = r.Header.Get("Authorization")
+			buf := new(bytes.Buffer)
+			_, _ = buf.ReadFrom(r.Body)
+			capturedBody = buf.String()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}))
+		defer httpMock.Close()
+
+		mustWrite("http-client.env.json", []byte(fmt.Sprintf(`{"dev":{"baseUrl":%q}}`, httpMock.URL)), 0o644)
+		mustWrite("http-client.private.env.json", []byte(`{"dev":{"apiToken":"sec-jetbrains-99"}}`), 0o644)
+		httpFile := mustWrite("requests.http", []byte(""), 0o644)
+		multiHTTP := strings.Join([]string{
+			"### First Request",
+			"GET {{baseUrl}}/ping",
+			"",
+			"### Second Request (selected by cursorLine)",
+			"POST {{baseUrl}}/orders",
+			"Authorization: Bearer {{apiToken}}",
+			"Content-Type: application/json",
+			"",
+			`{"tag": "#vip-order", "trace": "{{$uuid}}"}`,
+		}, "\n")
+		var httpRes map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/jetbrains/http-exec", map[string]any{
+			"raw":        multiHTTP,
+			"cursorLine": 6,
+			"filePath":   httpFile,
+			"envName":    "dev",
+		}, tok), &httpRes)
+		if httpRes["statusCode"] != float64(200) || capturedAuth != "Bearer sec-jetbrains-99" || !strings.Contains(capturedBody, "#vip-order") {
+			t.Fatalf("unexpected multi-block .http execution: res=%#v auth=%q body=%q", httpRes, capturedAuth, capturedBody)
+		}
+
+		// Verify explicit POST /api/jetbrains/reload-idea endpoint
+		var reloadRes map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/jetbrains/reload-idea", map[string]any{}, tok), &reloadRes)
+		if reloadRes["ok"] != true {
+			t.Fatalf("expected reload-idea ok=true, got %#v", reloadRes)
+		}
+
+		// Restore base test workspace
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]string{"path": ws}, tok), nil)
+	})
 }

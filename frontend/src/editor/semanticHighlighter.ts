@@ -94,17 +94,36 @@ interface RawToken {
   mod: number;
 }
 
+function extractSignatureParams(line: string, out: Set<string>) {
+  const sigMatch = line.match(/(?:def|func|function|fn|\b(?:public|private|protected|static|async|override|final)\s+[A-Za-z0-9_<>,\[\]?]+\s+)\s*[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]{1,260})\)/);
+  if (!sigMatch || !sigMatch[1]) return false;
+  for (const seg of sigMatch[1].split(',')) {
+    const clean = seg.replace(/=.*$/, '').trim();
+    if (!clean) continue;
+    let pName = '';
+    if (clean.includes(':')) {
+      pName = clean.split(':')[0].replace(/^\*+|\.\.\./, '').trim();
+    } else {
+      const parts = clean.split(/\s+/);
+      pName = parts[parts.length - 1].replace(/^\*+|\.\.\./, '').trim();
+    }
+    if (/^[a-z_][A-Za-z0-9_]*$/.test(pName) && !KEYWORDS.has(pName) && pName !== 'self' && pName !== 'cls') {
+      out.add(pName);
+    }
+  }
+  return true;
+}
+
 function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
   if (!semanticEnabled) return new Uint32Array(0);
-  const lineCount = Math.min(model.getLineCount(), 2200);
+  const lineCount = Math.min(model.getLineCount(), 4500);
   const lang = model.getLanguageId();
   const isPython = lang === 'python';
+  const hasTemplateBacktick = lang === 'typescript' || lang === 'javascript' || lang === 'go';
 
-  // Pass 1: discover declared interfaces, enums, classes, parameters & local variables in this file
+  // Pass 1: discover file-wide declared interfaces & enums
   const declaredInterfaces = new Set<string>();
   const declaredEnums = new Set<string>();
-  const declaredParams = new Set<string>();
-  const declaredLocals = new Set<string>();
 
   const lines: string[] = new Array(lineCount);
   for (let l = 0; l < lineCount; l++) {
@@ -112,49 +131,71 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
     lines[l] = text;
 
     let m: RegExpExecArray | null;
-    const ifaceRe = /\b(?:interface|trait|protocol)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
-    while ((m = ifaceRe.exec(text)) !== null) declaredInterfaces.add(m[1]);
-
-    const enumRe = /\benum\s+([A-Za-z_][A-Za-z0-9_]*)/g;
-    while ((m = enumRe.exec(text)) !== null) declaredEnums.add(m[1]);
-
-    // Extract parameter names from method/function signatures
-    const sigMatch = text.match(/(?:def|func|function|\b(?:public|private|protected|static|async)\s+[A-Za-z0-9_<>,\[\]?]+\s+)\s*[A-Za-z_][A-Za-z0-9_]*\s*\(([^)]{1,220})\)/);
-    if (sigMatch && sigMatch[1]) {
-      for (const seg of sigMatch[1].split(',')) {
-        const clean = seg.replace(/=.*$/, '').trim();
-        if (!clean) continue;
-        // Python / TS `name: Type` vs Java/C `Type name`
-        let pName = '';
-        if (clean.includes(':')) {
-          pName = clean.split(':')[0].replace(/^\*+|\.\.\./, '').trim();
-        } else {
-          const parts = clean.split(/\s+/);
-          pName = parts[parts.length - 1].replace(/^\*+|\.\.\./, '').trim();
-        }
-        if (/^[a-z_][A-Za-z0-9_]*$/.test(pName) && !KEYWORDS.has(pName)) {
-          declaredParams.add(pName);
-        }
-      }
+    if (text.includes('interface') || text.includes('trait') || text.includes('protocol')) {
+      const ifaceRe = /\b(?:interface|trait|protocol)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+      while ((m = ifaceRe.exec(text)) !== null) declaredInterfaces.add(m[1]);
     }
-
-    // Local variables (for optional JetBrains semantic variable hue mode)
-    if (semanticVarColors) {
-      const localRe = /\b(?:const|let|var)\s+([a-z_][A-Za-z0-9_]*)\b|^\s+([a-z_][A-Za-z0-9_]*)\s*(?::=|=[^=])/g;
-      while ((m = localRe.exec(text)) !== null) {
-        const v = m[1] || m[2];
-        if (v && !KEYWORDS.has(v)) declaredLocals.add(v);
-      }
+    if (text.includes('enum')) {
+      const enumRe = /\benum\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+      while ((m = enumRe.exec(text)) !== null) declaredEnums.add(m[1]);
     }
   }
 
   const tokens: RawToken[] = [];
   let inBlockComment = false;
+  let inMultiString: '"""' | "'''" | '`' | null = null;
+
+  // Function-scoped parameters & local variables (prevents polluting unrelated methods)
+  const activeParams = new Set<string>();
+  const activeLocals = new Set<string>();
+  let braceDepth = 0;
+  let fnScopeBraceDepth = -1;
+  let pyFnIndent = -1;
 
   for (let l = 0; l < lineCount; l++) {
     const line = lines[l];
     const n = line.length;
-    if (n === 0 || n > 1000) continue;
+    if (n === 0 || n > 1200) continue;
+
+    // Python indentation scope management (outside multi-line strings)
+    if (isPython && !inMultiString) {
+      let indent = 0;
+      while (indent < n && (line[indent] === ' ' || line[indent] === '\t')) {
+        indent += line[indent] === '\t' ? 4 : 1;
+      }
+      if (indent < n && line[indent] !== '#') {
+        if (pyFnIndent >= 0 && indent <= pyFnIndent) {
+          activeParams.clear();
+          activeLocals.clear();
+          pyFnIndent = -1;
+        }
+        if (/^\s*(?:async\s+)?def\s+[A-Za-z_]/.test(line)) {
+          activeParams.clear();
+          activeLocals.clear();
+          extractSignatureParams(line, activeParams);
+          pyFnIndent = indent;
+        }
+      }
+    } else if (!isPython && !inBlockComment && !inMultiString) {
+      if (/\b(?:func|function|fn|public|private|protected|static|async|override)\b/.test(line) && line.includes('(')) {
+        const nextParams = new Set<string>();
+        if (extractSignatureParams(line, nextParams)) {
+          activeParams.clear();
+          nextParams.forEach((p) => activeParams.add(p));
+          activeLocals.clear();
+          fnScopeBraceDepth = braceDepth;
+        }
+      }
+    }
+
+    if (semanticVarColors && !inBlockComment && !inMultiString) {
+      let m: RegExpExecArray | null;
+      const localRe = /\b(?:const|let|var)\s+([a-z_][A-Za-z0-9_]*)\b|^\s+([a-z_][A-Za-z0-9_]*)\s*(?::=|=[^=])/g;
+      while ((m = localRe.exec(line)) !== null) {
+        const v = m[1] || m[2];
+        if (v && !KEYWORDS.has(v)) activeLocals.add(v);
+      }
+    }
 
     let i = 0;
     let prevWord = '';
@@ -162,6 +203,23 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
 
     while (i < n) {
       const ch = line[i];
+
+      // Multi-line string continuation (""", ''', `)
+      if (inMultiString) {
+        const delim = inMultiString;
+        const closeIdx = line.indexOf(delim, i);
+        if (closeIdx < 0) {
+          i = n;
+        } else {
+          if (delim === '`' && closeIdx > 0 && line[closeIdx - 1] === '\\') {
+            i = closeIdx + 1;
+          } else {
+            inMultiString = null;
+            i = closeIdx + delim.length;
+          }
+        }
+        continue;
+      }
 
       // Block comment handling
       if (inBlockComment) {
@@ -185,17 +243,54 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
         continue;
       }
 
-      // Skip string literals cleanly
+      // Triple-quoted strings (Python docstrings, Java/Kotlin text blocks)
+      if ((ch === '"' && line[i + 1] === '"' && line[i + 2] === '"') || (isPython && ch === '\'' && line[i + 1] === '\'' && line[i + 2] === '\'')) {
+        const delim = (ch === '"' ? '"""' : "'''") as '"""' | "'''";
+        const closeIdx = line.indexOf(delim, i + 3);
+        if (closeIdx < 0) {
+          inMultiString = delim;
+          i = n;
+        } else {
+          i = closeIdx + 3;
+        }
+        prevChar = ch;
+        prevWord = '';
+        continue;
+      }
+
+      // Skip string literals cleanly (track unclosed template backticks across lines)
       if (ch === '"' || ch === '\'' || ch === '`') {
         const quote = ch;
         i++;
+        let closed = false;
         while (i < n) {
           if (line[i] === '\\') { i += 2; continue; }
-          if (line[i] === quote) { i++; break; }
+          if (line[i] === quote) { i++; closed = true; break; }
           i++;
+        }
+        if (!closed && quote === '`' && hasTemplateBacktick) {
+          inMultiString = '`';
         }
         prevChar = quote;
         prevWord = '';
+        continue;
+      }
+
+      // Track brace depth for function scope lifetime
+      if (!isPython && (ch === '{' || ch === '}')) {
+        if (ch === '{') {
+          braceDepth++;
+        } else {
+          braceDepth = Math.max(0, braceDepth - 1);
+          if (fnScopeBraceDepth >= 0 && braceDepth <= fnScopeBraceDepth) {
+            activeParams.clear();
+            activeLocals.clear();
+            fnScopeBraceDepth = -1;
+          }
+        }
+        prevChar = ch;
+        prevWord = '';
+        i++;
         continue;
       }
 
@@ -215,7 +310,6 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
         let j = i + 1;
         while (j < n && /[A-Za-z0-9_]/.test(line[j])) j++;
         const word = line.slice(i, j);
-        // Peek next non-space char
         let k = j;
         while (k < n && (line[k] === ' ' || line[k] === '\t')) k++;
         const nextChar = k < n ? line[k] : '';
@@ -234,17 +328,14 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
           } else if (prevWord === 'def' || prevWord === 'func' || prevWord === 'function' || prevWord === 'fn') {
             tokens.push({ line: l, col: i, len: word.length, type: TOK_FUNCTION, mod: MOD_DECL });
           } else if (/^[A-Z][A-Z0-9_]{2,}$/.test(word)) {
-            // CONSTANT_NAME
             tokens.push({ line: l, col: i, len: word.length, type: TOK_VARIABLE, mod: MOD_READONLY });
           } else if (/^[A-Z]$/.test(word) && (prevChar === '<' || prevChar === ',' || nextChar === '>' || nextChar === ',')) {
-            // Generic single-letter Type Parameter <T, K, V>
             tokens.push({ line: l, col: i, len: word.length, type: TOK_TYPE_PARAM, mod: 0 });
           } else if (declaredInterfaces.has(word) || (/^I[A-Z][a-z]/.test(word) && nextChar !== '(')) {
             tokens.push({ line: l, col: i, len: word.length, type: TOK_INTERFACE, mod: 0 });
           } else if (declaredEnums.has(word)) {
             tokens.push({ line: l, col: i, len: word.length, type: TOK_ENUM, mod: 0 });
           } else if (nextChar === '(') {
-            // Function / Method declaration vs call
             const isDecl = prevWord !== '' && prevChar !== '.' && !['return', 'throw', 'await', 'yield', 'case', 'in', 'new'].includes(prevWord);
             tokens.push({
               line: l,
@@ -254,12 +345,10 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
               mod: isDecl ? MOD_DECL : 0,
             });
           } else if (prevChar === '.') {
-            // Property / instance field access (this.foo, self.bar, obj.prop)
             tokens.push({ line: l, col: i, len: word.length, type: TOK_PROPERTY, mod: 0 });
           } else if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) {
-            // PascalCase Type / Class reference
             tokens.push({ line: l, col: i, len: word.length, type: TOK_CLASS, mod: 0 });
-          } else if (declaredParams.has(word)) {
+          } else if (activeParams.has(word)) {
             tokens.push({
               line: l,
               col: i,
@@ -267,7 +356,7 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
               type: semanticVarColors ? hashVarHue(word) : TOK_PARAMETER,
               mod: 0,
             });
-          } else if (semanticVarColors && declaredLocals.has(word)) {
+          } else if (semanticVarColors && activeLocals.has(word)) {
             tokens.push({ line: l, col: i, len: word.length, type: hashVarHue(word), mod: 0 });
           }
         }
@@ -280,7 +369,7 @@ function tokenizeModelSemantic(model: monaco.editor.ITextModel): Uint32Array {
 
       if (ch !== ' ' && ch !== '\t') {
         prevChar = ch;
-        if (ch === ';' || ch === '{' || ch === '}' || ch === '(' || ch === ')' || ch === '=') {
+        if (ch === ';' || ch === '(' || ch === ')' || ch === '=') {
           prevWord = '';
         }
       }

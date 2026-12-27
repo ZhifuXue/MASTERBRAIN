@@ -129,7 +129,7 @@ function emptyConnForm(presetDriver = 'mysql'): ConnectionFormState {
   };
 }
 
-export const DatabasePanel: React.FC<DatabasePanelProps> = ({
+export const DatabasePanel: React.FC<DatabasePanelProps> = React.memo(({
   workspaceRoot,
   refreshKey = 0,
   theme = 'darcula',
@@ -158,6 +158,8 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const [explainReport, setExplainReport] = useState<any>(null);
   const [tableCtxMenu, setTableCtxMenu] = useState<{ x: number; y: number; schema: string; name: string; type?: string } | null>(null);
   const [cellCtxMenu, setCellCtxMenu] = useState<{ x: number; y: number; rowIdx: number; colIdx: number } | null>(null);
+  const [colCtxMenu, setColCtxMenu] = useState<{ x: number; y: number; schema: string; table: string; col: any } | null>(null);
+  const [consoleTabCtxMenu, setConsoleTabCtxMenu] = useState<{ x: number; y: number; tab: ConsoleTab } | null>(null);
 
   // Manual Transaction state
   const [manualTx, setManualTx] = useState(false);
@@ -232,10 +234,28 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
   const [connInitialForm, setConnInitialForm] = useState<ConnectionFormState>(emptyConnForm('mysql'));
 
   useEffect(() => {
-    if (!tableCtxMenu && !cellCtxMenu && !showColPicker) return;
+    const onGlobalClose = (ev: Event) => {
+      const src = (ev as CustomEvent)?.detail?.source;
+      if (src !== 'db') {
+        setTableCtxMenu(null);
+        setCellCtxMenu(null);
+        setColCtxMenu(null);
+        setConsoleTabCtxMenu(null);
+        setShowColPicker(false);
+      }
+    };
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => window.removeEventListener('mb:close-menus', onGlobalClose);
+  }, []);
+
+  useEffect(() => {
+    if (!tableCtxMenu && !cellCtxMenu && !colCtxMenu && !consoleTabCtxMenu && !showColPicker) return;
+    window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'db' } }));
     const close = () => {
       setTableCtxMenu(null);
       setCellCtxMenu(null);
+      setColCtxMenu(null);
+      setConsoleTabCtxMenu(null);
       setShowColPicker(false);
     };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
@@ -245,7 +265,7 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [tableCtxMenu, cellCtxMenu, showColPicker]);
+  }, [tableCtxMenu, cellCtxMenu, colCtxMenu, consoleTabCtxMenu, showColPicker]);
 
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
@@ -1159,11 +1179,23 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
     });
     if (!dbName?.trim()) return;
     const res = await execTableOp({ op: 'create-database', databaseName: dbName.trim(), charset: activeDriver === 'mysql' ? 'utf8mb4' : '' });
-    if (res) {
-      api<{ databases: string[] }>(`/api/db/databases?id=${encodeURIComponent(activeId)}`)
-        .then((r) => setAvailableDbs(r?.databases || []))
-        .catch(() => {});
+    if (res && activeId) {
+      loadDatabasesList(activeId);
     }
+  };
+
+  const ensureColumnsForTable = async (schema: string, tableName: string): Promise<string[]> => {
+    const cached = columnsMap[tableName];
+    if (cached && cached.length > 0) return cached.map((c: any) => c.name);
+    if (!activeId) return [];
+    try {
+      const cols = await api<any[]>(`/api/db/columns?id=${encodeURIComponent(activeId)}&schema=${encodeURIComponent(schema || '')}&table=${encodeURIComponent(tableName)}`);
+      if (Array.isArray(cols) && cols.length > 0) {
+        setColumnsMap((prev) => ({ ...prev, [tableName]: cols }));
+        return cols.map((c: any) => c.name);
+      }
+    } catch {}
+    return [];
   };
 
   const handleCreateIndex = async () => {
@@ -1481,6 +1513,8 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
+                    setColCtxMenu(null);
+                    setConsoleTabCtxMenu(null);
                     setTableCtxMenu({
                       x: Math.max(8, Math.min(e.clientX, window.innerWidth - 240)),
                       y: Math.max(8, Math.min(e.clientY, window.innerHeight - 330)),
@@ -1517,8 +1551,23 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
                 {isExp && columnsMap[t.name]?.map((col: any) => (
                   <div
                     key={col.name}
+                    className="tree-row"
+                    data-testid="db-column-row"
                     title={col.comment ? `${col.name} (${col.type}) — ${col.comment}` : `${col.name} (${col.type})`}
-                    style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 26, height: 20, fontSize: 11, color: 'var(--text-secondary)' }}
+                    style={{ display: 'flex', alignItems: 'center', gap: 5, paddingLeft: 26, height: 21, fontSize: 11, color: 'var(--text-secondary)' }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setTableCtxMenu(null);
+                      setCellCtxMenu(null);
+                      setColCtxMenu({
+                        x: Math.max(8, Math.min(e.clientX, window.innerWidth - 220)),
+                        y: Math.max(8, Math.min(e.clientY, window.innerHeight - 210)),
+                        schema: t.schema,
+                        table: t.name,
+                        col,
+                      });
+                    }}
                   >
                     {col.primaryKey ? <Key size={10} color="var(--yellow)" /> : <Columns size={10} />}
                     <span style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{col.name}</span>
@@ -1697,6 +1746,18 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
               key={c.id}
               data-testid="db-console-tab"
               onClick={() => setActiveConsoleId(c.id)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setTableCtxMenu(null);
+                setCellCtxMenu(null);
+                setColCtxMenu(null);
+                setConsoleTabCtxMenu({
+                  x: Math.max(8, Math.min(e.clientX, window.innerWidth - 200)),
+                  y: Math.max(8, Math.min(e.clientY, window.innerHeight - 200)),
+                  tab: c,
+                });
+              }}
               style={{
                 display: 'inline-flex', alignItems: 'center', gap: 5, padding: '2px 8px', borderRadius: 5, fontSize: 11, cursor: 'pointer', whiteSpace: 'nowrap',
                 background: c.id === activeConsoleId ? 'var(--bg-editor)' : 'transparent',
@@ -2464,23 +2525,23 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           {!isNoSQL && (
             <>
               <div className="ctx-item" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); setSql(`SELECT COUNT(*) AS cnt FROM ${t.name};`); }}>生成 COUNT(*)</div>
-              <div className="ctx-item" onClick={() => {
-                const cols = (columnsMap[tableCtxMenu.name] || []).map((c: any) => c.name);
-                const t = tableCtxMenu.name;
+              <div className="ctx-item" onClick={async () => {
+                const { schema, name } = tableCtxMenu;
                 setTableCtxMenu(null);
-                setSql(`SELECT ${cols.length ? cols.join(', ') : '*'} FROM ${t} LIMIT 100;`);
+                const cols = await ensureColumnsForTable(schema, name);
+                setSql(`SELECT ${cols.length ? cols.join(', ') : '*'} FROM ${name} LIMIT 100;`);
               }}>生成 SELECT 模板</div>
-              <div className="ctx-item" onClick={() => {
-                const cols = (columnsMap[tableCtxMenu.name] || []).map((c: any) => c.name);
-                const t = tableCtxMenu.name;
+              <div className="ctx-item" onClick={async () => {
+                const { schema, name } = tableCtxMenu;
                 setTableCtxMenu(null);
-                setSql(`INSERT INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')});`);
+                const cols = await ensureColumnsForTable(schema, name);
+                setSql(`INSERT INTO ${name} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')});`);
               }}>生成 INSERT 模板</div>
-              <div className="ctx-item" onClick={() => {
-                const cols = (columnsMap[tableCtxMenu.name] || []).map((c: any) => c.name);
-                const t = tableCtxMenu.name;
+              <div className="ctx-item" onClick={async () => {
+                const { schema, name } = tableCtxMenu;
                 setTableCtxMenu(null);
-                setSql(`UPDATE ${t} SET ${cols.slice(1).map((c: string) => `${c} = ?`).join(', ') || 'col = ?'} WHERE ${cols[0] || 'id'} = ?;`);
+                const cols = await ensureColumnsForTable(schema, name);
+                setSql(`UPDATE ${name} SET ${cols.slice(1).map((c: string) => `${c} = ?`).join(', ') || 'col = ?'} WHERE ${cols[0] || 'id'} = ?;`);
               }}>生成 UPDATE 模板</div>
               <div className="ctx-sep" />
               <div className="ctx-item" data-testid="db-ctx-rename-table" onClick={() => { const t = tableCtxMenu; setTableCtxMenu(null); handleRenameTable(t.schema, t.name); }}>重命名表 (Rename)...</div>
@@ -2492,12 +2553,113 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
           )}
           <div className="ctx-sep" />
           <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(tableCtxMenu.name).catch(() => {}); setNotice(`已复制: ${tableCtxMenu.name}`); setTableCtxMenu(null); }}>复制表名</div>
-          <div className="ctx-item" onClick={() => {
-            const cols = (columnsMap[tableCtxMenu.name] || []).map((c: any) => c.name).join(', ');
-            navigator.clipboard?.writeText(cols).catch(() => {});
-            setNotice('已复制全部字段名');
+          <div className="ctx-item" onClick={async () => {
+            const { schema, name } = tableCtxMenu;
             setTableCtxMenu(null);
+            const cols = await ensureColumnsForTable(schema, name);
+            navigator.clipboard?.writeText(cols.join(', ')).catch(() => {});
+            setNotice('已复制全部字段名');
           }}>复制全部字段名</div>
+        </div>
+      )}
+
+      {/* Column Right-Click Context Menu */}
+      {colCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="db-column-context-menu"
+          style={{ left: colCtxMenu.x, top: colCtxMenu.y, minWidth: 205 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(colCtxMenu.col.name).catch(() => {}); setNotice(`已复制字段名: ${colCtxMenu.col.name}`); setColCtxMenu(null); }}>
+            复制字段名 ({colCtxMenu.col.name})
+          </div>
+          <div className="ctx-item" onClick={() => { const m = colCtxMenu; setColCtxMenu(null); setSql(`SELECT ${m.col.name} FROM ${m.table} LIMIT 100;`); }}>
+            生成 SELECT {colCtxMenu.col.name}
+          </div>
+          <div className="ctx-item" onClick={() => { const m = colCtxMenu; setColCtxMenu(null); setSql(`SELECT * FROM ${m.table} WHERE ${m.col.name} = '';`); }}>
+            生成 WHERE {colCtxMenu.col.name} = ...
+          </div>
+          {!isNoSQL && (
+            <>
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { const m = colCtxMenu; setColCtxMenu(null); setColStatsTarget({ schema: m.schema, table: m.table, column: m.col.name }); }}>
+                列分布统计...
+              </div>
+              <div className="ctx-item" onClick={() => { const m = colCtxMenu; setColCtxMenu(null); setShowDesigner({ mode: 'alter', table: m.table }); }}>
+                修改表结构 (Alter Table)...
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* SQL Console Tab Right-Click Context Menu */}
+      {consoleTabCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="db-console-tab-context-menu"
+          style={{ left: consoleTabCtxMenu.x, top: consoleTabCtxMenu.y, minWidth: 185 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="ctx-item"
+            onClick={async () => {
+              const t = consoleTabCtxMenu.tab;
+              setConsoleTabCtxMenu(null);
+              const nextTitle = await showPrompt({
+                title: '重命名 SQL 控制台',
+                defaultValue: t.title,
+                confirmText: '重命名',
+              });
+              if (nextTitle?.trim()) {
+                setConsoles((prev) => prev.map((c) => (c.id === t.id ? { ...c, title: nextTitle.trim() } : c)));
+              }
+            }}
+          >
+            重命名控制台 (Rename)...
+          </div>
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const t = consoleTabCtxMenu.tab;
+              setConsoleTabCtxMenu(null);
+              const nid = `c-${Date.now()}`;
+              setConsoles((prev) => [...prev, { id: nid, title: `${t.title} Copy`, sql: t.sql }]);
+              setActiveConsoleId(nid);
+            }}
+          >
+            复制控制台 (Duplicate)
+          </div>
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const t = consoleTabCtxMenu.tab;
+              setConsoleTabCtxMenu(null);
+              setConsoles((prev) => prev.map((c) => (c.id === t.id ? { ...c, sql: '' } : c)));
+            }}
+          >
+            清空 SQL 内容
+          </div>
+          {consoles.length > 1 && (
+            <>
+              <div className="ctx-sep" />
+              <div className="ctx-item" onClick={() => { const id = consoleTabCtxMenu.tab.id; setConsoleTabCtxMenu(null); closeConsoleTab(id); }}>
+                关闭此控制台
+              </div>
+              <div
+                className="ctx-item"
+                onClick={() => {
+                  const keep = consoleTabCtxMenu.tab;
+                  setConsoleTabCtxMenu(null);
+                  setConsoles([keep]);
+                  setActiveConsoleId(keep.id);
+                }}
+              >
+                关闭其他控制台
+              </div>
+            </>
+          )}
         </div>
       )}
 
@@ -2804,4 +2966,4 @@ export const DatabasePanel: React.FC<DatabasePanelProps> = ({
       )}
     </div>
   );
-};
+});

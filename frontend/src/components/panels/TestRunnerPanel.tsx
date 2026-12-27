@@ -10,7 +10,7 @@ export interface TestRunnerPanelProps {
   onJumpToFile: (path: string, line?: number) => void;
 }
 
-export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
+export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = React.memo(({
   workspaceRoot,
   activePython,
   pendingRun,
@@ -21,6 +21,36 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<'all' | 'passed' | 'failed'>('all');
   const [selectedCase, setSelectedCase] = useState<TestCaseResult | null>(null);
+  const [testCtxMenu, setTestCtxMenu] = useState<{
+    x: number;
+    y: number;
+    name: string;
+    file?: string;
+    line?: number;
+    framework?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const close = () => setTestCtxMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setTestCtxMenu(null); };
+    const onGlobalClose = (ev: Event) => {
+      if ((ev as CustomEvent)?.detail?.source !== 'tests') setTestCtxMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mb:close-menus', onGlobalClose);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (testCtxMenu) {
+      window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'tests' } }));
+    }
+  }, [testCtxMenu]);
 
   const discover = async () => {
     if (!workspaceRoot) return;
@@ -76,6 +106,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
 
   const total = report ? report.passed + report.failed + report.skipped : 0;
   const passPct = total > 0 ? Math.round(((report?.passed || 0) / total) * 100) : 0;
+  const failPct = total > 0 ? Math.round(((report?.failed || 0) / total) * 100) : 0;
 
   const visibleCases = (report?.cases || []).filter((c) => {
     if (filter === 'passed') return c.status === 'passed';
@@ -84,10 +115,14 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
   });
 
   const rerunFailed = () => {
-    const firstFailed = report?.cases?.find((c) => c.status === 'failed' || c.status === 'error');
-    if (firstFailed) {
-      runSuite({ framework: report?.framework, targetFile: firstFailed.file, testName: firstFailed.name });
-    }
+    const failedCases = (report?.cases || []).filter((c) => c.status === 'failed' || c.status === 'error');
+    if (failedCases.length === 0) return;
+    const fw = report?.framework || 'pytest';
+    const uniqFiles = Array.from(new Set(failedCases.map((c) => c.file).filter(Boolean)));
+    const targetFile = uniqFiles.length === 1 ? uniqFiles[0] : '';
+    const shortNames = failedCases.map((c) => (c.name.includes('::') ? c.name.split('::').pop()! : c.name));
+    const expr = fw === 'pytest' ? shortNames.join(' or ') : shortNames.join('|');
+    runSuite({ framework: fw, targetFile, testName: expr });
   };
 
   return (
@@ -106,7 +141,7 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         </button>
         {report && report.failed > 0 && (
           <button className="btn btn-sm" disabled={busy} onClick={rerunFailed}>
-            <RotateCcw size={11} color="var(--red)" /> Rerun Failed
+            <RotateCcw size={11} color="var(--red)" /> Rerun Failed ({report.failed})
           </button>
         )}
         <button className="btn btn-ghost btn-sm" onClick={discover} title="重新发现测试"><RefreshCw size={11} /></button>
@@ -124,18 +159,21 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
         </div>
       </div>
 
-      {/* PyCharm/IntelliJ Progress Bar */}
+      {/* PyCharm/IntelliJ Proportional Segmented Progress Bar */}
       {report && (
-        <div style={{ height: 4, background: 'var(--bg-panel-alt)', width: '100%' }}>
-          <div
-            style={{
-              height: '100%',
-              width: `${total > 0 ? 100 : 0}%`,
-              background: report.failed > 0 ? 'var(--red)' : 'var(--green-bright)',
-              transition: 'width 0.2s ease',
-            }}
-            title={`${passPct}% passed (${report.durationMs}ms)`}
-          />
+        <div
+          style={{ height: 4, background: 'var(--bg-panel-alt)', width: '100%', display: 'flex', overflow: 'hidden' }}
+          title={`${passPct}% passed, ${failPct}% failed (${report.durationMs}ms)`}
+        >
+          {report.passed > 0 && (
+            <div style={{ height: '100%', width: `${(report.passed / Math.max(1, total)) * 100}%`, background: 'var(--green-bright)', transition: 'width 0.2s ease' }} />
+          )}
+          {report.failed > 0 && (
+            <div style={{ height: '100%', width: `${(report.failed / Math.max(1, total)) * 100}%`, background: 'var(--red)', transition: 'width 0.2s ease' }} />
+          )}
+          {report.skipped > 0 && (
+            <div style={{ height: '100%', width: `${(report.skipped / Math.max(1, total)) * 100}%`, background: 'var(--yellow)', transition: 'width 0.2s ease' }} />
+          )}
         </div>
       )}
 
@@ -155,6 +193,19 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                   onClick={() => {
                     setSelectedCase(c);
                     if (c.file) onJumpToFile(c.file, c.line || 1);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSelectedCase(c);
+                    setTestCtxMenu({
+                      x: Math.max(8, Math.min(e.clientX, window.innerWidth - 210)),
+                      y: Math.max(8, Math.min(e.clientY, window.innerHeight - 160)),
+                      name: c.name,
+                      file: c.file,
+                      line: c.line || 1,
+                      framework: report.framework,
+                    });
                   }}
                 >
                   {c.status === 'passed' ? (
@@ -180,6 +231,18 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
                 className="tree-row"
                 style={{ gap: 6, padding: '4px 6px' }}
                 onClick={() => onJumpToFile(t.file, t.line)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setTestCtxMenu({
+                    x: Math.max(8, Math.min(e.clientX, window.innerWidth - 210)),
+                    y: Math.max(8, Math.min(e.clientY, window.innerHeight - 160)),
+                    name: t.name,
+                    file: t.file,
+                    line: t.line,
+                    framework: t.framework,
+                  });
+                }}
               >
                 <button
                   className="btn btn-ghost btn-sm"
@@ -217,6 +280,50 @@ export const TestRunnerPanel: React.FC<TestRunnerPanelProps> = ({
           )}
         </div>
       </div>
+
+      {/* Test Item Right-Click Context Menu */}
+      {testCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="test-runner-context-menu"
+          style={{ left: testCtxMenu.x, top: testCtxMenu.y, minWidth: 195 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const m = testCtxMenu;
+              setTestCtxMenu(null);
+              runSuite({ framework: m.framework, targetFile: m.file, testName: m.name });
+            }}
+          >
+            <span style={{ color: 'var(--green-bright)', fontWeight: 600 }}>▶ Run '{testCtxMenu.name}'</span>
+          </div>
+          {testCtxMenu.file && (
+            <div
+              className="ctx-item"
+              onClick={() => {
+                const m = testCtxMenu;
+                setTestCtxMenu(null);
+                if (m.file) onJumpToFile(m.file, m.line || 1);
+              }}
+            >
+              <span>Jump to Source</span>
+              <span className="kbd">F4</span>
+            </div>
+          )}
+          <div className="ctx-sep" />
+          <div
+            className="ctx-item"
+            onClick={() => {
+              navigator.clipboard?.writeText(testCtxMenu.name).catch(() => {});
+              setTestCtxMenu(null);
+            }}
+          >
+            <span>Copy Test Name</span>
+          </div>
+        </div>
+      )}
     </div>
   );
-};
+});

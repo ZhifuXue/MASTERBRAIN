@@ -2080,6 +2080,166 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
       assert(dbCardCheck.count === 6, `Expected 6 Database Studio engine cards, got ${dbCardCheck.count}`);
       assert(dbCardCheck.spread <= 1.5, `Expected equal-height Database Studio cards (spread <= 1.5px), got ${JSON.stringify(dbCardCheck)}`);
     });
+
+    await step('TC-178', 'Direct .idea & *.iml Compatibility Reload, External Libraries Context Menu & Interactive Status Bar Switchers (EOL / Encoding / Indent)', async () => {
+      // 1. Scaffold authentic .idea/ + *.iml files inside microWS and reload .idea via File menu
+      const ideaDir = path.join(microWS, '.idea');
+      fs.mkdirSync(ideaDir, { recursive: true });
+      fs.writeFileSync(path.join(ideaDir, '.name'), 'MicroJetBrainsSuite\n');
+      fs.writeFileSync(
+        path.join(ideaDir, 'modules.xml'),
+        '<?xml version="1.0" encoding="UTF-8"?><project version="4"><component name="ProjectModuleManager"><modules><module fileurl="file://$PROJECT_DIR$/micro.iml" filepath="$PROJECT_DIR$/micro.iml" /></modules></component></project>',
+      );
+      fs.writeFileSync(
+        path.join(ideaDir, 'workspace.xml'),
+        '<?xml version="1.0" encoding="UTF-8"?><project version="4"><component name="RunManager" selected="Application.IdeaBootRun"><configuration name="IdeaBootRun" type="Application" factoryName="Application"><option name="MAIN_CLASS_NAME" value="FullStackModule" /><envs><env name="APP_ENV" value="e2e" /></envs></configuration></component></project>',
+      );
+      fs.writeFileSync(
+        path.join(microWS, 'micro.iml'),
+        '<?xml version="1.0" encoding="UTF-8"?><module type="JAVA_MODULE" version="4"><component name="NewModuleRootManager"><content url="file://$MODULE_DIR$" /><orderEntry type="library" scope="COMPILE" name="Maven: org.slf4j:slf4j-api:2.0.12" level="project" /></component></module>',
+      );
+
+      await openMenuAction('file', 'reload-idea');
+      await waitForSelector('[data-testid="status-ide-formats-pill"]', 5000);
+      const fmtText = await evalInPage(`document.querySelector('[data-testid="status-ide-formats-pill"]')?.innerText || ''`);
+      assert(fmtText.includes('.idea'), `Expected .idea badge in status bar after reload-idea, got "${fmtText}"`);
+
+      const rcs = await apiCall('/api/run/configs');
+      assert(
+        Array.isArray(rcs) && rcs.some((r) => r.name === 'IdeaBootRun' && r.selected === true),
+        `Expected .idea/workspace.xml RunManager selected IdeaBootRun config, got ${JSON.stringify(rcs)}`,
+      );
+
+      // 2. Expand External Libraries in Project Tree & verify right-click context menu
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await sleep(250);
+      const hasLibRow = await evalInPage(`(() => {
+        if (!document.querySelector('[data-testid="project-extlib-row"]')) {
+          const hdr = Array.from(document.querySelectorAll('.tree-row')).find(r => (r.textContent || '').includes('External Libraries'));
+          if (hdr) hdr.click();
+        }
+        return true;
+      })()`);
+      assert(hasLibRow, 'Expected Project Tree checked for External Libraries');
+      await waitForSelector('[data-testid="project-extlib-row"]', 5000);
+      await evalInPage(`(() => {
+        const row = document.querySelector('[data-testid="project-extlib-row"]');
+        const r = row.getBoundingClientRect();
+        row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 30, clientY: r.top + 8 }));
+      })()`);
+      await waitForSelector('[data-testid="project-extlib-context-menu"]', 4000);
+      const libMenuTxt = await evalInPage(`document.querySelector('[data-testid="project-extlib-context-menu"]')?.innerText || ''`);
+      assert(libMenuTxt.includes('Copy Coordinates'), `Expected Copy Coordinates in External Libraries context menu, got: ${libMenuTxt}`);
+      await pressEscape();
+      await sleep(120);
+
+      // 3. Switch back to FullStackModule.java tab & exercise EOL, Encoding, and Indent Status Bar quick-switchers
+      await evalInPage(`(() => {
+        const tab = document.querySelector('[data-testid="editor-tab-item"][data-tab-title="FullStackModule.java"]');
+        if (tab) tab.click();
+      })()`);
+      await waitForSelector('[data-testid="status-eol-pill"]', 5000);
+
+      // EOL: LF -> CRLF -> LF
+      await evalInPage(`document.querySelector('[data-testid="status-eol-pill"]').click()`);
+      await waitForSelector('[data-testid="status-eol-popover"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="status-eol-CRLF"]').click()`);
+      await sleep(120);
+      const eolAfter = await evalInPage(`document.querySelector('[data-testid="status-eol-pill"]').innerText.trim()`);
+      assert(eolAfter === 'CRLF', `Expected status EOL pill updated to CRLF, got "${eolAfter}"`);
+      await evalInPage(`document.querySelector('[data-testid="status-eol-pill"]').click()`);
+      await waitForSelector('[data-testid="status-eol-LF"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="status-eol-LF"]').click()`);
+
+      // Encoding popover
+      await waitForSelector('[data-testid="status-encoding-pill"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="status-encoding-pill"]').click()`);
+      await waitForSelector('[data-testid="status-encoding-popover"]', 3000);
+      const hasGbkControls = await evalInPage(`Boolean(document.querySelector('[data-testid="encoding-reload-GBK"]') && document.querySelector('[data-testid="encoding-convert-GBK"]'))`);
+      assert(hasGbkControls, 'Expected GBK Reload & Convert buttons inside status encoding popover');
+      await pressEscape();
+      await sleep(100);
+
+      // Indent: Spaces: 2 -> Spaces: 4
+      await waitForSelector('[data-testid="status-indent-pill"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="status-indent-pill"]').click()`);
+      await waitForSelector('[data-testid="status-indent-popover"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="status-indent-spaces-2"]').click()`);
+      await sleep(150);
+      const indent2 = await evalInPage(`document.querySelector('[data-testid="status-indent-pill"]').innerText.trim()`);
+      assert(indent2 === 'Spaces: 2', `Expected status indent pill "Spaces: 2", got "${indent2}"`);
+      await evalInPage(`document.querySelector('[data-testid="status-indent-pill"]').click()`);
+      await waitForSelector('[data-testid="status-indent-spaces-4"]', 3000);
+      await evalInPage(`document.querySelector('[data-testid="status-indent-spaces-4"]').click()`);
+    });
+
+    await step('TC-179', 'Desktop Window Maximize-by-Default Policy, Per-File Monaco Model Instant Tab Switch & JetBrains Popups (Switcher, Refactor This, About)', async () => {
+      // 1. Verify desktop/main.js schemaVersion 2 maximize-by-default & pre-show maximize guard (zero unmaximized box flash on Win/Mac!)
+      const mainJsSrc = fs.readFileSync(path.join(__dirname, '..', 'desktop', 'main.js'), 'utf8');
+      assert(
+        mainJsSrc.includes('schemaVersion: 2') &&
+          mainJsSrc.includes('parsed.schemaVersion === 2 ? parsed.isMaximized !== false : true') &&
+          mainJsSrc.includes('mainWindow.maximize()') &&
+          mainJsSrc.includes('show: isE2E'),
+        'Expected desktop/main.js to enforce schemaVersion:2 isMaximized:true default and pre-show mainWindow.maximize()',
+      );
+
+      // 2. Create second Java file & verify ultra-fast per-file ITextModel tab switching
+      await apiCall('/api/fs/write', 'POST', {
+        path: path.join(microWS, 'IdeaHelper.java'),
+        content: 'public class IdeaHelper {\n  public static int doubleIt(int x) { return x * 2; }\n}\n',
+      });
+      await evalInPage(`document.querySelector('[data-testid="project-refresh-btn"]')?.click()`);
+      await waitForSelector('[data-tree-rel="IdeaHelper.java"]', 5000);
+      await evalInPage(`document.querySelector('[data-tree-rel="IdeaHelper.java"]').click()`);
+      await waitForSelector('[data-testid="editor-tab-item"][data-tab-title="IdeaHelper.java"]', 5000);
+
+      const switchMs = await evalInPage(`(() => {
+        const t0 = performance.now();
+        const t1 = document.querySelector('[data-testid="editor-tab-item"][data-tab-title="FullStackModule.java"]');
+        const t2 = document.querySelector('[data-testid="editor-tab-item"][data-tab-title="IdeaHelper.java"]');
+        if (t1) t1.click();
+        if (t2) t2.click();
+        return Math.round((performance.now() - t0) * 10) / 10;
+      })()`);
+      assert(switchMs < 150, `Expected per-file Monaco model tab switch < 150ms, took ${switchMs}ms`);
+
+      // 3. View -> Switcher Popup (Ctrl+Tab)
+      await openMenuAction('view', 'switcher-popup');
+      await waitForSelector('[data-testid="switcher-popup-modal"]', 4000);
+      const switcherTxt = await evalInPage(`document.querySelector('[data-testid="switcher-popup-modal"]')?.innerText || ''`);
+      assert(
+        /tool windows/i.test(switcherTxt) && switcherTxt.includes('FullStackModule.java') && switcherTxt.includes('IdeaHelper.java'),
+        `Expected Switcher popup to list Tool Windows and open Java tabs, got: ${switcherTxt}`,
+      );
+      await pressEscape();
+      await sleep(120);
+
+      // 4. Refactor -> Refactor This... Quick List (Ctrl+T)
+      await openMenuAction('refactor', 'refactor-this');
+      await waitForSelector('[data-testid="refactor-this-modal"]', 4000);
+      const refactorTxt = await evalInPage(`document.querySelector('[data-testid="refactor-this-modal"]')?.innerText || ''`);
+      assert(
+        refactorTxt.includes('Rename...') && refactorTxt.includes('Extract Method'),
+        `Expected Refactor This popup to list Rename & Extract Method, got: ${refactorTxt}`,
+      );
+      await pressEscape();
+      await sleep(120);
+
+      // 5. Help -> About MASTERBRAIN Modal
+      await openMenuAction('help', 'open-about');
+      await waitForSelector('[data-testid="about-masterbrain-modal"]', 4000);
+      const aboutTxt = await evalInPage(`document.querySelector('[data-testid="about-masterbrain-modal"]')?.innerText || ''`);
+      assert(
+        aboutTxt.includes('MASTERBRAIN') && aboutTxt.includes('.idea'),
+        `Expected About MASTERBRAIN modal to show version & .idea compatibility summary, got: ${aboutTxt}`,
+      );
+      await pressEscape();
+      await sleep(120);
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }

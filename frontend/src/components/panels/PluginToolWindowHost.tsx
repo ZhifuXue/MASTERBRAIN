@@ -10,17 +10,19 @@ export interface PluginToolWindowHostProps {
   activeTheme: string;
   activeTab?: OpenTab;
   selectedText?: string;
+  pendingPrompt?: { text: string; nonce: number } | null;
   onOpenDiff?: (change: PlannedFileChange) => void;
   onFilesChanged?: (paths: string[]) => void;
   onToast?: (msg: string) => void;
 }
 
-export const PluginToolWindowHost: React.FC<PluginToolWindowHostProps> = ({
+export const PluginToolWindowHost: React.FC<PluginToolWindowHostProps> = React.memo(({
   plugin,
   workspaceRoot,
   activeTheme,
   activeTab,
   selectedText,
+  pendingPrompt,
   onOpenDiff,
   onFilesChanged,
   onToast,
@@ -71,6 +73,7 @@ export const PluginToolWindowHost: React.FC<PluginToolWindowHostProps> = ({
           workspaceRoot={workspaceRoot}
           activeTab={activeTab}
           selectedText={selectedText}
+          pendingPrompt={pendingPrompt}
           onOpenDiff={onOpenDiff}
           onFilesChanged={onFilesChanged}
           onToast={onToast}
@@ -190,6 +193,7 @@ export const PluginToolWindowHost: React.FC<PluginToolWindowHostProps> = ({
             workspaceRoot={workspaceRoot}
             activeTab={activeTab}
             selectedText={selectedText}
+            pendingPrompt={pendingPrompt}
             onOpenDiff={onOpenDiff}
             onFilesChanged={onFilesChanged}
             onToast={onToast}
@@ -231,4 +235,4 @@ export const PluginToolWindowHost: React.FC<PluginToolWindowHostProps> = ({
       )}
     </div>
   );
-};
+});

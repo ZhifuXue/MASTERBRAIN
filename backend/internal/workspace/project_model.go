@@ -187,13 +187,24 @@ func detectMavenExecutable(root string, st AppState) (string, bool) {
 	return "mvn", false
 }
 
-func detectGradleExecutable(root string) (string, bool) {
+func detectGradleExecutable(root string, st AppState) (string, bool) {
 	wrapper := "gradlew"
 	if runtime.GOOS == "windows" {
 		wrapper = "gradlew.bat"
 	}
 	if _, err := os.Stat(filepath.Join(root, wrapper)); err == nil {
 		return filepath.Join(root, wrapper), true
+	}
+	if gh := strings.TrimSpace(st.GradleHome); gh != "" {
+		binName := "gradle"
+		if runtime.GOOS == "windows" {
+			binName = "gradle.bat"
+		}
+		for _, c := range []string{filepath.Join(gh, "bin", binName), gh} {
+			if info, err := os.Stat(c); err == nil && !info.IsDir() {
+				return c, false
+			}
+		}
 	}
 	if p, err := exec.LookPath("gradle"); err == nil {
 		return p, false
@@ -221,7 +232,7 @@ func (m *Manager) AnalyzeProject() *ProjectModel {
 
 	st := m.State()
 	mvnBin, _ := detectMavenExecutable(root, st)
-	gradleBin, _ := detectGradleExecutable(root)
+	gradleBin, _ := detectGradleExecutable(root, st)
 
 	seenModules := map[string]int{} // absDir -> index in model.Modules
 	seenLibs := map[string]bool{}
@@ -266,26 +277,30 @@ func (m *Manager) AnalyzeProject() *ProjectModel {
 			}
 		}
 
-		// Also inspect any IntelliJ *.iml inside module directory for custom source/resource/exclude folders
+		// Order-independent *.iml inspection inside module directory
 		if entries, err := os.ReadDir(mod.AbsPath); err == nil {
 			for _, e := range entries {
-				if !e.IsDir() && strings.HasSuffix(e.Name(), ".iml") {
+				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".iml") {
 					if data, err := os.ReadFile(filepath.Join(mod.AbsPath, e.Name())); err == nil {
 						txt := string(data)
-						for _, sm := range reImlSource.FindAllStringSubmatch(txt, -1) {
-							subRel := strings.Trim(sm[1], "/")
-							attrs := sm[2]
-							role := "sources"
-							if strings.Contains(attrs, `type="java-test-resource"`) {
-								role = "test-resources"
-							} else if strings.Contains(attrs, `type="java-resource"`) {
-								role = "resources"
-							} else if strings.Contains(attrs, `isTestSource="true"`) {
-								role = "test-sources"
+						for _, sm := range reIMLSourceTag.FindAllStringSubmatch(txt, -1) {
+							attrs := parseAttrs(sm[1])
+							u := attrs["url"]
+							if u == "" {
+								continue
 							}
-							absSub := filepath.Join(mod.AbsPath, filepath.FromSlash(subRel))
+							absSub := expandIMLURL(u, mod.AbsPath, root)
 							if info, err := os.Stat(absSub); err == nil && info.IsDir() {
-								if wsRel := relSlash(root, absSub); wsRel != "" {
+								if wsRel := relSlash(root, absSub); wsRel != "" && wsRel != "." {
+									role := "sources"
+									tp := strings.ToLower(attrs["type"])
+									if tp == "java-test-resource" {
+										role = "test-resources"
+									} else if tp == "java-resource" {
+										role = "resources"
+									} else if strings.EqualFold(attrs["isTestSource"], "true") || strings.Contains(tp, "test") {
+										role = "test-sources"
+									}
 									model.DirectoryRoles[wsRel] = role
 									switch role {
 									case "sources":
@@ -300,14 +315,16 @@ func (m *Manager) AnalyzeProject() *ProjectModel {
 								}
 							}
 						}
-						for _, em := range reImlExclude.FindAllStringSubmatch(txt, -1) {
-							subRel := strings.Trim(em[1], "/")
-							absEx := filepath.Join(mod.AbsPath, filepath.FromSlash(subRel))
-							if info, err := os.Stat(absEx); err == nil && info.IsDir() {
-								if wsRel := relSlash(root, absEx); wsRel != "" {
-									model.DirectoryRoles[wsRel] = "excluded"
-									mod.ExcludedDirs = appendUniqueStr(mod.ExcludedDirs, wsRel)
-								}
+						for _, em := range reIMLExcludeTag.FindAllStringSubmatch(txt, -1) {
+							attrs := parseAttrs(em[1])
+							u := attrs["url"]
+							if u == "" {
+								continue
+							}
+							absEx := expandIMLURL(u, mod.AbsPath, root)
+							if wsRel := relSlash(root, absEx); wsRel != "" && wsRel != "." {
+								model.DirectoryRoles[wsRel] = "excluded"
+								mod.ExcludedDirs = appendUniqueStr(mod.ExcludedDirs, wsRel)
 							}
 						}
 					}
@@ -585,6 +602,98 @@ func (m *Manager) AnalyzeProject() *ProjectModel {
 	}
 	walkDiscover(root, 0)
 
+	// 1b. Register any linked external/sub-directory pom.xml files from .idea/mavenProjects.xml or .idea/workspace.xml
+	for _, xmlRel := range []string{filepath.Join(".idea", "mavenProjects.xml"), filepath.Join(".idea", "workspace.xml")} {
+		if b, err := os.ReadFile(filepath.Join(root, xmlRel)); err == nil {
+			if orig := regexp.MustCompile(`(?s)<option\s+name="originalFiles">\s*<list>(.*?)</list>`).FindStringSubmatch(string(b)); orig != nil {
+				for _, om := range regexp.MustCompile(`<option\s+value="([^"]+)"`).FindAllStringSubmatch(orig[1], -1) {
+					pomP := expandIMLURL(om[1], root, root)
+					if pomP != "" && strings.HasSuffix(strings.ToLower(pomP), "pom.xml") {
+						if _, sErr := os.Stat(pomP); sErr == nil {
+							registerMavenPom(pomP, nil)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 1c. Directly integrate JetBrains .idea/modules.xml, .idea/*.iml, .idea/modules/**/*.iml, *.iml, and .idea/libraries/*.xml!
+	imlMods, imlRoles, imlLibs := ParseWorkspaceIMLModules(root)
+	for k, role := range imlRoles {
+		model.DirectoryRoles[k] = role
+	}
+	for _, lib := range imlLibs {
+		addLib(lib)
+	}
+	for _, im := range imlMods {
+		if idx, exists := seenModules[im.ModuleDir]; exists {
+			existing := &model.Modules[idx]
+			for _, sr := range im.SourceRoots {
+				existing.SourceRoots = appendUniqueStr(existing.SourceRoots, sr)
+			}
+			for _, rr := range im.ResourceRoots {
+				existing.ResourceRoots = appendUniqueStr(existing.ResourceRoots, rr)
+			}
+			for _, tr := range im.TestRoots {
+				existing.TestRoots = appendUniqueStr(existing.TestRoots, tr)
+			}
+			for _, trr := range im.TestResRoots {
+				existing.TestResRoots = appendUniqueStr(existing.TestResRoots, trr)
+			}
+			for _, ex := range im.ExcludedDirs {
+				existing.ExcludedDirs = appendUniqueStr(existing.ExcludedDirs, ex)
+			}
+		} else {
+			wsRel := relSlash(root, im.ModuleDir)
+			if wsRel == "" {
+				wsRel = "."
+			}
+			kind := im.ModuleKind
+			if kind == "" {
+				kind = "idea"
+			}
+			if model.PrimaryKind == "generic" {
+				model.PrimaryKind = kind
+			}
+			newMod := ProjectModule{
+				Name:          im.Name,
+				Kind:          kind,
+				RelPath:       wsRel,
+				AbsPath:       im.ModuleDir,
+				BuildFile:     relSlash(root, im.IMLPath),
+				SourceRoots:   im.SourceRoots,
+				ResourceRoots: im.ResourceRoots,
+				TestRoots:     im.TestRoots,
+				TestResRoots:  im.TestResRoots,
+				ExcludedDirs:  im.ExcludedDirs,
+			}
+			seenModules[im.ModuleDir] = len(model.Modules)
+			model.Modules = append(model.Modules, newMod)
+			if wsRel != "." {
+				model.DirectoryRoles[wsRel] = "module"
+				badge := "IDEA"
+				if kind == "python" {
+					badge = "Python"
+				} else if kind == "node" {
+					badge = "Web"
+				}
+				model.ModuleBadges[wsRel] = badge
+			}
+		}
+	}
+
+	// Sync discovered .iml directory roles onto Manager so ListDirCompact compacts custom Java source packages
+	// and search/refactor skip .iml excluded folders automatically!
+	if len(imlRoles) > 0 {
+		m.mu.Lock()
+		m.imlRoles = map[string]string{}
+		for k, v := range imlRoles {
+			m.imlRoles[strings.Trim(filepath.ToSlash(k), "/")] = v
+		}
+		m.mu.Unlock()
+	}
+
 	// Mark common excluded directories at workspace top levels even without a build file
 	for _, ex := range []string{"target", "build", "dist", "out", "node_modules", ".venv", "venv", "__pycache__"} {
 		absEx := filepath.Join(root, ex)
@@ -595,12 +704,12 @@ func (m *Manager) AnalyzeProject() *ProjectModel {
 		}
 	}
 
-	// 2. Scan Java/Kotlin source roots to auto-discover @SpringBootApplication & main() classes!
+	// 2. Scan Java/Kotlin source roots (Maven, Gradle, AND pure IntelliJ .iml modules!) to auto-discover @SpringBootApplication & main() classes!
 	springCount := 0
 	javaMainCount := 0
 	for i := range model.Modules {
 		mod := &model.Modules[i]
-		if mod.Kind != "maven" && mod.Kind != "gradle" {
+		if mod.Kind != "maven" && mod.Kind != "gradle" && mod.Kind != "idea" {
 			continue
 		}
 		for _, srcRel := range mod.SourceRoots {
@@ -847,7 +956,7 @@ func (m *Manager) CompileProject(ctx context.Context, moduleRelPath string) *Com
 					mvnBin, _ := detectMavenExecutable(mod.AbsPath, st)
 					cmdParts = []string{mvnBin, "-f", mod.BuildFile, "test-compile", "-DskipTests", "-T", "1C", "-B"}
 				case "gradle":
-					gBin, _ := detectGradleExecutable(mod.AbsPath)
+					gBin, _ := detectGradleExecutable(mod.AbsPath, st)
 					cmdParts = []string{gBin, "compileJava", "compileTestJava"}
 				case "go":
 					cmdParts = []string{"go", "build", "./..."}

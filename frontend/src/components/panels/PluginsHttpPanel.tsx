@@ -20,9 +20,10 @@ interface PluginsHttpPanelProps {
   onMigrated?: (res: { report: any; state: any }) => void;
   onPluginsChanged?: () => void;
   onOpenPluginToolWindow?: (pluginId: string) => void;
+  onReloadIdea?: () => void;
 }
 
-export const PluginsHttpPanel: React.FC<PluginsHttpPanelProps> = ({
+export const PluginsHttpPanel: React.FC<PluginsHttpPanelProps> = React.memo(({
   ideaInfo,
   ecosystem,
   initialTab,
@@ -36,6 +37,7 @@ export const PluginsHttpPanel: React.FC<PluginsHttpPanelProps> = ({
   onMigrated,
   onPluginsChanged,
   onOpenPluginToolWindow,
+  onReloadIdea,
 }) => {
   const [tab, setTab] = useState<'plugins' | 'doctor' | 'http' | 'devtools'>(initialTab || 'plugins');
   const [plugins, setPlugins] = useState<any[]>([]);
@@ -43,13 +45,15 @@ export const PluginsHttpPanel: React.FC<PluginsHttpPanelProps> = ({
   const [doctorBusy, setDoctorBusy] = useState(false);
   const [importMsg, setImportMsg] = useState('');
 
-  // IntelliJ .http Client state
+  // IntelliJ .http Client state + http-client.env.json environments
   const [httpRaw, setHttpRaw] = useState(
 `@baseUrl = https://httpbin.org
 
 GET {{baseUrl}}/get
 Accept: application/json
 `);
+  const [httpEnvs, setHttpEnvs] = useState<string[]>([]);
+  const [httpEnvName, setHttpEnvName] = useState('');
   const [httpResp, setHttpResp] = useState<any>(null);
   const [httpBusy, setHttpBusy] = useState(false);
 
@@ -68,6 +72,15 @@ Accept: application/json
     } catch {}
   };
 
+  const loadHttpEnvs = async () => {
+    try {
+      const r = await api<{ environments?: string[] }>('/api/jetbrains/http-envs');
+      const envs = r?.environments || [];
+      setHttpEnvs(envs);
+      if (envs.length > 0 && !httpEnvName) setHttpEnvName(envs[0]);
+    } catch {}
+  };
+
   const runDoctor = async () => {
     setDoctorBusy(true);
     try {
@@ -82,6 +95,7 @@ Accept: application/json
   useEffect(() => { loadPlugins(); }, [pluginRefreshKey]);
   useEffect(() => {
     if (tab === 'doctor' && !doctor) runDoctor();
+    if (tab === 'http') loadHttpEnvs();
   }, [tab]);
 
   const handlePackageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -128,7 +142,7 @@ Accept: application/json
     try {
       const r = await api<any>('/api/jetbrains/http-exec', {
         method: 'POST',
-        body: JSON.stringify({ raw: httpRaw }),
+        body: JSON.stringify({ raw: httpRaw, envName: httpEnvName }),
       });
       setHttpResp(r);
     } catch (err: any) {
@@ -198,12 +212,27 @@ Accept: application/json
 
             {/* JetBrains .idea/ */}
             <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 9, background: 'var(--bg-panel-alt)' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4, gap: 6 }}>
                 <span style={{ fontWeight: 600, fontSize: 12 }}>JetBrains (.idea/)</span>
-                <span className={`pill ${ideaInfo?.hasIdeaDir ? 'pill-green' : ''}`}>{ideaInfo?.hasIdeaDir ? '已识别' : '未发现'}</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {onReloadIdea && ideaInfo?.hasIdeaDir && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-testid="plugins-reload-idea-btn"
+                      style={{ height: 19, padding: '0 5px', fontSize: 10 }}
+                      title="重新同步 .idea / *.iml 工程模块与运行配置"
+                      onClick={onReloadIdea}
+                    >
+                      <RefreshCw size={10} /> 同步 .idea
+                    </button>
+                  )}
+                  <span className={`pill ${ideaInfo?.hasIdeaDir ? 'pill-green' : ''}`}>{ideaInfo?.hasIdeaDir ? '已直读兼容' : '未发现'}</span>
+                </div>
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
-                {ideaInfo?.jdkName && <div>JDK: <b>{ideaInfo.jdkName}</b> ({ideaInfo.languageLevel || 'default'})</div>}
+                {ideaInfo?.projectName && <div>Project: <b>{ideaInfo.projectName}</b></div>}
+                {ideaInfo?.jdkName && <div>SDK/JDK: <b>{ideaInfo.jdkName}</b> ({ideaInfo.languageLevel || 'default'})</div>}
                 {ideaInfo?.modules?.length > 0 && <div>Modules: <b>{ideaInfo.modules.join(', ')}</b></div>}
                 {ideaInfo?.hasDataSources && <div style={{ color: 'var(--cyan)' }}>dataSources.xml</div>}
                 {!ideaInfo?.hasIdeaDir && <div style={{ color: 'var(--text-muted)' }}>无 .idea 目录</div>}
@@ -406,7 +435,25 @@ Accept: application/json
 
         {tab === 'http' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>IntelliJ-compatible <code>.http</code> REST Client (supports <code>@var = val</code> &amp; <code>{'{{var}}'}</code>):</div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>IntelliJ-compatible <code>.http</code> REST Client (supports <code>###</code>, <code>http-client.env.json</code> &amp; <code>{'{{$uuid}}'}</code>):</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>Environment:</span>
+              <select
+                className="select mono"
+                data-testid="http-env-select"
+                style={{ flex: 1, height: 24, fontSize: 11 }}
+                value={httpEnvName}
+                onChange={(e) => setHttpEnvName(e.target.value)}
+              >
+                <option value="">No Environment</option>
+                {httpEnvs.map((env) => (
+                  <option key={env} value={env}>{env}</option>
+                ))}
+              </select>
+              <button type="button" className="btn btn-ghost btn-sm" style={{ height: 24, padding: '0 6px' }} title="重新扫描 http-client.env.json" onClick={loadHttpEnvs}>
+                <RefreshCw size={11} />
+              </button>
+            </div>
             <textarea className="textarea mono" rows={7} value={httpRaw} onChange={(e) => setHttpRaw(e.target.value)} />
             <button className="btn btn-primary btn-sm" disabled={httpBusy} onClick={runHttp}>
               <Send size={12} /> {httpBusy ? 'Sending...' : 'Send HTTP Request'}
@@ -455,4 +502,4 @@ Accept: application/json
       </div>
     </div>
   );
-};
+});

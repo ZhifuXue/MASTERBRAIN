@@ -228,7 +228,7 @@ func (m *Manager) SearchInFiles(opts SearchOptions) (*SearchResult, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if DefaultIgnoredDirs[d.Name()] {
+			if m.IsExcludedDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -402,7 +402,7 @@ func (m *Manager) SearchEverywhereScoped(query string, scope string, limit int) 
 			return nil
 		}
 		if d.IsDir() {
-			if DefaultIgnoredDirs[d.Name()] {
+			if m.IsExcludedDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

@@ -2186,7 +2186,7 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 			return nil
 		}
 		if d.IsDir() {
-			if DefaultIgnoredDirs[d.Name()] {
+			if m.IsExcludedDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -2295,7 +2295,7 @@ func (m *Manager) buildWorkspaceTypeIndex() *workspaceTypeIndex {
 			return nil
 		}
 		if d.IsDir() {
-			if DefaultIgnoredDirs[d.Name()] {
+			if m.IsExcludedDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

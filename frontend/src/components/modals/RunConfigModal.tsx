@@ -18,9 +18,11 @@ interface RunConfigModalProps {
 const CONFIG_TEMPLATES: { type: string; label: string; defaultName: string; command: string; args: string }[] = [
   { type: 'maven', label: 'Maven', defaultName: 'Maven: clean package', command: 'mvn', args: 'clean package -DskipTests' },
   { type: 'spring-boot', label: 'Spring Boot', defaultName: 'Spring Boot: run', command: 'mvn', args: 'spring-boot:run' },
+  { type: 'gradle', label: 'Gradle', defaultName: 'Gradle: build', command: './gradlew', args: 'build' },
   { type: 'python', label: 'Python', defaultName: 'Python: main.py', command: 'python3', args: 'main.py' },
   { type: 'pytest', label: 'Pytest', defaultName: 'Pytest: all tests', command: 'pytest', args: '-v' },
   { type: 'java', label: 'Java Application', defaultName: 'Java: Main', command: 'java', args: '-cp target/classes Main' },
+  { type: 'junit', label: 'JUnit Test', defaultName: 'JUnit: All Tests', command: 'mvn', args: 'test' },
   { type: 'go', label: 'Go Build / Run', defaultName: 'Go: run .', command: 'go', args: 'run .' },
   { type: 'npm', label: 'npm / Node.js', defaultName: 'npm: dev', command: 'npm', args: 'run dev' },
   { type: 'shell', label: 'Shell / Custom Command', defaultName: 'Shell Script', command: 'sh', args: '-c "echo Hello MASTERBRAIN"' },
@@ -69,6 +71,7 @@ export const RunConfigModal: React.FC<RunConfigModalProps> = ({
   const [activeIdx, setActiveIdx] = useState(0);
   const [argsText, setArgsText] = useState('');
   const [envText, setEnvText] = useState('');
+  const [dirtyIds, setDirtyIds] = useState<Set<string>>(new Set());
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -82,6 +85,7 @@ export const RunConfigModal: React.FC<RunConfigModalProps> = ({
       command: tpl.command,
       args: splitArgs(tpl.args),
       cwd: workspaceRoot || '',
+      workspaceRoot: workspaceRoot || '',
       env: {},
       source: 'user',
     };
@@ -90,16 +94,20 @@ export const RunConfigModal: React.FC<RunConfigModalProps> = ({
   useEffect(() => {
     if (!open) return;
     setError('');
+    setShowAddMenu(false);
     if (configs.length === 0 || createNewOnOpen) {
       const fresh = makeFromTemplate('maven');
-      const next = [...configs, fresh];
+      const cloned = configs.map((c) => ({ ...c, args: [...(c.args || [])], env: { ...(c.env || {}) } }));
+      const next = [...cloned, fresh];
       setItems(next);
+      setDirtyIds(new Set([fresh.id]));
       setActiveIdx(next.length - 1);
       setArgsText((fresh.args || []).join(' '));
       setEnvText('');
     } else {
       const cloned = configs.map((c) => ({ ...c, args: [...(c.args || [])], env: { ...(c.env || {}) } }));
       setItems(cloned);
+      setDirtyIds(new Set());
       const found = Math.max(0, cloned.findIndex((c) => c.id === selectedId));
       setActiveIdx(found);
       setArgsText((cloned[found]?.args || []).join(' '));
@@ -107,49 +115,89 @@ export const RunConfigModal: React.FC<RunConfigModalProps> = ({
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (showAddMenu) setShowAddMenu(false);
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, showAddMenu, onClose]);
+
   if (!open) return null;
 
   const current = items[activeIdx] || null;
 
-  const selectConfigAt = (idx: number, list = items) => {
+  const flushDraftIntoList = (baseList = items): RunConfig[] => {
+    if (activeIdx < 0 || activeIdx >= baseList.length) return baseList;
+    return baseList.map((it, i) =>
+      i === activeIdx
+        ? { ...it, args: splitArgs(argsText), env: parseEnvLines(envText) }
+        : it
+    );
+  };
+
+  const markDirty = (id?: string) => {
+    if (!id) return;
+    setDirtyIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  };
+
+  const selectConfigAt = (idx: number, explicitList?: RunConfig[]) => {
+    const synced = explicitList || flushDraftIntoList(items);
+    if (!explicitList) setItems(synced);
     setActiveIdx(idx);
-    const c = list[idx];
+    const c = synced[idx];
     setArgsText((c?.args || []).join(' '));
     setEnvText(formatEnvLines(c?.env));
+    setShowAddMenu(false);
   };
 
   const updateCurrent = (patch: Partial<RunConfig>) => {
+    if (current?.id) markDirty(current.id);
     setItems((prev) =>
       prev.map((it, idx) => (idx === activeIdx ? { ...it, ...patch } : it))
     );
   };
 
   const addTemplate = (tplType: string) => {
+    const synced = flushDraftIntoList(items);
     const fresh = makeFromTemplate(tplType);
-    const next = [...items, fresh];
+    const next = [...synced, fresh];
     setItems(next);
+    markDirty(fresh.id);
     selectConfigAt(next.length - 1, next);
     setShowAddMenu(false);
   };
 
   const duplicateCurrent = () => {
     if (!current) return;
+    const synced = flushDraftIntoList(items);
     const copy: RunConfig = {
       ...current,
       id: `rc-${Date.now()}`,
       name: `${current.name} (Copy)`,
       args: splitArgs(argsText),
       env: parseEnvLines(envText),
+      workspaceRoot: workspaceRoot || current.workspaceRoot || '',
       source: 'user',
     };
-    const next = [...items, copy];
+    const next = [...synced, copy];
     setItems(next);
+    markDirty(copy.id);
     selectConfigAt(next.length - 1, next);
   };
 
   const deleteCurrent = async () => {
     if (!current) return;
-    if (current.id && !current.id.startsWith('auto-')) {
+    if (current.id && !current.id.startsWith('auto-') && !current.id.startsWith('idea-')) {
       await api(`/api/run/configs?id=${encodeURIComponent(current.id)}`, { method: 'DELETE' }).catch(() => {});
     }
     const next = items.filter((_, i) => i !== activeIdx);
@@ -165,28 +213,37 @@ export const RunConfigModal: React.FC<RunConfigModalProps> = ({
       onClose();
       return;
     }
-    if (!current.name.trim() || !current.command.trim()) {
+    const syncedList = flushDraftIntoList(items);
+    const activeCfg = syncedList[activeIdx];
+    if (!activeCfg.name.trim() || !activeCfg.command.trim()) {
       setError('请填写配置名称 (Name) 与执行命令 (Command)');
       return;
     }
     setSaving(true);
     setError('');
     try {
-      const finalized: RunConfig = {
-        ...current,
-        name: current.name.trim(),
-        command: current.command.trim(),
-        args: splitArgs(argsText),
-        cwd: (current.cwd || workspaceRoot || '').trim(),
-        env: parseEnvLines(envText),
-        source: 'user',
-      };
-      await api<RunConfig[]>('/api/run/configs', {
-        method: 'POST',
-        body: JSON.stringify(finalized),
-      });
+      const toPersist = syncedList.filter(
+        (it, idx) => idx === activeIdx || dirtyIds.has(it.id)
+      );
+      let finalizedActive: RunConfig = activeCfg;
+      for (const cfg of toPersist) {
+        if (!cfg.name.trim() || !cfg.command.trim()) continue;
+        const payload: RunConfig = {
+          ...cfg,
+          name: cfg.name.trim(),
+          command: cfg.command.trim(),
+          cwd: (cfg.cwd || workspaceRoot || '').trim(),
+          workspaceRoot: cfg.workspaceRoot || workspaceRoot || '',
+          source: 'user',
+        };
+        if (cfg.id === activeCfg.id) finalizedActive = payload;
+        await api<RunConfig[]>('/api/run/configs', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
       const allConfigs = await api<RunConfig[]>('/api/run/configs');
-      onSaved(allConfigs || [finalized], finalized.id, runNow ? finalized : undefined);
+      onSaved(allConfigs || [finalizedActive], finalizedActive.id, runNow ? finalizedActive : undefined);
       onClose();
     } catch (e: any) {
       setError(e.message || String(e));
@@ -201,7 +258,7 @@ export const RunConfigModal: React.FC<RunConfigModalProps> = ({
         className="modal-box"
         data-testid="run-config-modal"
         style={{ width: 780, maxWidth: '95vw', height: 520, maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}
-        onClick={(e) => e.stopPropagation()}
+        onClick={(e) => { e.stopPropagation(); if (showAddMenu) setShowAddMenu(false); }}
       >
         <div className="panel-header" style={{ padding: '10px 14px' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}>

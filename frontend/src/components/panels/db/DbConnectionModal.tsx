@@ -79,6 +79,15 @@ export const DbConnectionModal: React.FC<DbConnectionModalProps> = ({
     }
   }, [open, initialForm]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   // Bidirectional sync: editing structured fields updates the canonical JDBC URL bar live
   useEffect(() => {
     if (!open || urlEditing) return;

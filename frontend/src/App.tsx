@@ -41,6 +41,10 @@ const RenameSymbolModal = lazy(() => import('./components/modals/RenameSymbolMod
 const FileStructureModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.FileStructureModal })));
 const SymbolPickerModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.SymbolPickerModal })));
 const VcsPopupModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.VcsPopupModal })));
+const SwitcherPopupModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.SwitcherPopupModal })));
+const RefactorThisModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.RefactorThisModal })));
+const QuickDefinitionModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.QuickDefinitionModal })));
+const AboutMasterbrainModal = lazy(() => import('./components/modals/NavPopups').then((m) => ({ default: m.AboutMasterbrainModal })));
 const BeyondComparePanel = lazy(() => import('./components/panels/BeyondComparePanel').then((m) => ({ default: m.BeyondComparePanel })));
 const DatabasePanel = lazy(() => import('./components/panels/DatabasePanel').then((m) => ({ default: m.DatabasePanel })));
 const TerminalPanel = lazy(() => import('./components/panels/TerminalPanel').then((m) => ({ default: m.TerminalPanel })));
@@ -119,6 +123,7 @@ interface QuickRunTarget {
   command: string;
   args: string[];
   cwd?: string;
+  env?: Record<string, string>;
 }
 
 export const App: React.FC = () => {
@@ -146,10 +151,13 @@ export const App: React.FC = () => {
   const [leftTool, setLeftTool] = useState<LeftTool>('project');
   const [rightTool, setRightTool] = useState<RightTool>('ai');
   const [bottomTool, setBottomTool] = useState<BottomTool>(null);
+  const savedLayoutRef = useRef<{ left: LeftTool; right: RightTool; bottom: BottomTool }>({ left: 'project', right: 'ai', bottom: null });
   const [terminalVisited, setTerminalVisited] = useState(false);
   const [pyConsolePending, setPyConsolePending] = useState<{ code: string; nonce: number } | null>(null);
   const [testRunnerPending, setTestRunnerPending] = useState<{ framework?: string; targetFile?: string; testName?: string; nonce: number } | null>(null);
+  const [joyCodePendingPrompt, setJoyCodePendingPrompt] = useState<{ text: string; nonce: number } | null>(null);
   const [showPyInterpreterPopover, setShowPyInterpreterPopover] = useState(false);
+  const [statusPopover, setStatusPopover] = useState<'encoding' | 'eol' | 'indent' | null>(null);
   const [leftWidth, setLeftWidth] = useState(268);
   const [rightWidth, setRightWidth] = useState(345);
   const [bottomHeight, setBottomHeight] = useState(215);
@@ -288,12 +296,29 @@ export const App: React.FC = () => {
   const [symbolPicker, setSymbolPicker] = useState<{ open: boolean; title: string; items: SymbolItem[] }>({ open: false, title: '', items: [] });
   const [gutterRefreshNonce, setGutterRefreshNonce] = useState(0);
   const [showVcsPopup, setShowVcsPopup] = useState(false);
+  const [showSwitcher, setShowSwitcher] = useState(false);
+  const [showRefactorThis, setShowRefactorThis] = useState(false);
+  const [quickDefModal, setQuickDefModal] = useState<{
+    open: boolean;
+    symbolName: string;
+    filePath: string;
+    relPath: string;
+    line: number;
+    column?: number;
+    snippet: string;
+  }>({ open: false, symbolName: '', filePath: '', relPath: '', line: 1, snippet: '' });
+  const [showAboutModal, setShowAboutModal] = useState(false);
+  const [locatePathOverride, setLocatePathOverride] = useState<string>('');
   const [lastEditLoc, setLastEditLoc] = useState<{ path: string; line: number } | null>(null);
   const [locateTreeSignal, setLocateTreeSignal] = useState(0);
   const [inlineAiSignal, setInlineAiSignal] = useState(0);
   const [visualAiReview, setVisualAiReview] = useState<{ open: boolean; plan: VisualEditPlan | null; initialPath?: string; summary?: string }>({ open: false, plan: null });
   const [metrics, setMetrics] = useState<{ coreMB: number; electronMB: number }>({ coreMB: 0, electronMB: 0 });
   const [toast, setToast] = useState('');
+
+  const dispatchEditorCmd = (cmd: string, extra?: Record<string, any>) => {
+    window.dispatchEvent(new CustomEvent('mb:editor-command', { detail: { cmd, ...(extra || {}) } }));
+  };
 
   const openEverywhere = (scope: SearchEverywhereScope = 'all') => {
     setSearchScope(scope);
@@ -318,6 +343,7 @@ export const App: React.FC = () => {
       setRunConsoleCtxMenu(null);
       setProblemsCtxMenu(null);
       setShowPyInterpreterPopover(false);
+      setStatusPopover(null);
     };
     const onGlobalClose = (ev: Event) => {
       const src = (ev as CustomEvent)?.detail?.source;
@@ -332,10 +358,10 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (openPopover || tabCtxMenu || breadcrumbCtxMenu || runConsoleCtxMenu || problemsCtxMenu || showPyInterpreterPopover) {
+    if (openPopover || tabCtxMenu || breadcrumbCtxMenu || runConsoleCtxMenu || problemsCtxMenu || showPyInterpreterPopover || statusPopover) {
       window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'app' } }));
     }
-  }, [openPopover, tabCtxMenu, breadcrumbCtxMenu, runConsoleCtxMenu, problemsCtxMenu, showPyInterpreterPopover]);
+  }, [openPopover, tabCtxMenu, breadcrumbCtxMenu, runConsoleCtxMenu, problemsCtxMenu, showPyInterpreterPopover, statusPopover]);
 
   const applyThemeToDOM = (themeId: string, customThemes: ImportedTheme[]) => {
     const custom = customThemes.find((t) => t.id === themeId);
@@ -516,7 +542,8 @@ export const App: React.FC = () => {
       Boolean(compareBranchTarget) || showBranchCompareModal || gitRemotesModal.open ||
       gitCompareRevModal.open || gitPatchModal.open || gitBranchOpModal.open ||
       showFileStructure || symbolPicker.open ||
-      showVcsPopup || renameTarget !== null || showHistory ||
+      showVcsPopup || showSwitcher || showRefactorThis || quickDefModal.open || showAboutModal ||
+      renameTarget !== null || showHistory ||
       visualAiReview.open || showFeatureMatrix;
     if (!anyOtherModal) {
       pendingUpdatePopupRef.current = '';
@@ -528,16 +555,20 @@ export const App: React.FC = () => {
     compareBranchTarget, showBranchCompareModal, gitRemotesModal.open,
     gitCompareRevModal.open, gitPatchModal.open, gitBranchOpModal.open,
     showFileStructure, symbolPicker.open, showVcsPopup,
+    showSwitcher, showRefactorThis, quickDefModal.open, showAboutModal,
     renameTarget, showHistory, visualAiReview.open, showFeatureMatrix,
   ]);
 
   const restoreSavedTabs = async (sess: SessionSnapshot) => {
     if (!sess?.openTabs?.length) return;
     const restored: OpenTab[] = [];
+    const seenPaths = new Set<string>();
     for (const st of sess.openTabs) {
       if (st.kind === 'file' && st.path) {
         try {
           const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(st.path)}`);
+          if (seenPaths.has(fc.path)) continue;
+          seenPaths.add(fc.path);
           const prevCap = detectPreviewFlavor(fc.path, fc.language, fc.isBinary);
           const hasDraft = Boolean(st.dirty && typeof st.draftContent === 'string');
           restored.push({
@@ -550,6 +581,7 @@ export const App: React.FC = () => {
             savedContent: fc.content || '',
             language: fc.language || st.language || 'plaintext',
             eol: fc.eol || 'LF',
+            encoding: fc.encoding || 'UTF-8',
             isBinary: fc.isBinary,
             dirty: hasDraft && st.draftContent !== (fc.content || ''),
             previewMode: st.previewMode || prevCap?.defaultMode,
@@ -602,8 +634,33 @@ export const App: React.FC = () => {
       setMavenProjects(mvn || []);
       setPythonInfo(py || null);
       if (!activePython && py?.activePython) setActivePython(py.activePython);
-      setRunConfigs(rcs || []);
+      const rcList = rcs || [];
+      setRunConfigs(rcList);
+      const selectedRc = rcList.find((r: any) => r?.selected);
+      if (selectedRc) {
+        setSelectedRunId((cur) => (!cur || !rcList.some((r) => r.id === cur) ? selectedRc.id : cur));
+      }
     } catch {}
+  };
+
+  const reloadIdeaProject = async () => {
+    if (!workspaceRoot) {
+      showToast('请先打开包含 .idea 的本地工程目录');
+      return;
+    }
+    try {
+      await api('/api/jetbrains/reload-idea', { method: 'POST', body: '{}' });
+      await refreshWorkspace();
+      await Promise.all([
+        refreshGit(),
+        refreshToolchains(),
+        refreshDefaultDB(),
+        refreshProjectModel(false),
+      ]);
+      showToast('✓ 已直读同步 .idea / *.iml 工程模块、SDK、编码与运行配置');
+    } catch (e: any) {
+      showToast(`同步 .idea 配置失败: ${e?.message || e}`);
+    }
   };
 
   const refreshGit = async () => {
@@ -885,7 +942,7 @@ export const App: React.FC = () => {
   const activeTab = tabs.find((t) => t.id === activeTabId);
   const splitTab = tabs.find((t) => t.id === splitTabId);
 
-  // Auto-synthesized IntelliJ/PyCharm Run Widget targets (including auto-discovered Spring Boot / main() classes)!
+  // Auto-synthesized IntelliJ/PyCharm Run Widget targets (including .idea RunManager & auto-discovered Spring Boot / main() classes)!
   const quickRunTargets = useMemo<QuickRunTarget[]>(() => {
     const list: QuickRunTarget[] = [];
     const seen = new Set<string>();
@@ -894,6 +951,12 @@ export const App: React.FC = () => {
       seen.add(t.id);
       list.push(t);
     };
+    // Prioritize .idea/workspace.xml & .idea/runConfigurations selected configuration first when present
+    for (const rc of runConfigs) {
+      if ((rc as any).selected) {
+        pushUnique({ id: rc.id, label: rc.name, command: rc.command, args: rc.args || [], cwd: rc.cwd, env: rc.env });
+      }
+    }
     for (const rt of projectModel?.runTargets || []) {
       pushUnique({
         id: rt.id,
@@ -923,16 +986,20 @@ export const App: React.FC = () => {
       pushUnique({ id: 'py:pytest', label: 'Pytest · All Tests', command: activePython, args: ['-m', 'pytest', '-v'] });
     }
     for (const rc of runConfigs) {
-      pushUnique({ id: rc.id, label: rc.name, command: rc.command, args: rc.args || [], cwd: rc.cwd });
+      pushUnique({ id: rc.id, label: rc.name, command: rc.command, args: rc.args || [], cwd: rc.cwd, env: rc.env });
     }
     return list;
   }, [projectModel?.runTargets, activeTab?.path, activeTab?.title, activePython, mavenProjects, skipTests, pythonInfo, runConfigs]);
 
   useEffect(() => {
     if (quickRunTargets.length > 0 && !quickRunTargets.some((t) => t.id === selectedRunId)) {
-      setSelectedRunId(quickRunTargets[0].id);
+      const ideaSel = runConfigs.find((r: any) => r?.selected);
+      const preferred = ideaSel && quickRunTargets.some((t) => t.id === ideaSel.id)
+        ? ideaSel.id
+        : quickRunTargets[0].id;
+      setSelectedRunId(preferred);
     }
-  }, [quickRunTargets, selectedRunId]);
+  }, [quickRunTargets, selectedRunId, runConfigs]);
 
   const openWorkspaceFolder = async (folderPath?: string) => {
     let target = folderPath;
@@ -960,7 +1027,7 @@ export const App: React.FC = () => {
       setRecentFiles([]);
       setOpenPopover(null);
       await refreshWorkspace();
-      await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
+      await Promise.all([refreshGit(), refreshToolchains(), refreshDefaultDB(), refreshProjectModel(true)]);
       showToast(`Opened ${target.split(/[\\/]/).pop()}`);
     } catch (e: any) {
       showToast(`Open failed: ${e.message}`);
@@ -1043,6 +1110,37 @@ export const App: React.FC = () => {
 
   const [editorScrollFrac, setEditorScrollFrac] = useState(0);
 
+  const activateExistingTab = (
+    existing: OpenTab,
+    inSplit: boolean,
+    skipNav: boolean,
+    jumpLine?: number,
+    jumpCol?: number,
+    forcePreviewMode?: FilePreviewMode,
+  ) => {
+    if (inSplit) setSplitTabId(existing.id);
+    else setActiveTabId(existing.id);
+    if (jumpLine || forcePreviewMode || jumpCol) {
+      const nonce = Date.now();
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === existing.id
+            ? {
+                ...t,
+                ...(jumpLine ? { jumpLine, jumpCol: jumpCol || 0, jumpNonce: nonce } : {}),
+                ...(forcePreviewMode ? { previewMode: forcePreviewMode } : {}),
+              }
+            : t
+        )
+      );
+    }
+    if (!skipNav && existing.path) pushNavEntry(existing.path, jumpLine, jumpCol);
+    setRecentFiles((prev) => [
+      { path: existing.path!, relPath: existing.relPath || existing.title, title: existing.title },
+      ...prev.filter((x) => x.path !== existing.path),
+    ].slice(0, 25));
+  };
+
   const openFile = async (
     filePath: string,
     jumpLine?: number,
@@ -1051,30 +1149,26 @@ export const App: React.FC = () => {
     forcePreviewMode?: FilePreviewMode,
     jumpCol?: number,
   ) => {
-    const existing = tabsRef.current.find((t) => t.kind === 'file' && t.path === filePath);
-    if (existing) {
-      if (inSplit) setSplitTabId(existing.id);
-      else setActiveTabId(existing.id);
-      if (jumpLine || forcePreviewMode || jumpCol) {
-        const nonce = Date.now();
-        setTabs((prev) =>
-          prev.map((t) =>
-            t.id === existing.id
-              ? {
-                  ...t,
-                  ...(jumpLine ? { jumpLine, jumpCol: jumpCol || 0, jumpNonce: nonce } : {}),
-                  ...(forcePreviewMode ? { previewMode: forcePreviewMode } : {}),
-                }
-              : t
-          )
-        );
-      }
-      if (!skipNav && existing.path) pushNavEntry(existing.path, jumpLine, jumpCol);
-      setRecentFiles((prev) => [{ path: existing.path!, relPath: existing.relPath || existing.title, title: existing.title }, ...prev.filter((x) => x.path !== existing.path)].slice(0, 25));
+    const raw = (filePath || '').trim();
+    if (!raw) return;
+    let candidate = raw;
+    if (!raw.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(raw) && workspaceRoot) {
+      const sep = workspaceRoot.includes('\\') ? '\\' : '/';
+      candidate = `${workspaceRoot.replace(/[\\/]+$/, '')}${sep}${raw.replace(/^\.[\\/]/, '').replace(/[\\/]+/g, sep)}`;
+    }
+    const existingDirect = tabsRef.current.find((t) => t.kind === 'file' && (t.path === candidate || t.path === raw));
+    if (existingDirect) {
+      activateExistingTab(existingDirect, inSplit, skipNav, jumpLine, jumpCol, forcePreviewMode);
       return;
     }
     try {
-      const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(filePath)}`);
+      const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(candidate)}`);
+      // Secondary deduplication by canonical fc.path (handles relative stack traces, symlinks, & race opens!)
+      const existingCanon = tabsRef.current.find((t) => t.kind === 'file' && t.path === fc.path);
+      if (existingCanon) {
+        activateExistingTab(existingCanon, inSplit, skipNav, jumpLine, jumpCol, forcePreviewMode);
+        return;
+      }
       const prevCap = detectPreviewFlavor(fc.path, fc.language, fc.isBinary);
       const tab: OpenTab = {
         id: `file:${fc.path}`,
@@ -1088,13 +1182,14 @@ export const App: React.FC = () => {
         dirty: false,
         isBinary: fc.isBinary,
         eol: fc.eol || 'LF',
+        encoding: fc.encoding || 'UTF-8',
         lineCount: fc.lineCount || 1,
         jumpLine,
         jumpCol: jumpCol || 0,
         jumpNonce: jumpLine ? Date.now() : undefined,
         previewMode: forcePreviewMode || prevCap?.defaultMode || 'editor',
       };
-      setTabs((prev) => [...prev, tab]);
+      setTabs((prev) => (prev.some((x) => x.id === tab.id) ? prev : [...prev, tab]));
       if (inSplit) setSplitTabId(tab.id);
       else setActiveTabId(tab.id);
       if (!skipNav) pushNavEntry(fc.path, jumpLine, jumpCol);
@@ -1102,6 +1197,59 @@ export const App: React.FC = () => {
     } catch (e: any) {
       showToast(`Cannot open file: ${e.message}`);
     }
+  };
+
+  const handleTreePathRenamed = (oldPath: string, newPath: string, isDir: boolean) => {
+    if (!oldPath || !newPath || oldPath === newPath) return;
+    const sep = oldPath.includes('\\') ? '\\' : '/';
+    const prefix = oldPath.replace(/[\\/]+$/, '') + sep;
+    const evicted: string[] = [];
+    const idMap = new Map<string, string>();
+    setTabs((prev) =>
+      prev.map((t) => {
+        if (t.kind !== 'file' || !t.path) return t;
+        let nextPath = '';
+        if (!isDir && t.path === oldPath) {
+          nextPath = newPath;
+        } else if (isDir && (t.path === oldPath || t.path.startsWith(prefix))) {
+          nextPath = newPath.replace(/[\\/]+$/, '') + t.path.slice(oldPath.replace(/[\\/]+$/, '').length);
+        }
+        if (!nextPath) return t;
+        evicted.push(t.path);
+        const nextId = `file:${nextPath}`;
+        idMap.set(t.id, nextId);
+        const nextTitle = nextPath.split(/[\\/]/).pop() || t.title;
+        const wsPrefix = workspaceRoot ? workspaceRoot.replace(/[\\/]+$/, '') + sep : '';
+        const nextRel = wsPrefix && nextPath.startsWith(wsPrefix)
+          ? nextPath.slice(wsPrefix.length).replace(/\\/g, '/')
+          : t.relPath;
+        return { ...t, id: nextId, path: nextPath, title: nextTitle, relPath: nextRel };
+      })
+    );
+    evicted.forEach((p) => dispatchEditorCmd('evict-model', { path: p }));
+    if (idMap.size > 0) {
+      setActiveTabId((cur) => idMap.get(cur) || cur);
+      setSplitTabId((cur) => idMap.get(cur) || cur);
+    }
+  };
+
+  const handleTreePathDeleted = (deletedPath: string, isDir: boolean) => {
+    if (!deletedPath) return;
+    const sep = deletedPath.includes('\\') ? '\\' : '/';
+    const prefix = deletedPath.replace(/[\\/]+$/, '') + sep;
+    const matches = (p?: string) => Boolean(p && (p === deletedPath || (isDir && p.startsWith(prefix))));
+    const removedTabs = tabsRef.current.filter((t) => t.kind === 'file' && matches(t.path));
+    if (removedTabs.length === 0) return;
+    removedTabs.forEach((t) => {
+      if (t.path) dispatchEditorCmd('evict-model', { path: t.path });
+    });
+    const removedIds = new Set(removedTabs.map((t) => t.id));
+    setTabs((prev) => {
+      const next = prev.filter((t) => !removedIds.has(t.id));
+      setActiveTabId((cur) => (removedIds.has(cur) ? (next[next.length - 1]?.id || '') : cur));
+      setSplitTabId((cur) => (removedIds.has(cur) ? '' : cur));
+      return next;
+    });
   };
 
   const navigateBack = () => {
@@ -1344,14 +1492,18 @@ export const App: React.FC = () => {
     }
   };
 
-  const sendActiveHttpFile = async () => {
+  const sendActiveHttpFile = async (cursorLineOverride?: number) => {
     if (!activeTab || activeTab.kind !== 'file') return;
     setBottomTool('run');
     setRunLog({ title: `HTTP · ${activeTab.title}`, taskId: '', running: true, text: 'Sending HTTP request...\n' });
     try {
       const r = await api<any>('/api/jetbrains/http-exec', {
         method: 'POST',
-        body: JSON.stringify({ raw: activeTab.content || '' }),
+        body: JSON.stringify({
+          raw: activeTab.content || '',
+          cursorLine: cursorLineOverride || cursor.line || 1,
+          filePath: activeTab.path || '',
+        }),
       });
       let body = r.body || '';
       try { body = JSON.stringify(JSON.parse(body), null, 2); } catch {}
@@ -1374,7 +1526,21 @@ export const App: React.FC = () => {
     for (const t of toReload) {
       try {
         const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(t.path!)}`);
-        setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, content: fc.content || '', savedContent: fc.content || '', dirty: false, eol: fc.eol || x.eol, lineCount: fc.lineCount || x.lineCount } : x)));
+        setTabs((prev) =>
+          prev.map((x) =>
+            x.id === t.id
+              ? {
+                  ...x,
+                  content: fc.content || '',
+                  savedContent: fc.content || '',
+                  dirty: false,
+                  eol: fc.eol || x.eol,
+                  encoding: fc.encoding || x.encoding,
+                  lineCount: fc.lineCount || x.lineCount,
+                }
+              : x
+          )
+        );
       } catch {}
     }
   };
@@ -1403,7 +1569,10 @@ export const App: React.FC = () => {
     for (const t of dirtyTabs) {
       const content = t.content || '';
       try {
-        await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: t.path, content }) });
+        await api('/api/fs/write', {
+          method: 'POST',
+          body: JSON.stringify({ path: t.path, content, encoding: t.encoding }),
+        });
         setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, savedContent: content, dirty: false } : x)));
       } catch {}
     }
@@ -1417,6 +1586,7 @@ export const App: React.FC = () => {
       (targetRelPaths || []).map((p) => p.replace(/\\/g, '/').replace(/^\.\//, '')),
     );
     const closedIds: string[] = [];
+    const closedPaths: string[] = [];
     let activeUpdatedPath = '';
     for (const t of openFileTabs) {
       const tNorm = (t.path || '').replace(/\\/g, '/');
@@ -1430,10 +1600,18 @@ export const App: React.FC = () => {
       try {
         const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(t.path!)}`);
         const nextContent = fc.content || '';
-        if (nextContent !== t.content || t.dirty || fc.eol !== t.eol) {
+        if (nextContent !== t.content || t.dirty || fc.eol !== t.eol || (fc.encoding && fc.encoding !== t.encoding)) {
           setTabs((prev) => prev.map((x) => (
             x.id === t.id
-              ? { ...x, content: nextContent, savedContent: nextContent, dirty: false, eol: fc.eol || x.eol, lineCount: fc.lineCount || x.lineCount }
+              ? {
+                  ...x,
+                  content: nextContent,
+                  savedContent: nextContent,
+                  dirty: false,
+                  eol: fc.eol || x.eol,
+                  encoding: fc.encoding || x.encoding,
+                  lineCount: fc.lineCount || x.lineCount,
+                }
               : x
           )));
           if (t.id === activeTabId) activeUpdatedPath = t.path!;
@@ -1441,9 +1619,11 @@ export const App: React.FC = () => {
       } catch {
         // File no longer exists on disk (e.g. untracked deleted or removed on branch checkout)
         closedIds.push(t.id);
+        if (t.path) closedPaths.push(t.path);
       }
     }
     if (closedIds.length > 0) {
+      closedPaths.forEach((p) => dispatchEditorCmd('evict-model', { path: p }));
       const closedSet = new Set(closedIds);
       setTabs((prev) => {
         const next = prev.filter((x) => !closedSet.has(x.id));
@@ -1460,7 +1640,7 @@ export const App: React.FC = () => {
   };
 
   const saveTab = async (tabId = activeTabId) => {
-    const t = tabs.find((x) => x.id === tabId);
+    const t = tabsRef.current.find((x) => x.id === tabId) || tabs.find((x) => x.id === tabId);
     if (!t || t.kind !== 'file' || !t.path) return;
     let finalContent = t.content || '';
     if (appState?.trimTrailingWhitespace) {
@@ -1485,7 +1665,10 @@ export const App: React.FC = () => {
       } catch {}
     }
     try {
-      await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: t.path, content: finalContent }) });
+      await api('/api/fs/write', {
+        method: 'POST',
+        body: JSON.stringify({ path: t.path, content: finalContent, encoding: t.encoding }),
+      });
       setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, content: finalContent, savedContent: finalContent, dirty: false } : x)));
       showToast(`Saved ${t.title} (Local History updated)`);
       runDiagnostics(t.path, finalContent);
@@ -1494,6 +1677,92 @@ export const App: React.FC = () => {
     } catch (e: any) {
       showToast(`Save failed: ${e.message}`);
     }
+  };
+
+  const saveAllTabs = async () => {
+    const dirtyTabs = tabsRef.current.filter((t) => t.kind === 'file' && t.dirty && t.path && !t.isBinary);
+    if (dirtyTabs.length === 0) {
+      if (activeTab?.kind === 'file' && activeTab.path) {
+        await saveTab(activeTab.id);
+      } else {
+        showToast('所有打开的文件均已保存');
+      }
+      return;
+    }
+    let savedCount = 0;
+    for (const t of dirtyTabs) {
+      const content = t.content || '';
+      try {
+        await api('/api/fs/write', {
+          method: 'POST',
+          body: JSON.stringify({ path: t.path, content, encoding: t.encoding }),
+        });
+        savedCount++;
+        setTabs((prev) => prev.map((x) => (x.id === t.id ? { ...x, savedContent: content, dirty: false } : x)));
+      } catch {}
+    }
+    setGutterRefreshNonce((n) => n + 1);
+    refreshGit();
+    showToast(`✓ 已保存全部修改 (${savedCount} 个文件)`);
+  };
+
+  const changeActiveFileEncoding = async (enc: string, mode: 'reload' | 'convert') => {
+    if (!activeTab || activeTab.kind !== 'file' || !activeTab.path || activeTab.isBinary) return;
+    const targetId = activeTab.id;
+    const targetPath = activeTab.path;
+    try {
+      if (mode === 'reload') {
+        const fc = await api<any>(
+          `/api/fs/read?path=${encodeURIComponent(targetPath)}&encoding=${encodeURIComponent(enc)}`,
+        );
+        const nextEnc = fc.encoding || enc;
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetId
+              ? {
+                  ...t,
+                  content: fc.content || '',
+                  savedContent: fc.content || '',
+                  encoding: nextEnc,
+                  eol: fc.eol || t.eol,
+                  dirty: false,
+                }
+              : t
+          )
+        );
+        showToast(`✓ 已按 ${nextEnc} 编码重新加载 ${activeTab.title}`);
+      } else {
+        const content = activeTab.content || '';
+        await api('/api/fs/write', {
+          method: 'POST',
+          body: JSON.stringify({ path: targetPath, content, encoding: enc }),
+        });
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === targetId ? { ...t, savedContent: content, encoding: enc, dirty: false } : t
+          )
+        );
+        refreshGit();
+        showToast(`✓ 已将 ${activeTab.title} 无损转换并保存为 ${enc}`);
+      }
+    } catch (e: any) {
+      showToast(`编码操作失败: ${e?.message || e}`);
+    }
+  };
+
+  const changeActiveFileEol = (nextEol: 'LF' | 'CRLF') => {
+    if (!activeTab || activeTab.kind !== 'file' || activeTab.isBinary) return;
+    const targetId = activeTab.id;
+    const raw = activeTab.content || '';
+    const converted = raw.replace(/\r?\n/g, nextEol === 'CRLF' ? '\r\n' : '\n');
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === targetId
+          ? { ...t, content: converted, eol: nextEol, dirty: converted !== t.savedContent || t.eol !== nextEol }
+          : t
+      )
+    );
+    showToast(`✓ 行尾分隔符已切换为 ${nextEol}`);
   };
 
   // IntelliJ-style Auto Save (afterDelay / onFocusChange) when enabled in Settings
@@ -1580,12 +1849,19 @@ export const App: React.FC = () => {
     const val = await showPrompt({
       title: `跳转到行 · Go to Line (${activeTab.title})`,
       message: `请输入目标行号 (1–${activeTab.lineCount || 9999})，支持 line:column 格式：`,
-      defaultValue: String(cursor.line),
+      defaultValue: `${cursor.line}:${cursor.col}`,
       confirmText: '跳转',
     });
-    const ln = Number(val?.split(':')[0]);
+    if (!val) return;
+    const [lnStr, colStr] = val.trim().split(':');
+    const ln = Number(lnStr);
+    const col = Number(colStr) || 1;
     if (ln > 0) {
-      setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, jumpLine: ln, jumpNonce: Date.now() } : t)));
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTab.id ? { ...t, jumpLine: ln, jumpCol: col, jumpNonce: Date.now() } : t
+        )
+      );
     }
   };
 
@@ -1660,6 +1936,10 @@ export const App: React.FC = () => {
   };
 
   const handleRunGutterTarget = (item: GutterRunItem) => {
+    if (item.kind === 'http') {
+      sendActiveHttpFile(item.line);
+      return;
+    }
     if (item.kind === 'test' && (item.framework === 'pytest' || item.framework === 'go' || item.framework === 'vitest')) {
       setBottomTool('tests');
       setTestRunnerPending({
@@ -1671,7 +1951,7 @@ export const App: React.FC = () => {
       return;
     }
     const cmd = item.command === 'python3' && activePython ? activePython : item.command;
-    runCommand(item.label, cmd, item.args || []);
+    runCommand(item.label, cmd, item.args || [], item.cwd);
   };
 
   const handleExecuteInPythonConsole = (snippet: string) => {
@@ -1827,7 +2107,13 @@ export const App: React.FC = () => {
     );
   };
 
-  const runCommand = async (title: string, command: string, args: string[], cwd?: string) => {
+  const runCommand = async (
+    title: string,
+    command: string,
+    args: string[],
+    cwd?: string,
+    env?: Record<string, string>,
+  ) => {
     runAbortRef.current?.abort();
     const ctrl = new AbortController();
     runAbortRef.current = ctrl;
@@ -1835,25 +2121,46 @@ export const App: React.FC = () => {
     setBottomTool('run');
     setRunLog({ title, taskId, running: true, text: '' });
 
+    let pendingChunk = '';
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushNow = (markStopped = false) => {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      const chunk = pendingChunk;
+      pendingChunk = '';
+      if (!chunk && !markStopped) return;
+      setRunLog((prev) => ({
+        ...prev,
+        ...(markStopped ? { running: false } : {}),
+        ...(chunk ? { text: prev.text + chunk } : {}),
+      }));
+    };
+
     try {
       await streamSSE(
         '/api/run/stream',
-        { taskId, command, args, cwd: cwd || workspaceRoot },
+        { taskId, command, args, cwd: cwd || workspaceRoot, ...(env && Object.keys(env).length > 0 ? { env } : {}) },
         (evt) => {
           if (evt.type === 'stdout' || evt.type === 'stderr' || evt.type === 'info' || evt.type === 'error') {
-            setRunLog((prev) => ({ ...prev, text: prev.text + evt.data }));
+            pendingChunk += evt.data || '';
+            if (!flushTimer) {
+              flushTimer = setTimeout(() => flushNow(false), 36);
+            }
           } else if (evt.type === 'exit') {
-            setRunLog((prev) => ({ ...prev, running: false }));
+            flushNow(true);
           }
         },
-        ctrl.signal
+        ctrl.signal,
       );
     } catch (e: any) {
+      flushNow(false);
       if (e.name !== 'AbortError') {
         setRunLog((prev) => ({ ...prev, running: false, text: prev.text + `\n[Error] ${e.message}\n` }));
       }
     } finally {
-      setRunLog((prev) => ({ ...prev, running: false }));
+      flushNow(true);
     }
   };
 
@@ -1864,7 +2171,7 @@ export const App: React.FC = () => {
       showToast('Add a Run Configuration or open a Maven/Python project.');
       return;
     }
-    runCommand(tgt.label, tgt.command, tgt.args, tgt.cwd);
+    runCommand(tgt.label, tgt.command, tgt.args, tgt.cwd, tgt.env);
   };
 
   const runQuickGitOp = async (op: 'pull' | 'push' | 'fetch') => {
@@ -2221,6 +2528,135 @@ export const App: React.FC = () => {
     showToast(`↩ 已撤销 AI 改动（恢复 ${res.restoredPaths.length} 文件，清理 ${res.removedPaths.length} 新建文件）`);
   };
 
+  const wordAtCursor = (): string => {
+    const sel = selectedCode.trim();
+    if (sel && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(sel)) return sel;
+    if (!activeTab || activeTab.kind !== 'file' || !activeTab.content) return '';
+    const lines = activeTab.content.split(/\r?\n/);
+    const lineText = lines[Math.max(0, (cursor.line || 1) - 1)] || '';
+    if (!lineText) return '';
+    const idx = Math.max(0, Math.min(lineText.length, (cursor.col || 1) - 1));
+    const isIdent = (ch: string) => /[A-Za-z0-9_$]/.test(ch);
+    let s = idx;
+    if (s >= lineText.length || !isIdent(lineText[s])) {
+      if (s > 0 && isIdent(lineText[s - 1])) s -= 1;
+      else return '';
+    }
+    let start = s;
+    let end = s;
+    while (start > 0 && isIdent(lineText[start - 1])) start--;
+    while (end < lineText.length && isIdent(lineText[end])) end++;
+    return lineText.slice(start, end);
+  };
+
+  const openQuickDefinition = async () => {
+    const w = wordAtCursor();
+    if (!w) {
+      showToast('请将光标置于类、函数或变量名上，再打开 Quick Definition');
+      return;
+    }
+    try {
+      const from = activeTab?.kind === 'file' && activeTab.path ? activeTab.path : '';
+      const ln = cursor.line || 0;
+      let hits = await api<SymbolItem[]>(
+        `/api/symbols/definition?word=${encodeURIComponent(w)}&from=${encodeURIComponent(from)}&line=${ln}`,
+      );
+      if (!hits || hits.length === 0) {
+        hits = await api<SymbolItem[]>(
+          `/api/symbols/implementations?word=${encodeURIComponent(w)}&from=${encodeURIComponent(from)}&line=${ln}`,
+        );
+      }
+      const sym = hits?.[0];
+      if (!sym) {
+        showToast(`未找到 "${w}" 的定义`);
+        return;
+      }
+      const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(sym.path)}`);
+      const allLines = String(fc?.content || '').split(/\r?\n/);
+      const startLn = Math.max(1, sym.line - 3);
+      const endLn = Math.min(allLines.length, sym.line + 20);
+      const width = String(endLn).length;
+      const snippet = allLines
+        .slice(startLn - 1, endLn)
+        .map((txt, i) => {
+          const n = startLn + i;
+          const mark = n === sym.line ? '▶' : ' ';
+          return `${mark} ${String(n).padStart(width, ' ')} │ ${txt}`;
+        })
+        .join('\n');
+      setQuickDefModal({
+        open: true,
+        symbolName: w,
+        filePath: sym.path,
+        relPath: sym.relPath || sym.name,
+        line: sym.line,
+        column: sym.column,
+        snippet,
+      });
+    } catch (e: any) {
+      showToast(`Quick Definition 失败: ${e?.message || e}`);
+    }
+  };
+
+  const goToTestOrSubject = async () => {
+    if (!activeTab || activeTab.kind !== 'file' || !activeTab.title) {
+      openEverywhere('files');
+      return;
+    }
+    const dot = activeTab.title.lastIndexOf('.');
+    const stem = dot > 0 ? activeTab.title.slice(0, dot) : activeTab.title;
+    const isTest = /(Test|Tests|Spec|_test|\.test|\.spec)$/i.test(stem) || /^test_/i.test(stem);
+    const base = stem
+      .replace(/^test_/i, '')
+      .replace(/(Tests|Test|Spec|_test|\.test|\.spec)$/i, '');
+    if (!base) {
+      openEverywhere('files');
+      return;
+    }
+    try {
+      const items = await api<any[]>(`/api/search/everywhere?q=${encodeURIComponent(base)}&scope=files`);
+      const candidates = (items || []).filter((it) => it.path && it.path !== activeTab.path);
+      const match = candidates.find((it) => {
+        const nm = String(it.name || '');
+        const nmTest = /(Test|Tests|Spec|_test|\.test|\.spec)\./i.test(nm) || /^test_/i.test(nm);
+        return isTest ? !nmTest : nmTest;
+      }) || candidates[0];
+      if (match?.path) {
+        await openFile(match.path);
+        return;
+      }
+    } catch {}
+    showToast(`未找到 ${stem} 对应的${isTest ? '被测源码' : '测试文件'}，已打开文件跳转`);
+    openEverywhere('files');
+  };
+
+  const runCurrentActiveFile = () => {
+    if (!activeTab || activeTab.kind !== 'file' || !activeTab.path) {
+      runSelectedTarget();
+      return;
+    }
+    const p = activeTab.path;
+    if (p.endsWith('.py')) {
+      runCommand(`Python · ${activeTab.title}`, activePython || 'python3', [p]);
+    } else if (p.endsWith('.go')) {
+      runCommand(`Go · ${activeTab.title}`, 'go', ['run', p]);
+    } else if (p.endsWith('.js') || p.endsWith('.mjs') || p.endsWith('.cjs')) {
+      runCommand(`Node · ${activeTab.title}`, 'node', [p]);
+    } else if (p.endsWith('.ts')) {
+      runCommand(`TSX · ${activeTab.title}`, 'npx', ['tsx', p]);
+    } else if (p.endsWith('.sh')) {
+      runCommand(`Shell · ${activeTab.title}`, 'bash', [p]);
+    } else if (p.endsWith('.sql')) {
+      executeSQLFromEditor(selectedCode.trim() || activeTab.content || '');
+    } else if (p.endsWith('.http') || p.endsWith('.rest')) {
+      sendActiveHttpFile();
+    } else if (activeTab.title === 'pom.xml') {
+      runCommand('Maven · compile', 'mvn', ['-f', p, 'compile', ...(skipTests ? ['-DskipTests'] : [])]);
+    } else {
+      runSelectedTarget();
+    }
+  };
+
   const handleAction = (id: string) => {
     switch (id) {
       case 'inline-ai-edit':
@@ -2307,6 +2743,7 @@ export const App: React.FC = () => {
         setNewItemSignal({ nonce: Date.now(), isDir: true });
         break;
       case 'open-folder': openWorkspaceFolder(); break;
+      case 'reload-idea': reloadIdeaProject(); break;
       case 'new-scratch-sql': createScratch('sql'); break;
       case 'new-scratch-http': createScratch('http'); break;
       case 'new-scratch-py': createScratch('py'); break;
@@ -2363,12 +2800,110 @@ export const App: React.FC = () => {
         break;
       }
       case 'toggle-git': setLeftTool('git'); break;
+      case 'view-toggle-git': setLeftTool((c) => (c === 'git' ? null : 'git')); break;
       case 'toggle-git-log': setGitLogSubTab('log'); setBottomTool('gitlog'); break;
+      case 'toggle-problems': setBottomTool((c) => (c === 'problems' ? null : 'problems')); break;
+      case 'toggle-todo':
+        setBottomTool((c) => {
+          const next = c === 'todo' ? null : 'todo';
+          if (next === 'todo') scanTodos();
+          return next;
+        });
+        break;
+      case 'toggle-run-tool': setBottomTool((c) => (c === 'run' ? null : 'run')); break;
+      case 'toggle-word-wrap': {
+        const nextWrap = (appState?.wordWrap || 'off') === 'on' ? 'off' : 'on';
+        updateHighlightConfig({ wordWrap: nextWrap });
+        break;
+      }
+      case 'toggle-minimap': {
+        updateHighlightConfig({ minimap: !appState?.minimap });
+        break;
+      }
+      case 'hide-all-tool-windows': {
+        if (leftTool || rightTool || bottomTool) {
+          savedLayoutRef.current = { left: leftTool, right: rightTool, bottom: bottomTool };
+          setLeftTool(null);
+          setRightTool(null);
+          setBottomTool(null);
+        } else {
+          const prev = savedLayoutRef.current;
+          setLeftTool(prev.left || 'project');
+          setRightTool(prev.right || 'ai');
+          setBottomTool(prev.bottom);
+        }
+        break;
+      }
+      case 'toggle-zen-mode': {
+        if (leftTool || rightTool || bottomTool) {
+          savedLayoutRef.current = { left: leftTool, right: rightTool, bottom: bottomTool };
+          setLeftTool(null);
+          setRightTool(null);
+          setBottomTool(null);
+          showToast('已进入无干扰沉浸模式 (再次触发可恢复布局)');
+        } else {
+          const prev = savedLayoutRef.current;
+          setLeftTool(prev.left || 'project');
+          setRightTool(prev.right || 'ai');
+          setBottomTool(prev.bottom);
+          showToast('已退出无干扰沉浸模式');
+        }
+        break;
+      }
+      case 'toggle-fullscreen':
+        if (window.jetlite?.windowControl) {
+          window.jetlite.windowControl('fullscreen');
+        } else if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+        break;
+      case 'switcher-popup': setShowSwitcher(true); break;
       case 'vcs-popup': setShowVcsPopup(true); break;
       case 'resolve-conflicts': handleOpenConflictResolver(); break;
       case 'file-structure': setShowFileStructure(true); break;
       case 'goto-class': openEverywhere('classes'); break;
       case 'goto-symbol': openEverywhere('symbols'); break;
+      case 'goto-test': goToTestOrSubject(); break;
+      case 'nav-back': navigateBack(); break;
+      case 'nav-forward': navigateForward(); break;
+      case 'goto-declaration': {
+        const w = wordAtCursor();
+        if (w) handleGoToDefinition(w, cursor.line);
+        else showToast('请先将光标置于符号上');
+        break;
+      }
+      case 'goto-implementation': {
+        const w = wordAtCursor();
+        if (w) handleGoToImplementation(w, cursor.line);
+        else showToast('请先将光标置于接口或类名上');
+        break;
+      }
+      case 'find-usages': {
+        const w = wordAtCursor();
+        if (w) findUsagesForWord(w);
+        else showToast('请先将光标置于符号上');
+        break;
+      }
+      case 'quick-definition': openQuickDefinition(); break;
+      case 'next-error': handleNextDiagnostic(false); break;
+      case 'prev-error': handleNextDiagnostic(true); break;
+      case 'toggle-bookmark': {
+        if (activeTab?.kind === 'file' && activeTab.path) {
+          const ln = cursor.line || 1;
+          api<BookmarkItem[]>('/api/bookmarks', {
+            method: 'POST',
+            body: JSON.stringify({ path: activeTab.path, line: ln, label: `${activeTab.title} (L${ln})` }),
+          })
+            .then((list) => {
+              setBookmarks(list || []);
+              showToast(`Toggled Bookmark ${activeTab.title}:${ln}`);
+            })
+            .catch(() => {});
+        }
+        break;
+      }
       case 'last-edit-location': jumpToLastEdit(); break;
       case 'locate-in-tree':
         setLeftTool('project');
@@ -2382,9 +2917,48 @@ export const App: React.FC = () => {
       case 'toggle-terminal': setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); break;
       case 'toggle-pyconsole': setBottomTool((c) => (c === 'pyconsole' ? null : 'pyconsole')); break;
       case 'toggle-tests': setBottomTool((c) => (c === 'tests' ? null : 'tests')); break;
+      case 'edit-undo': dispatchEditorCmd('undo'); break;
+      case 'edit-redo': dispatchEditorCmd('redo'); break;
+      case 'edit-cut': dispatchEditorCmd('cut'); break;
+      case 'edit-copy': dispatchEditorCmd('copy'); break;
+      case 'edit-paste': dispatchEditorCmd('paste'); break;
+      case 'edit-select-all': dispatchEditorCmd('select-all'); break;
+      case 'edit-find':
+      case 'editor-find':
+        dispatchEditorCmd('find');
+        break;
+      case 'edit-replace':
+      case 'editor-replace':
+        dispatchEditorCmd('replace');
+        break;
+      case 'edit-duplicate-line': dispatchEditorCmd('duplicate-line'); break;
+      case 'edit-delete-line': dispatchEditorCmd('delete-line'); break;
+      case 'edit-toggle-case': dispatchEditorCmd('toggle-case'); break;
+      case 'edit-join-lines': dispatchEditorCmd('join-lines'); break;
+      case 'editor-column-selection': dispatchEditorCmd('column-selection'); break;
+      case 'code-generate': dispatchEditorCmd('generate'); break;
+      case 'code-surround-with': dispatchEditorCmd('surround-with'); break;
+      case 'code-quick-fixes': dispatchEditorCmd('quick-fixes'); break;
+      case 'code-comment-line': dispatchEditorCmd('comment-line'); break;
+      case 'code-comment-block': dispatchEditorCmd('comment-block'); break;
+      case 'code-move-line-up': dispatchEditorCmd('move-line-up'); break;
+      case 'code-move-line-down': dispatchEditorCmd('move-line-down'); break;
+      case 'code-expand-all': dispatchEditorCmd('expand-all'); break;
+      case 'code-collapse-all': dispatchEditorCmd('collapse-all'); break;
+      case 'refactor-this': setShowRefactorThis(true); break;
+      case 'extract-variable': dispatchEditorCmd('extract-variable'); break;
+      case 'extract-method': dispatchEditorCmd('extract-method'); break;
       case 'optimize-imports': handleOptimizeActiveImports(); break;
       case 'activate-joycode': handleActivateJoyCode(); break;
-      case 'global-search': setLeftTool('search'); break;
+      case 'global-search':
+        setGrepScope({ glob: '', replace: false, nonce: Date.now() });
+        setLeftTool('search');
+        break;
+      case 'replace-in-files':
+      case 'global-replace':
+        setGrepScope({ glob: '', replace: true, nonce: Date.now() });
+        setLeftTool('search');
+        break;
       case 'toggle-split':
         if (splitTabId) setSplitTabId('');
         else if (activeTab?.kind === 'file') setSplitTabId(activeTab.id);
@@ -2398,15 +2972,33 @@ export const App: React.FC = () => {
       case 'open-keymap-settings': setSettingsSection('keymap'); setShowSettings(true); break;
       case 'open-maven-settings': setSettingsSection('maven'); setShowSettings(true); break;
       case 'rename-symbol': {
-        const seed = selectedCode.trim().match(/^[A-Za-z_][A-Za-z0-9_]*$/) ? selectedCode.trim() : '';
-        setRenameTarget(seed || '');
+        setRenameTarget(wordAtCursor() || '');
         break;
       }
       case 'run-selected':
         if (quickRunTargets.length === 0) setRunConfigModal({ open: true, createNew: true });
         else runSelectedTarget();
         break;
+      case 'run-current-file':
+        runCurrentActiveFile();
+        break;
+      case 'stop-run':
+        if (runLog.running) {
+          runAbortRef.current?.abort();
+          if (runLog.taskId) {
+            api(`/api/run/stop?taskId=${encodeURIComponent(runLog.taskId)}`, { method: 'POST' }).catch(() => {});
+          }
+          showToast('已停止当前运行进程');
+        } else {
+          showToast('当前没有正在运行的任务');
+        }
+        break;
+      case 'run-all-tests':
+        setBottomTool('tests');
+        setTestRunnerPending({ nonce: Date.now() });
+        break;
       case 'build-project':
+      case 'rebuild-project':
         if (workspaceRoot) triggerProjectCompile(undefined, false);
         else showToast('请先打开本地工程再执行编译');
         break;
@@ -2427,6 +3019,35 @@ export const App: React.FC = () => {
         break;
       case 'check-updates':
         setShowUpdateModal(true);
+        break;
+      case 'open-about':
+      case 'about-masterbrain':
+        setShowAboutModal(true);
+        break;
+      case 'ai-explain':
+      case 'ai-review':
+      case 'ai-unit-tests':
+      case 'ai-refactor': {
+        setRightTool('ai');
+        const labelMap: Record<string, string> = {
+          'ai-explain': '请详细解释以下代码的核心职责与执行流程。',
+          'ai-review': '请对以下代码进行严格的代码审查，指出潜在风险与改进建议。',
+          'ai-unit-tests': '请为以下代码编写高覆盖率单元测试。',
+          'ai-refactor': '请对以下代码提供更优雅、高性能的重构方案。',
+        };
+        const code = selectedCode.trim() || (activeTab?.kind === 'file' ? (activeTab.content || '').slice(0, 50000) : '');
+        setPendingAI({
+          action: id.replace(/^ai-/, ''),
+          prompt: labelMap[id] || id,
+          attachments: code && activeTab?.kind === 'file'
+            ? [{ kind: selectedCode.trim() ? 'selection' : 'file', title: activeTab.relPath || activeTab.title, path: activeTab.path, content: code }]
+            : [],
+        });
+        break;
+      }
+      case 'ai-generate-commit':
+        setLeftTool('git');
+        showToast('已打开 Git Commit 面板，点击 ✨ AI 即可生成规范提交信息');
         break;
       case 'open-download-portal': {
         const portal = updateStatus?.portalUrl || 'https://evergreen-8b.vercel.app/masterbrain';
@@ -2453,175 +3074,294 @@ export const App: React.FC = () => {
       case 'search-everywhere': openEverywhere('all'); break;
       case 'recent-files': setShowRecentFiles(true); break;
       case 'save-file': saveTab(); break;
+      case 'save-all': saveAllTabs(); break;
+      case 'reload-from-disk':
+        syncOpenTabsWithDisk(undefined, true).then(() => {
+          refreshGit();
+          showToast('✓ 已从磁盘重新同步所有打开的文件');
+        });
+        break;
       case 'close-tab': if (activeTabId) closeTab(activeTabId); break;
+      case 'close-all-tabs': closeAllTabs(); break;
+      case 'close-other-tabs': if (activeTabId) closeOtherTabs(activeTabId); break;
+      case 'reopen-closed-tab': reopenClosedTab(); break;
     }
   };
 
-  // Authentic Multi-IDE Global Keyboard Shortcuts (IntelliJ + PyCharm + VS Code + Eclipse)
+  // Authentic Multi-IDE Global Keyboard Shortcuts (IntelliJ + PyCharm + WebStorm + VS Code + Eclipse)
+  // Bound ONCE on mount via latest-handler refs so typing/cursor moves never unbind/rebind window listeners!
   const lastShiftRef = useRef(0);
-  useEffect(() => {
+  const handleActionRef = useRef(handleAction);
+  handleActionRef.current = handleAction;
+  const openWorkspaceOrFileRef = useRef<(targetPath: string) => void>(() => {});
+  openWorkspaceOrFileRef.current = async (targetPath: string) => {
+    const clean = (targetPath || '').trim();
+    if (!clean) return;
+    try {
+      const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(clean)}`);
+      if (fc && typeof fc.path === 'string') {
+        await openFile(fc.path);
+        return;
+      }
+    } catch {}
+    await openWorkspaceFolder(clean);
+  };
+
+  const globalKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  globalKeyDownRef.current = (e: KeyboardEvent) => {
     const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        if (tabCtxMenu) { e.preventDefault(); setTabCtxMenu(null); return; }
-        if (openPopover) { e.preventDefault(); setOpenPopover(null); return; }
-        if (showUpdateModal) { e.preventDefault(); setShowUpdateModal(false); return; }
-        if (showFeatureMatrix) { e.preventDefault(); setShowFeatureMatrix(false); return; }
-        if (visualAiReview.open) { e.preventDefault(); setVisualAiReview((p) => ({ ...p, open: false })); return; }
-        if (gitBranchOpModal.open) { e.preventDefault(); setGitBranchOpModal((p) => ({ ...p, open: false })); return; }
-        if (gitPatchModal.open) { e.preventDefault(); setGitPatchModal((p) => ({ ...p, open: false })); return; }
-        if (gitCompareRevModal.open) { e.preventDefault(); setGitCompareRevModal((p) => ({ ...p, open: false })); return; }
-        if (gitRemotesModal.open) { e.preventDefault(); setGitRemotesModal((p) => ({ ...p, open: false })); return; }
-        if (compareBranchTarget || showBranchCompareModal) { e.preventDefault(); setCompareBranchTarget(''); setShowBranchCompareModal(false); setCompareBranchPathFilter(''); return; }
-        if (conflictModal.open) { e.preventDefault(); setConflictModal({ open: false }); return; }
-        if (showMigrate) { e.preventDefault(); setShowMigrate(false); return; }
-        if (showHistory) { e.preventDefault(); setShowHistory(false); return; }
-        if (runConfigModal.open) { e.preventDefault(); setRunConfigModal({ open: false }); return; }
-        if (showSettings) { e.preventDefault(); setShowSettings(false); return; }
-        if (showGitClone) { e.preventDefault(); setShowGitClone(false); return; }
-        if (showNewProject) { e.preventDefault(); setShowNewProject(false); return; }
-        if (showVcsPopup) { e.preventDefault(); setShowVcsPopup(false); return; }
-        if (symbolPicker.open) { e.preventDefault(); setSymbolPicker((p) => ({ ...p, open: false })); return; }
-        if (showFileStructure) { e.preventDefault(); setShowFileStructure(false); return; }
-        if (renameTarget !== null) { e.preventDefault(); setRenameTarget(null); return; }
-        if (showRecentFiles) { e.preventDefault(); setShowRecentFiles(false); return; }
-        if (showEverywhere) { e.preventDefault(); setShowEverywhere(false); return; }
+    if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (tabCtxMenu) { e.preventDefault(); setTabCtxMenu(null); return; }
+      if (breadcrumbCtxMenu) { e.preventDefault(); setBreadcrumbCtxMenu(null); return; }
+      if (runConsoleCtxMenu) { e.preventDefault(); setRunConsoleCtxMenu(null); return; }
+      if (problemsCtxMenu) { e.preventDefault(); setProblemsCtxMenu(null); return; }
+      if (statusPopover) { e.preventDefault(); setStatusPopover(null); return; }
+      if (showPyInterpreterPopover) { e.preventDefault(); setShowPyInterpreterPopover(false); return; }
+      if (openPopover) { e.preventDefault(); setOpenPopover(null); return; }
+      if (showAboutModal) { e.preventDefault(); setShowAboutModal(false); return; }
+      if (quickDefModal.open) { e.preventDefault(); setQuickDefModal((p) => ({ ...p, open: false })); return; }
+      if (showRefactorThis) { e.preventDefault(); setShowRefactorThis(false); return; }
+      if (showSwitcher) { e.preventDefault(); setShowSwitcher(false); return; }
+      if (showUpdateModal) { e.preventDefault(); setShowUpdateModal(false); return; }
+      if (showFeatureMatrix) { e.preventDefault(); setShowFeatureMatrix(false); return; }
+      if (visualAiReview.open) { e.preventDefault(); setVisualAiReview((p) => ({ ...p, open: false })); return; }
+      if (gitBranchOpModal.open) { e.preventDefault(); setGitBranchOpModal((p) => ({ ...p, open: false })); return; }
+      if (gitPatchModal.open) { e.preventDefault(); setGitPatchModal((p) => ({ ...p, open: false })); return; }
+      if (gitCompareRevModal.open) { e.preventDefault(); setGitCompareRevModal((p) => ({ ...p, open: false })); return; }
+      if (gitRemotesModal.open) { e.preventDefault(); setGitRemotesModal((p) => ({ ...p, open: false })); return; }
+      if (compareBranchTarget || showBranchCompareModal) { e.preventDefault(); setCompareBranchTarget(''); setShowBranchCompareModal(false); setCompareBranchPathFilter(''); return; }
+      if (conflictModal.open) { e.preventDefault(); setConflictModal({ open: false }); return; }
+      if (showMigrate) { e.preventDefault(); setShowMigrate(false); return; }
+      if (showHistory) { e.preventDefault(); setShowHistory(false); return; }
+      if (runConfigModal.open) { e.preventDefault(); setRunConfigModal({ open: false }); return; }
+      if (showSettings) { e.preventDefault(); setShowSettings(false); return; }
+      if (showGitClone) { e.preventDefault(); setShowGitClone(false); return; }
+      if (showNewProject) { e.preventDefault(); setShowNewProject(false); return; }
+      if (showVcsPopup) { e.preventDefault(); setShowVcsPopup(false); return; }
+      if (symbolPicker.open) { e.preventDefault(); setSymbolPicker((p) => ({ ...p, open: false })); return; }
+      if (showFileStructure) { e.preventDefault(); setShowFileStructure(false); return; }
+      if (renameTarget !== null) { e.preventDefault(); setRenameTarget(null); return; }
+      if (showRecentFiles) { e.preventDefault(); setShowRecentFiles(false); return; }
+      if (showEverywhere) { e.preventDefault(); setShowEverywhere(false); return; }
+    }
+    if (e.key === 'Shift' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) {
+      const now = Date.now();
+      if (now - lastShiftRef.current < 360) {
+        e.preventDefault();
+        openEverywhere('all');
+        lastShiftRef.current = 0;
+      } else {
+        lastShiftRef.current = now;
       }
-      if (e.key === 'Shift' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) {
-        const now = Date.now();
-        if (now - lastShiftRef.current < 360) {
-          e.preventDefault();
-          openEverywhere('all');
-          lastShiftRef.current = 0;
-        } else {
-          lastShiftRef.current = now;
-        }
-        return;
-      }
-      const mod = e.metaKey || e.ctrlKey;
-      const k = e.key.toLowerCase();
+      return;
+    }
 
-      // IntelliJ Build Project: Cmd+F9 / Ctrl+F9
-      if (mod && !e.shiftKey && !e.altKey && e.key === 'F9') {
-        e.preventDefault();
-        if (workspaceRoot) triggerProjectCompile(undefined, false);
-        return;
-      }
+    // JetBrains Switcher: Ctrl+Tab (when Switcher isn't already open — Switcher handles cycling internally when open)
+    if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab' && !showSwitcher) {
+      e.preventDefault();
+      setShowSwitcher(true);
+      return;
+    }
 
-      // IntelliJ Settings: Ctrl+Alt+S (Windows/Linux/Mac)
-      if (e.ctrlKey && e.altKey && !e.shiftKey && k === 's') {
-        e.preventDefault();
-        setSettingsSection(undefined);
-        setShowSettings(true);
-        return;
-      }
+    const mod = e.metaKey || e.ctrlKey;
+    const k = e.key.toLowerCase();
 
-      // Toggle AI Hub: Cmd+Shift+I / Ctrl+Shift+I
-      if (mod && e.shiftKey && !e.altKey && k === 'i') {
-        e.preventDefault();
-        setRightTool((c) => (c === 'ai' ? null : 'ai'));
-        return;
-      }
+    // IntelliJ Hide All Tool Windows: Shift+Cmd+F12 / Ctrl+Shift+F12
+    if (mod && e.shiftKey && !e.altKey && e.key === 'F12') {
+      e.preventDefault();
+      handleAction('hide-all-tool-windows');
+      return;
+    }
 
-      // Quick New File: Cmd+Alt+N / Ctrl+Alt+N
-      if (mod && e.altKey && !e.shiftKey && k === 'n') {
-        e.preventDefault();
-        setLeftTool('project');
-        setNewItemSignal({ nonce: Date.now(), isDir: false });
-        return;
-      }
+    // IntelliJ Quick Definition: Alt+Space (macOS Option+Space)
+    if (!mod && e.altKey && !e.shiftKey && e.code === 'Space') {
+      e.preventDefault();
+      openQuickDefinition();
+      return;
+    }
 
-      // IntelliJ VCS Operations Quick Popup: Ctrl+V (on macOS, where Cmd+V is paste) or Alt+` (all OS)
-      if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'v') || (!mod && e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote'))) {
-        e.preventDefault();
-        setShowVcsPopup(true);
-        return;
-      }
+    // IntelliJ Refactor This: Ctrl+T (macOS) or Ctrl+Alt+Shift+T (Windows/Linux)
+    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 't') || (e.ctrlKey && e.altKey && e.shiftKey && k === 't')) {
+      e.preventDefault();
+      setShowRefactorThis(true);
+      return;
+    }
 
-      // IntelliJ File Structure Popup: Cmd+F12 / Ctrl+F12
-      if (mod && !e.shiftKey && !e.altKey && e.key === 'F12') {
-        e.preventDefault();
-        setShowFileStructure(true);
-        return;
-      }
+    // IntelliJ Run Selected: Ctrl+R (macOS) or Shift+F10 (Windows/Linux)
+    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'r') || (!mod && !e.altKey && e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      handleAction('run-selected');
+      return;
+    }
 
-      // IntelliJ Last Edit Location: Cmd+Shift+Backspace / Ctrl+Shift+Backspace
-      if (mod && e.shiftKey && !e.altKey && e.key === 'Backspace') {
-        e.preventDefault();
-        jumpToLastEdit();
-        return;
-      }
+    // IntelliJ Run Current File: Ctrl+Shift+R (macOS) or Ctrl+Shift+F10 (Windows/Linux)
+    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && k === 'r') || (mod && !e.altKey && e.shiftKey && e.key === 'F10')) {
+      e.preventDefault();
+      runCurrentActiveFile();
+      return;
+    }
 
-      // IntelliJ Select Opened File in Project Tree: Alt+F1
-      if (!mod && e.altKey && !e.shiftKey && e.key === 'F1') {
-        e.preventDefault();
-        setLeftTool('project');
-        setLocateTreeSignal((n) => n + 1);
-        return;
-      }
+    // IntelliJ Stop Active Process: Cmd+F2 / Ctrl+F2
+    if (mod && !e.shiftKey && !e.altKey && e.key === 'F2') {
+      e.preventDefault();
+      handleAction('stop-run');
+      return;
+    }
 
-      // IntelliJ Navigation Shortcuts:
-      // - Cmd+Shift+A: Find Action (all keymaps!)
-      // - Cmd+O (IntelliJ Mac) / Ctrl+N (IntelliJ Win): Go to Class (or Open Folder on Welcome Screen!)
-      // - Cmd+Shift+O (IntelliJ Mac) / Ctrl+Shift+N (IntelliJ Win): Go to File
-      // - Cmd+Alt+O (IntelliJ Mac) / Ctrl+Alt+Shift+N (IntelliJ Win): Go to Symbol
-      if (mod && e.shiftKey && !e.altKey && k === 'a') { e.preventDefault(); openEverywhere('actions'); }
-      else if (mod && e.altKey && !e.shiftKey && k === 'o') { e.preventDefault(); openEverywhere('symbols'); }
-      else if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); openEverywhere('files'); }
-      else if (mod && !e.shiftKey && !e.altKey && k === 'o') {
-        e.preventDefault();
-        if (!workspaceRoot) openWorkspaceFolder();
-        else if (keymap === 'intellij-mac' || keymap === 'intellij-win') openEverywhere('classes');
-        else openWorkspaceFolder();
-      }
-      else if (mod && e.altKey && e.shiftKey && k === 'n') { e.preventDefault(); openEverywhere('symbols'); }
-      else if (mod && !e.shiftKey && !e.altKey && k === 'n' && keymap === 'intellij-win') {
-        e.preventDefault(); openEverywhere('classes');
-      }
-      else if (mod && e.shiftKey && !e.altKey && k === 'n') {
-        e.preventDefault();
-        if (keymap === 'intellij-win') openEverywhere('files');
-        else createScratch('sql');
-      }
-      else if (mod && e.shiftKey && k === 'p') { e.preventDefault(); openEverywhere('actions'); } // VS Code Command Palette
-      else if (mod && !e.shiftKey && !e.altKey && k === 'p') { e.preventDefault(); openEverywhere('files'); } // VS Code Quick Open
-      else if (mod && e.shiftKey && k === 'r') { e.preventDefault(); openEverywhere('files'); } // Eclipse Open Resource
-      else if (mod && e.shiftKey && k === 't') { e.preventDefault(); openEverywhere('symbols'); } // Eclipse Open Type
-      else if (mod && e.shiftKey && k === 'f') {
-        e.preventDefault();
-        if (keymap === 'eclipse') formatActiveFile();
-        else setLeftTool('search');
-      }
-      else if (mod && e.shiftKey && k === 'k') { e.preventDefault(); runQuickGitOp('push'); }
-      else if (mod && !e.shiftKey && k === 'e') { e.preventDefault(); setShowRecentFiles(true); }
-      else if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); setLeftTool('git'); }
-      else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); runQuickGitOp('pull'); }
-      else if (mod && !e.shiftKey && k === 'w') { e.preventDefault(); if (activeTabId) closeTab(activeTabId); }
-      else if (mod && e.key === ',') { e.preventDefault(); setSettingsSection(undefined); setShowSettings(true); }
-      else if ((mod && e.key === ';') || (e.ctrlKey && e.altKey && e.shiftKey && k === 's')) { e.preventDefault(); setSettingsSection('project-structure'); setShowSettings(true); }
-      else if (mod && !e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); goToLinePrompt(); }
-      else if (mod && !e.shiftKey && !e.altKey && k === 'g' && keymap === 'intellij-win') { e.preventDefault(); goToLinePrompt(); }
-      else if (e.key === '[' && !e.altKey && !e.shiftKey && ((isMac && e.metaKey) || (keymap === 'intellij-mac' && mod))) { e.preventDefault(); navigateBack(); }
-      else if (e.key === ']' && !e.altKey && !e.shiftKey && ((isMac && e.metaKey) || (keymap === 'intellij-mac' && mod))) { e.preventDefault(); navigateForward(); }
-      else if (mod && e.altKey && !e.shiftKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
-      else if (mod && e.altKey && !e.shiftKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
-      else if (!isMac && (keymap === 'vscode' || keymap === 'eclipse') && e.altKey && !mod && !e.shiftKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
-      else if (!isMac && (keymap === 'vscode' || keymap === 'eclipse') && e.altKey && !mod && !e.shiftKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
-      else if (mod && e.key === '`') { e.preventDefault(); setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); }
-      else if (mod && e.key === '\\') { e.preventDefault(); handleAction('toggle-split'); }
-      else if (e.altKey && e.key === '1') { e.preventDefault(); setLeftTool((c) => (c === 'project' ? null : 'project')); }
-      else if (e.altKey && e.key === '4') { e.preventDefault(); setRightTool((c) => (c === 'toolchain' ? null : 'toolchain')); }
-      else if (e.altKey && e.key === '6') { e.preventDefault(); setBottomTool((c) => (c === 'problems' ? null : 'problems')); }
-      else if (e.altKey && e.key === '7') { e.preventDefault(); setLeftTool((c) => (c === 'structure' ? null : 'structure')); }
-      else if (e.altKey && e.key === '9') { e.preventDefault(); setBottomTool((c) => (c === 'gitlog' ? null : 'gitlog')); }
-    };
+    // IntelliJ Terminal: Alt+F12
+    if (!mod && e.altKey && !e.shiftKey && e.key === 'F12') {
+      e.preventDefault();
+      setBottomTool((c) => (c === 'terminal' ? null : 'terminal'));
+      return;
+    }
+
+    // IntelliJ Reload All from Disk: Cmd+Alt+Y / Ctrl+Alt+Y
+    if (mod && e.altKey && !e.shiftKey && k === 'y') {
+      e.preventDefault();
+      handleAction('reload-from-disk');
+      return;
+    }
+
+    // IntelliJ Save All: Cmd+Alt+S (macOS) or Ctrl+S when no focus in Monaco
+    if (isMac && e.metaKey && e.altKey && !e.shiftKey && k === 's') {
+      e.preventDefault();
+      saveAllTabs();
+      return;
+    }
+
+    // IntelliJ Build Project: Cmd+F9 / Ctrl+F9
+    if (mod && !e.shiftKey && !e.altKey && e.key === 'F9') {
+      e.preventDefault();
+      if (workspaceRoot) triggerProjectCompile(undefined, false);
+      return;
+    }
+
+    // IntelliJ Settings: Ctrl+Alt+S (Windows/Linux/Mac)
+    if (e.ctrlKey && e.altKey && !e.shiftKey && k === 's') {
+      e.preventDefault();
+      setSettingsSection(undefined);
+      setShowSettings(true);
+      return;
+    }
+
+    // Toggle AI Hub: Cmd+Shift+I / Ctrl+Shift+I
+    if (mod && e.shiftKey && !e.altKey && k === 'i') {
+      e.preventDefault();
+      setRightTool((c) => (c === 'ai' ? null : 'ai'));
+      return;
+    }
+
+    // Quick New File: Cmd+Alt+N / Ctrl+Alt+N
+    if (mod && e.altKey && !e.shiftKey && k === 'n') {
+      e.preventDefault();
+      setLeftTool('project');
+      setNewItemSignal({ nonce: Date.now(), isDir: false });
+      return;
+    }
+
+    // IntelliJ VCS Operations Quick Popup: Ctrl+V (on macOS, where Cmd+V is paste) or Alt+` (all OS)
+    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'v') || (!mod && e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote'))) {
+      e.preventDefault();
+      setShowVcsPopup(true);
+      return;
+    }
+
+    // IntelliJ File Structure Popup: Cmd+F12 / Ctrl+F12
+    if (mod && !e.shiftKey && !e.altKey && e.key === 'F12') {
+      e.preventDefault();
+      setShowFileStructure(true);
+      return;
+    }
+
+    // IntelliJ Last Edit Location: Cmd+Shift+Backspace / Ctrl+Shift+Backspace
+    if (mod && e.shiftKey && !e.altKey && e.key === 'Backspace') {
+      e.preventDefault();
+      jumpToLastEdit();
+      return;
+    }
+
+    // IntelliJ Select Opened File in Project Tree: Alt+F1
+    if (!mod && e.altKey && !e.shiftKey && e.key === 'F1') {
+      e.preventDefault();
+      setLeftTool('project');
+      setLocateTreeSignal((n) => n + 1);
+      return;
+    }
+
+    if (mod && e.shiftKey && !e.altKey && k === 'a') { e.preventDefault(); openEverywhere('actions'); }
+    else if (mod && e.altKey && !e.shiftKey && k === 'o') { e.preventDefault(); openEverywhere('symbols'); }
+    else if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); openEverywhere('files'); }
+    else if (mod && !e.shiftKey && !e.altKey && k === 'o') {
+      e.preventDefault();
+      if (!workspaceRoot) openWorkspaceFolder();
+      else if (keymap === 'intellij-mac' || keymap === 'intellij-win') openEverywhere('classes');
+      else openWorkspaceFolder();
+    }
+    else if (mod && e.altKey && e.shiftKey && k === 'n') { e.preventDefault(); openEverywhere('symbols'); }
+    else if (mod && !e.shiftKey && !e.altKey && k === 'n' && keymap === 'intellij-win') {
+      e.preventDefault(); openEverywhere('classes');
+    }
+    else if (mod && e.shiftKey && !e.altKey && k === 'n') {
+      e.preventDefault();
+      if (keymap === 'intellij-win') openEverywhere('files');
+      else createScratch('sql');
+    }
+    else if (mod && e.shiftKey && k === 'p') { e.preventDefault(); openEverywhere('actions'); }
+    else if (mod && !e.shiftKey && !e.altKey && k === 'p') { e.preventDefault(); openEverywhere('files'); }
+    else if (mod && e.shiftKey && k === 'r') {
+      e.preventDefault();
+      if (keymap === 'eclipse') openEverywhere('files');
+      else handleAction('replace-in-files');
+    }
+    else if (mod && e.shiftKey && k === 't') {
+      e.preventDefault();
+      if (keymap === 'eclipse') openEverywhere('symbols');
+      else goToTestOrSubject();
+    }
+    else if (mod && e.shiftKey && k === 'f') {
+      e.preventDefault();
+      if (keymap === 'eclipse') formatActiveFile();
+      else handleAction('global-search');
+    }
+    else if (mod && e.shiftKey && k === 'k') { e.preventDefault(); runQuickGitOp('push'); }
+    else if (mod && e.shiftKey && k === 'w') { e.preventDefault(); closeAllTabs(); }
+    else if (mod && !e.shiftKey && k === 'e') { e.preventDefault(); setShowRecentFiles(true); }
+    else if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); setLeftTool('git'); }
+    else if (mod && !e.shiftKey && k === '0') { e.preventDefault(); setLeftTool((c) => (c === 'git' ? null : 'git')); }
+    else if (mod && !e.shiftKey && k === '1') { e.preventDefault(); setLeftTool((c) => (c === 'project' ? null : 'project')); }
+    else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); runQuickGitOp('pull'); }
+    else if (mod && !e.shiftKey && k === 'w') { e.preventDefault(); if (activeTabId) closeTab(activeTabId); }
+    else if (mod && e.key === ',') { e.preventDefault(); setSettingsSection(undefined); setShowSettings(true); }
+    else if ((mod && e.key === ';') || (e.ctrlKey && e.altKey && e.shiftKey && k === 's')) { e.preventDefault(); setSettingsSection('project-structure'); setShowSettings(true); }
+    else if (mod && !e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); goToLinePrompt(); }
+    else if (mod && !e.shiftKey && !e.altKey && k === 'g' && keymap === 'intellij-win') { e.preventDefault(); goToLinePrompt(); }
+    else if (e.key === '[' && !e.altKey && !e.shiftKey && ((isMac && e.metaKey) || (keymap === 'intellij-mac' && mod))) { e.preventDefault(); navigateBack(); }
+    else if (e.key === ']' && !e.altKey && !e.shiftKey && ((isMac && e.metaKey) || (keymap === 'intellij-mac' && mod))) { e.preventDefault(); navigateForward(); }
+    else if (mod && e.altKey && !e.shiftKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
+    else if (mod && e.altKey && !e.shiftKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
+    else if (!isMac && (keymap === 'vscode' || keymap === 'eclipse') && e.altKey && !mod && !e.shiftKey && e.key === 'ArrowLeft') { e.preventDefault(); navigateBack(); }
+    else if (!isMac && (keymap === 'vscode' || keymap === 'eclipse') && e.altKey && !mod && !e.shiftKey && e.key === 'ArrowRight') { e.preventDefault(); navigateForward(); }
+    else if (mod && e.key === '`') { e.preventDefault(); setBottomTool((c) => (c === 'terminal' ? null : 'terminal')); }
+    else if (mod && e.key === '\\') { e.preventDefault(); handleAction('toggle-split'); }
+    else if (e.altKey && e.key === '1') { e.preventDefault(); setLeftTool((c) => (c === 'project' ? null : 'project')); }
+    else if (e.altKey && e.key === '4') { e.preventDefault(); setRightTool((c) => (c === 'toolchain' ? null : 'toolchain')); }
+    else if (e.altKey && e.key === '6') { e.preventDefault(); setBottomTool((c) => (c === 'problems' ? null : 'problems')); }
+    else if (e.altKey && e.key === '7') { e.preventDefault(); setLeftTool((c) => (c === 'structure' ? null : 'structure')); }
+    else if (e.altKey && e.key === '9') { e.preventDefault(); setBottomTool((c) => (c === 'gitlog' ? null : 'gitlog')); }
+  };
+
+  const navMouseRef = useRef({ navigateBack, navigateForward });
+  navMouseRef.current = { navigateBack, navigateForward };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => globalKeyDownRef.current(e);
     const onMouseUp = (e: MouseEvent) => {
       if (e.button === 3) {
         e.preventDefault();
-        navigateBack();
+        navMouseRef.current.navigateBack();
       } else if (e.button === 4) {
         e.preventDefault();
-        navigateForward();
+        navMouseRef.current.navigateForward();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -2630,33 +3370,48 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mouseup', onMouseUp);
     };
-  }, [
-    activeTabId, splitTabId, navIdx, navHistory, keymap, activeTab?.content, lastEditLoc, workspaceRoot,
-    openPopover, tabCtxMenu, showUpdateModal, showFeatureMatrix, visualAiReview.open, compareBranchTarget, conflictModal.open,
-    showMigrate, showHistory, runConfigModal.open, showSettings, showGitClone, showNewProject, showVcsPopup,
-    symbolPicker.open, showFileStructure, renameTarget, showRecentFiles, showEverywhere,
-  ]);
+  }, []);
 
   useEffect(() => {
     if (!window.jetlite?.onMenuAction) return;
-    return window.jetlite.onMenuAction((act) => handleAction(act));
-  }, [activeTabId, splitTabId, workspaceRoot, lastEditLoc]);
+    return window.jetlite.onMenuAction((act) => handleActionRef.current(act));
+  }, []);
+
+  useEffect(() => {
+    if (!window.jetlite?.onOpenPath) return;
+    return window.jetlite.onOpenPath((targetPath) => openWorkspaceOrFileRef.current(targetPath));
+  }, []);
 
   const startResize = (dir: 'left' | 'right' | 'bottom', e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startY = e.clientY;
     const initL = leftWidth, initR = rightWidth, initB = bottomHeight;
+    let rafId = 0;
+    let latestX = startX;
+    let latestY = startY;
     setResizingSide(dir);
+    document.body.classList.add('is-resizing');
     document.body.style.userSelect = 'none';
     document.body.style.cursor = dir === 'bottom' ? 'row-resize' : 'col-resize';
+    const applyFrame = () => {
+      rafId = 0;
+      if (dir === 'left') setLeftWidth(Math.max(200, Math.min(540, initL + (latestX - startX))));
+      if (dir === 'right') setRightWidth(Math.max(260, Math.min(640, initR - (latestX - startX))));
+      if (dir === 'bottom') setBottomHeight(Math.max(130, Math.min(540, initB - (latestY - startY))));
+    };
     const onMove = (ev: MouseEvent) => {
-      if (dir === 'left') setLeftWidth(Math.max(200, Math.min(540, initL + (ev.clientX - startX))));
-      if (dir === 'right') setRightWidth(Math.max(260, Math.min(640, initR - (ev.clientX - startX))));
-      if (dir === 'bottom') setBottomHeight(Math.max(130, Math.min(540, initB - (ev.clientY - startY))));
+      latestX = ev.clientX;
+      latestY = ev.clientY;
+      if (!rafId) rafId = requestAnimationFrame(applyFrame);
     };
     const onUp = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       setResizingSide(null);
+      document.body.classList.remove('is-resizing');
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
       window.removeEventListener('mousemove', onMove);
@@ -2706,6 +3461,10 @@ export const App: React.FC = () => {
     );
   };
 
+  const activeFileBookmarks = useMemo(
+    () => (activeTab?.kind === 'file' && activeTab.path ? bookmarks.filter((b) => b.path === activeTab.path).map((b) => b.line) : []),
+    [bookmarks, activeTab?.path],
+  );
   const gitChangedCount = (gitStatus?.workspaceFiles?.length || gitStatus?.files?.length || 0);
   const projectInitials = workspaceName.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || 'JL';
   const activePyEnv = pythonInfo?.environments?.find((e: any) => e.path === activePython);
@@ -3571,7 +4330,8 @@ export const App: React.FC = () => {
                 <ProjectTreePanel
                   workspaceRoot={workspaceRoot}
                   defaultProjectsDir={defaultProjectsDir}
-                  activePath={activeTab?.path}
+                  activePath={locatePathOverride || activeTab?.path}
+                  activePython={activePython}
                   scopeFileColors={appState?.scopeFileColors !== false}
                   roleRules={resolvedRoleRules}
                   locateSignal={locateTreeSignal}
@@ -3584,6 +4344,13 @@ export const App: React.FC = () => {
                   projectModel={projectModel}
                   compileStatus={compileStatus}
                   onCompileProject={(mod) => triggerProjectCompile(mod, false)}
+                  onReloadIdea={reloadIdeaProject}
+                  onOpenSettings={(sec) => {
+                    setSettingsSection(sec);
+                    setShowSettings(true);
+                  }}
+                  onPathRenamed={handleTreePathRenamed}
+                  onPathDeleted={handleTreePathDeleted}
                   onSelectGitRepo={selectGitRepo}
                   onInitGitInDir={initGitInDir}
                   onGitAction={handleGitTreeAction}
@@ -3638,14 +4405,26 @@ export const App: React.FC = () => {
                   }}
                   onReformatFile={async (p) => {
                     try {
-                      const f = await api<{ content: string; language: string }>(`/api/fs/read?path=${encodeURIComponent(p)}`);
-                      const res = await api<{ formatted: string }>('/api/fs/format', {
+                      const f = await api<{ content: string; language: string; encoding?: string }>(`/api/fs/read?path=${encodeURIComponent(p)}`);
+                      const res = await api<{ content?: string; formatted?: string }>('/api/fs/format', {
                         method: 'POST',
                         body: JSON.stringify({ path: p, content: f.content, language: f.language }),
                       });
-                      if (res?.formatted !== undefined && res.formatted !== f.content) {
-                        await api('/api/fs/write', { method: 'POST', body: JSON.stringify({ path: p, content: res.formatted }) });
+                      const formatted = res?.content ?? res?.formatted;
+                      if (formatted !== undefined && formatted !== f.content) {
+                        await api('/api/fs/write', {
+                          method: 'POST',
+                          body: JSON.stringify({ path: p, content: formatted, encoding: f.encoding }),
+                        });
+                        setTabs((prev) =>
+                          prev.map((t) =>
+                            t.kind === 'file' && t.path === p
+                              ? { ...t, content: formatted, savedContent: formatted, dirty: false }
+                              : t
+                          )
+                        );
                         await openFile(p);
+                        refreshGit();
                         showToast(`✓ 已格式化: ${p.split(/[\\/]/).pop()}`);
                       } else {
                         showToast('代码已符合格式规范');
@@ -3691,7 +4470,7 @@ export const App: React.FC = () => {
                   onOpenGitClone={() => setShowGitClone(true)}
                   onWorkspaceOpened={async () => {
                     await refreshWorkspace();
-                    await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
+                    await Promise.all([refreshGit(), refreshToolchains(), refreshDefaultDB(), refreshProjectModel(true)]);
                   }}
                   onCreateScratch={(ext) => createScratch(ext || 'sql')}
                   onNotify={(msg) => showToast(msg)}
@@ -3755,7 +4534,14 @@ export const App: React.FC = () => {
               )}
               {leftTool === 'search' && (
                 <Suspense fallback={null}>
-                  <GlobalSearchPanel onOpenFile={(p, l) => openFile(p, l)} initialScope={grepScope} />
+                  <GlobalSearchPanel
+                    onOpenFile={(p, l) => openFile(p, l)}
+                    initialScope={grepScope}
+                    onFilesModified={() => {
+                      syncOpenTabsWithDisk(undefined, true);
+                      refreshGit();
+                    }}
+                  />
                 </Suspense>
               )}
               {leftTool === 'structure' && (
@@ -3844,6 +4630,7 @@ export const App: React.FC = () => {
                     onOpenFolder={(dir) => openWorkspaceFolder(dir)}
                     onOpenMigrate={(t) => openMigrate(t || 'auto')}
                     onMigrated={handleMigrated}
+                    onReloadIdea={reloadIdeaProject}
                     onPluginsChanged={() => refreshInstalledPlugins()}
                     onOpenPluginToolWindow={(pluginId) => {
                       refreshInstalledPlugins();
@@ -4149,6 +4936,10 @@ export const App: React.FC = () => {
                   {(activeTab.relPath || activeTab.title).replace(/\\/g, '/').split('/').map((seg, idx, arr) => {
                     const isFile = idx === arr.length - 1;
                     const segRel = arr.slice(0, idx + 1).join('/');
+                    const sep = workspaceRoot.includes('\\') ? '\\' : '/';
+                    const segAbsPath = isFile
+                      ? (activeTab.path || '')
+                      : (workspaceRoot ? `${workspaceRoot.replace(/[\\/]+$/, '')}${sep}${segRel.replace(/\//g, sep)}` : segRel);
                     return (
                       <React.Fragment key={idx}>
                         <span
@@ -4159,6 +4950,8 @@ export const App: React.FC = () => {
                             if (isFile) {
                               setShowFileStructure(true);
                             } else {
+                              setLocatePathOverride(segAbsPath);
+                              setTimeout(() => setLocatePathOverride((cur) => (cur === segAbsPath ? '' : cur)), 500);
                               setLeftTool('project');
                               setLocateTreeSignal((n) => n + 1);
                             }
@@ -4169,7 +4962,7 @@ export const App: React.FC = () => {
                             setBreadcrumbCtxMenu({
                               x: Math.max(8, Math.min(e.clientX, window.innerWidth - 230)),
                               y: Math.max(8, Math.min(e.clientY, window.innerHeight - 190)),
-                              path: activeTab.path || '',
+                              path: segAbsPath,
                               relPath: segRel,
                               seg,
                             });
@@ -4192,7 +4985,16 @@ export const App: React.FC = () => {
                     <div className="ctx-item" onClick={() => { navigator.clipboard?.writeText(breadcrumbCtxMenu.relPath).catch(() => {}); setBreadcrumbCtxMenu(null); showToast('已复制路径'); }}>
                       <span>Copy Path ({breadcrumbCtxMenu.seg})</span>
                     </div>
-                    <div className="ctx-item" onClick={() => { setBreadcrumbCtxMenu(null); setLeftTool('project'); setLocateTreeSignal((n) => n + 1); }}>
+                    <div className="ctx-item" onClick={() => {
+                      const targetP = breadcrumbCtxMenu.path;
+                      setBreadcrumbCtxMenu(null);
+                      if (targetP) {
+                        setLocatePathOverride(targetP);
+                        setTimeout(() => setLocatePathOverride((cur) => (cur === targetP ? '' : cur)), 500);
+                      }
+                      setLeftTool('project');
+                      setLocateTreeSignal((n) => n + 1);
+                    }}>
                       <span>Select in Project View</span>
                     </div>
                     <div className="ctx-item" onClick={() => { setBreadcrumbCtxMenu(null); setShowFileStructure(true); }}>
@@ -4229,7 +5031,7 @@ export const App: React.FC = () => {
                         className="btn btn-ghost btn-sm"
                         style={{ color: 'var(--green-bright)', padding: '2px 6px' }}
                         title="Execute IntelliJ .http Request"
-                        onClick={sendActiveHttpFile}
+                        onClick={() => sendActiveHttpFile()}
                       >
                         <Send size={11} /> Send HTTP
                       </button>
@@ -4751,10 +5553,11 @@ export const App: React.FC = () => {
                             jumpLine={activeTab.jumpLine}
                             jumpCol={activeTab.jumpCol}
                             jumpNonce={activeTab.jumpNonce}
+                            bookmarkedLines={activeFileBookmarks}
                             blameLines={blameLines}
                             showBlame={showBlame}
                             diagnostics={diagnostics}
-                            onScrollChange={(frac) => setEditorScrollFrac(frac)}
+                            onScrollChange={showPreviewPane ? setEditorScrollFrac : undefined}
                             onFormat={formatActiveFile}
                             onCompareClipboard={compareActiveWithClipboard}
                             onToggleBlame={() => setShowBlame((v) => !v)}
@@ -4803,8 +5606,9 @@ export const App: React.FC = () => {
                               setAppState((p: any) => ({ ...(p || {}), minimap: nextMm }));
                               await api('/api/workspace/state', { method: 'POST', body: JSON.stringify({ minimap: nextMm }) }).catch(() => {});
                             }}
-                            onSendToJoyCode={async () => {
+                            onSendToJoyCode={async (prompt) => {
                               await handleActivateJoyCode();
+                              if (prompt) setJoyCodePendingPrompt({ text: prompt, nonce: Date.now() });
                             }}
                             onToast={showToast}
                             onGoToDefinition={handleGoToDefinition}
@@ -4822,7 +5626,10 @@ export const App: React.FC = () => {
                               setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, content: val, dirty: val !== t.savedContent } : t)));
                             }}
                             onSave={() => saveTab(activeTab.id)}
-                            onCursorChange={(line, col, sel) => { setCursor({ line, col }); setSelectedCode(sel); }}
+                            onCursorChange={(line, col, sel) => {
+                              setCursor((prev) => (prev.line === line && prev.col === col ? prev : { line, col }));
+                              setSelectedCode((prev) => (prev === sel ? prev : sel));
+                            }}
                             onAIAction={(action, code) => {
                               setRightTool('ai');
                               setPendingAI({
@@ -5574,6 +6381,7 @@ export const App: React.FC = () => {
                       activeTheme={theme}
                       activeTab={activeTab}
                       selectedText={selectedCode}
+                      pendingPrompt={joyCodePendingPrompt}
                       onOpenDiff={(chg) => {
                         openDiffTab({
                           id: `diff:plugin:${chg.id}`,
@@ -5659,6 +6467,16 @@ export const App: React.FC = () => {
       {/* ==================== AUTHENTIC INTELLIJ / PYCHARM STATUS BAR ==================== */}
       <div className="ide-statusbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {gitStatus?.isRepo && (
+            <span
+              className="status-pill"
+              data-testid="status-git-branch-pill"
+              onClick={() => setShowVcsPopup(true)}
+              title="Git Branch & VCS Operations Popup (Alt+`)"
+            >
+              <GitBranch size={11} color="var(--cyan)" /> {gitStatus.branch || 'HEAD'}
+            </span>
+          )}
           <span className="status-pill" onClick={() => setShowRecentFiles(true)} title="Recent Files & Tool Windows (⌘E)">
             <Clock size={11} /> Recent (⌘E)
           </span>
@@ -5683,8 +6501,9 @@ export const App: React.FC = () => {
             return (
               <span
                 className="status-pill"
+                data-testid="status-ide-formats-pill"
                 onClick={() => { setPluginsTab('plugins'); setLeftTool('plugins'); }}
-                title={`Detected IDE formats: ${formats.join(', ')}`}
+                title={`Detected IDE formats: ${formats.join(', ')} (点击查看或同步 .idea 配置)`}
               >
                 {formats.join(' · ')}
               </span>
@@ -5698,12 +6517,157 @@ export const App: React.FC = () => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          {activeTab?.kind === 'file' && (
+          {activeTab?.kind === 'file' && !activeTab.isBinary && (
             <>
-              <span className="status-pill mono" onClick={goToLinePrompt} title="Go to Line (⌘L)">{cursor.line}:{cursor.col}</span>
-              <span>{activeTab.eol || 'LF'}</span>
-              <span>UTF-8</span>
-              <span>Spaces: {tabSize}</span>
+              <span className="status-pill mono" data-testid="status-line-col-pill" onClick={goToLinePrompt} title="Go to Line:Column (⌘L)">
+                {cursor.line}:{cursor.col}
+              </span>
+
+              {/* Interactive Line Separator (LF / CRLF) Switcher */}
+              <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                <span
+                  className="status-pill mono"
+                  data-testid="status-eol-pill"
+                  onClick={() => setStatusPopover((cur) => (cur === 'eol' ? null : 'eol'))}
+                  title="Line Separator (点击切换 LF / CRLF)"
+                >
+                  {activeTab.eol || 'LF'}
+                </span>
+                {statusPopover === 'eol' && (
+                  <div
+                    className="context-menu"
+                    data-testid="status-eol-popover"
+                    style={{ position: 'fixed', right: 320, bottom: 28, minWidth: 185, zIndex: 920 }}
+                  >
+                    <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border)' }}>
+                      Line Separator
+                    </div>
+                    {(['LF', 'CRLF'] as const).map((eolOpt) => (
+                      <div
+                        key={eolOpt}
+                        className="ctx-item"
+                        data-testid={`status-eol-${eolOpt}`}
+                        onClick={() => {
+                          setStatusPopover(null);
+                          changeActiveFileEol(eolOpt);
+                        }}
+                      >
+                        <span>{(activeTab.eol || 'LF') === eolOpt ? '✓ ' : ''}{eolOpt}</span>
+                        <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                          {eolOpt === 'LF' ? 'Unix / macOS (\\n)' : 'Windows (\\r\\n)'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Interactive File Encoding Switcher (UTF-8 / GBK / GB18030 / UTF-16 / ISO-8859-1) */}
+              <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                <span
+                  className="status-pill mono"
+                  data-testid="status-encoding-pill"
+                  onClick={() => setStatusPopover((cur) => (cur === 'encoding' ? null : 'encoding'))}
+                  title="File Encoding (兼容 .idea/encodings.xml · 点击重新加载或转换编码)"
+                >
+                  {activeTab.encoding || 'UTF-8'}
+                </span>
+                {statusPopover === 'encoding' && (
+                  <div
+                    className="context-menu"
+                    data-testid="status-encoding-popover"
+                    style={{ position: 'fixed', right: 240, bottom: 28, minWidth: 235, zIndex: 920 }}
+                  >
+                    <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border)' }}>
+                      File Encoding ({activeTab.encoding || 'UTF-8'})
+                    </div>
+                    {['UTF-8', 'UTF-8-BOM', 'GBK', 'GB18030', 'UTF-16LE', 'UTF-16BE', 'ISO-8859-1'].map((enc) => (
+                      <div key={enc} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '3px 8px', gap: 6, fontSize: 11.5 }}>
+                        <span className="mono" style={{ fontWeight: (activeTab.encoding || 'UTF-8') === enc ? 700 : 400, color: (activeTab.encoding || 'UTF-8') === enc ? 'var(--accent-text)' : 'var(--text-primary)' }}>
+                          {(activeTab.encoding || 'UTF-8') === enc ? '✓ ' : ''}{enc}
+                        </span>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            data-testid={`encoding-reload-${enc}`}
+                            style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
+                            onClick={() => { setStatusPopover(null); changeActiveFileEncoding(enc, 'reload'); }}
+                          >
+                            Reload
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            data-testid={`encoding-convert-${enc}`}
+                            style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
+                            onClick={() => { setStatusPopover(null); changeActiveFileEncoding(enc, 'convert'); }}
+                          >
+                            Convert
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Interactive Indentation Switcher (Spaces / Tabs & Tab Size) */}
+              <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                <span
+                  className="status-pill mono"
+                  data-testid="status-indent-pill"
+                  onClick={() => setStatusPopover((cur) => (cur === 'indent' ? null : 'indent'))}
+                  title="Indentation (兼容 .idea/codeStyles & .editorconfig · 点击切换 Spaces/Tabs)"
+                >
+                  {appState?.insertSpaces === false ? `Tabs: ${tabSize}` : `Spaces: ${tabSize}`}
+                </span>
+                {statusPopover === 'indent' && (
+                  <div
+                    className="context-menu"
+                    data-testid="status-indent-popover"
+                    style={{ position: 'fixed', right: 180, bottom: 28, minWidth: 205, zIndex: 920 }}
+                  >
+                    <div style={{ padding: '4px 10px', fontSize: 10.5, fontWeight: 700, color: 'var(--text-secondary)', borderBottom: '1px solid var(--border)' }}>
+                      Indent &amp; Tab Width
+                    </div>
+                    {[2, 4, 8].map((sz) => (
+                      <div
+                        key={`sp-${sz}`}
+                        className="ctx-item"
+                        data-testid={`status-indent-spaces-${sz}`}
+                        onClick={async () => {
+                          setStatusPopover(null);
+                          setTabSize(sz);
+                          await updateHighlightConfig({ tabSize: sz, insertSpaces: true });
+                        }}
+                      >
+                        <span>{appState?.insertSpaces !== false && tabSize === sz ? '✓ ' : ''}Indent Using Spaces: {sz}</span>
+                      </div>
+                    ))}
+                    <div className="ctx-sep" />
+                    {[2, 4, 8].map((sz) => (
+                      <div
+                        key={`tab-${sz}`}
+                        className="ctx-item"
+                        data-testid={`status-indent-tabs-${sz}`}
+                        onClick={async () => {
+                          setStatusPopover(null);
+                          setTabSize(sz);
+                          await updateHighlightConfig({ tabSize: sz, insertSpaces: false });
+                        }}
+                      >
+                        <span>{appState?.insertSpaces === false && tabSize === sz ? '✓ ' : ''}Indent Using Tabs: {sz}</span>
+                      </div>
+                    ))}
+                    <div className="ctx-sep" />
+                    <div className="ctx-item" onClick={() => { setStatusPopover(null); setSettingsSection('code-style'); setShowSettings(true); }}>
+                      <span>Configure Code Style...</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <span style={{ textTransform: 'uppercase', fontWeight: 500 }}>{activeTab.language}</span>
             </>
           )}
@@ -5846,6 +6810,7 @@ export const App: React.FC = () => {
           <RenameSymbolModal
             open={renameTarget !== null}
             initialWord={renameTarget || ''}
+            onFlushDirty={flushDirtyTabsForGit}
             onClose={() => setRenameTarget(null)}
             onApplied={async (rep: RenameReport) => {
               await reloadModifiedTabs(rep.changes.map((c) => c.path));
@@ -5911,6 +6876,46 @@ export const App: React.FC = () => {
             }}
           />
         )}
+        {showSwitcher && (
+          <SwitcherPopupModal
+            open={showSwitcher}
+            tabs={tabs.map((t) => ({ id: t.id, title: t.title, path: t.relPath || t.path, dirty: t.dirty }))}
+            activeTabId={activeTabId}
+            onSelectTab={(tid) => setActiveTabId(tid)}
+            onTriggerTool={(actionId) => handleAction(actionId)}
+            onClose={() => setShowSwitcher(false)}
+          />
+        )}
+        {showRefactorThis && (
+          <RefactorThisModal
+            open={showRefactorThis}
+            symbolWord={wordAtCursor()}
+            onAction={(actionId) => handleAction(actionId)}
+            onClose={() => setShowRefactorThis(false)}
+          />
+        )}
+        {quickDefModal.open && (
+          <QuickDefinitionModal
+            open={quickDefModal.open}
+            symbolName={quickDefModal.symbolName}
+            filePath={quickDefModal.filePath}
+            relPath={quickDefModal.relPath}
+            line={quickDefModal.line}
+            snippet={quickDefModal.snippet}
+            onOpenInEditor={() => openFile(quickDefModal.filePath, quickDefModal.line, false, false, undefined, quickDefModal.column)}
+            onClose={() => setQuickDefModal((p) => ({ ...p, open: false }))}
+          />
+        )}
+        {showAboutModal && (
+          <AboutMasterbrainModal
+            open={showAboutModal}
+            version={updateStatus?.localVersion || '2.0.0'}
+            workspaceRoot={workspaceRoot}
+            memoryMB={Math.round((metrics.coreMB + metrics.electronMB) * 10) / 10}
+            onCheckUpdates={() => setShowUpdateModal(true)}
+            onClose={() => setShowAboutModal(false)}
+          />
+        )}
         {showNewProject && (
           <NewProjectModal
             open={showNewProject}
@@ -5921,7 +6926,7 @@ export const App: React.FC = () => {
               setActiveTabId('');
               setSplitTabId('');
               await refreshWorkspace();
-              await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
+              await Promise.all([refreshGit(), refreshToolchains(), refreshDefaultDB(), refreshProjectModel(true)]);
               setLeftTool('project');
               if (res.entryFile) {
                 await openFile(res.entryFile);
@@ -5942,7 +6947,7 @@ export const App: React.FC = () => {
               setSplitTabId('');
               await api('/api/workspace/open', { method: 'POST', body: JSON.stringify({ path: targetDir }) });
               await refreshWorkspace();
-              await Promise.all([refreshGit(), refreshToolchains(), refreshProjectModel(true)]);
+              await Promise.all([refreshGit(), refreshToolchains(), refreshDefaultDB(), refreshProjectModel(true)]);
               setLeftTool('project');
               const repoName = targetDir.split(/[\\/]/).pop() || targetDir;
               showToast(`✓ 已打开 Git 工程 ${repoName} (${action})`);
@@ -6032,7 +7037,7 @@ export const App: React.FC = () => {
               setRunConfigs(nextConfigs);
               if (activeCfgId) setSelectedRunId(activeCfgId);
               if (runNow) {
-                runCommand(runNow.name, runNow.command, runNow.args || [], runNow.cwd || workspaceRoot);
+                runCommand(runNow.name, runNow.command, runNow.args || [], runNow.cwd || workspaceRoot, runNow.env);
               } else {
                 showToast('✓ 运行配置已保存');
               }

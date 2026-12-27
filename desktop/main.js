@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, powerMonitor, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, powerMonitor, screen, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -21,16 +21,22 @@ const sessionToken = crypto.randomBytes(24).toString('hex');
 // Default native OS chrome to dark mode immediately (eliminates white flash / white Win32 chrome)
 nativeTheme.themeSource = 'dark';
 
-// ==================== ULTRA-LOW MEMORY (<100MB) & LONG-IDLE RESILIENT CHROMIUM ARCHITECTURE ====================
-// 1. Keep cold-boot V8 compact (~84MB) while giving long-running 24h+ sessions a safe 512MB heap ceiling
-//    (V8 only commits pages as used — prevents overnight OOM white-screen crashes when Monaco/XTerm stay open!)
+if (process.env.MASTERBRAIN_CONFIG_DIR) {
+  try {
+    const isolatedUserData = path.join(process.env.MASTERBRAIN_CONFIG_DIR, 'electron-userdata');
+    fs.mkdirSync(isolatedUserData, { recursive: true });
+    app.setPath('userData', isolatedUserData);
+  } catch {}
+}
+
+// ==================== ULTRA-LOW MEMORY (<100MB) & HIGH-FPS JIT CHROMIUM ARCHITECTURE ====================
+// 1. Keep cold-boot V8 compact (<90MB) while enabling Sparkplug baseline JIT and a 4MB young-gen nursery
+//    so typing, scrolling, and Monaco tokenization run at 120fps without minor-GC thrashing.
 app.commandLine.appendSwitch(
   'js-flags',
-  '--max-old-space-size=512 --max-semi-space-size=1 --optimize-for-size --no-sparkplug --expose-gc'
+  '--max-old-space-size=512 --max-semi-space-size=4 --expose-gc'
 );
 // 2. Keep process count tight while preserving native out-of-process Metal/D3D GPU recovery on macOS & Windows.
-//    NOTE: Never enable in-process-gpu or enable-low-end-device-mode on macOS/Windows — both are known to cause
-//    permanent solid-white BrowserWindow framebuffers after overnight display sleep / lid-close / App Nap!
 app.commandLine.appendSwitch('renderer-process-limit', '1');
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('in-process-gpu');
@@ -62,10 +68,10 @@ app.commandLine.appendSwitch(
     'CalculateNativeWinOcclusion',
   ].join(',')
 );
-// 3. Tight disk, media & shader caches (local loopback server needs minimal cache)
-app.commandLine.appendSwitch('disk-cache-size', '4194304');
+// 3. Tight disk & media caches; dual raster threads on Windows/macOS for butter-smooth scrolling
+app.commandLine.appendSwitch('disk-cache-size', '8388608');
 app.commandLine.appendSwitch('media-cache-size', '1048576');
-app.commandLine.appendSwitch('num-raster-threads', '1');
+app.commandLine.appendSwitch('num-raster-threads', process.platform === 'linux' ? '1' : '2');
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('enable-low-end-device-mode');
 }
@@ -127,14 +133,16 @@ function buildAugmentedEnv() {
   } else {
     try {
       const userShell = env.SHELL && fs.existsSync(env.SHELL) ? env.SHELL : (fs.existsSync('/bin/zsh') ? '/bin/zsh' : '/bin/bash');
-      const shellPath = execFileSync(userShell, ['-ilc', 'printf "%s" "$PATH"'], {
-        timeout: 2200,
+      const rawOut = execFileSync(userShell, ['-lc', 'printf "__MB_P__%s__MB_E__" "$PATH"'], {
+        timeout: 900,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
+      });
+      const m = rawOut.match(/__MB_P__([\s\S]*?)__MB_E__/);
+      const shellPath = (m ? m[1] : rawOut).trim();
       if (shellPath) {
         for (const seg of shellPath.split(':')) {
-          if (seg && seg.startsWith('/')) extras.push(seg);
+          if (seg && seg.startsWith('/') && !seg.includes('\n')) extras.push(seg);
         }
       }
     } catch {}
@@ -290,6 +298,7 @@ function startCoreBackend(initialWorkspace, preferredPort = 0) {
           settled = true;
           clearTimeout(timeout);
           corePort = msg.port;
+          try { rl.close(); } catch {}
           resolve(msg.port);
         }
       } catch {}
@@ -308,6 +317,7 @@ function startCoreBackend(initialWorkspace, preferredPort = 0) {
     });
 
     proc.on('exit', (code, signal) => {
+      try { rl.close(); } catch {}
       if (!settled) {
         settled = true;
         clearTimeout(timeout);
@@ -453,15 +463,16 @@ async function verifyWindowHealthy(trigger = 'manual', force = false) {
 
 function terminateCore() {
   if (!coreProc || coreProc.killed) return;
+  const pid = coreProc.pid;
   try {
-    if (process.platform === 'win32' && coreProc.pid) {
-      execFileSync('taskkill', ['/PID', String(coreProc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    if (process.platform === 'win32' && pid) {
+      execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
     } else {
       coreProc.kill('SIGTERM');
     }
   } catch {
     try {
-      coreProc.kill();
+      coreProc.kill('SIGKILL');
     } catch {}
   }
 }
@@ -484,7 +495,7 @@ function buildAppMenu() {
     {
       label: app.name,
       submenu: [
-        { role: 'about' },
+        { label: 'About MASTERBRAIN', click: () => sendMenuAction('about-masterbrain') },
         { label: 'Check for Updates... (检查更新与无感升级)', click: () => sendMenuAction('check-updates') },
         { type: 'separator' },
         { label: 'Settings... (偏好设置)', accelerator: 'CmdOrCtrl+,', click: () => sendMenuAction('open-settings') },
@@ -503,24 +514,25 @@ function buildAppMenu() {
     {
       label: 'File',
       submenu: [
-        { label: 'New Project...', accelerator: 'CmdOrCtrl+Shift+N', click: () => sendMenuAction('new-project') },
+        { label: 'New Project...', click: () => sendMenuAction('new-project') },
         { label: 'New File...', accelerator: 'CmdOrCtrl+Alt+N', click: () => sendMenuAction('new-file') },
         { label: 'New Directory...', click: () => sendMenuAction('new-folder') },
         { type: 'separator' },
-        { label: 'Open Project Folder...', accelerator: 'CmdOrCtrl+Alt+O', click: () => sendMenuAction('open-folder') },
+        { label: 'Open Project Folder...', click: () => sendMenuAction('open-folder') },
         { label: 'Get from Version Control...', click: () => sendMenuAction('git-clone') },
+        { label: 'Reload All from Disk', accelerator: 'CmdOrCtrl+Alt+Y', click: () => sendMenuAction('reload-from-disk') },
         { label: 'Close Project', click: () => sendMenuAction('close-project') },
         { type: 'separator' },
-        { label: 'Settings...', accelerator: 'CmdOrCtrl+Alt+S', click: () => sendMenuAction('open-settings') },
+        { label: 'Settings...', accelerator: 'Ctrl+Alt+S', click: () => sendMenuAction('open-settings') },
         { label: 'Project Structure...', accelerator: 'CmdOrCtrl+;', click: () => sendMenuAction('open-project-structure') },
         { label: 'Manage IDE Settings · Import...', click: () => sendMenuAction('open-migrate') },
         { type: 'separator' },
         { label: 'New Scratch File (SQL)', click: () => sendMenuAction('new-scratch-sql') },
         { label: 'New Scratch File (.http)', click: () => sendMenuAction('new-scratch-http') },
         { type: 'separator' },
-        { label: 'Save File', accelerator: 'CmdOrCtrl+S', click: () => sendMenuAction('save-file') },
+        { label: 'Save All', accelerator: 'CmdOrCtrl+S', click: () => sendMenuAction('save-all') },
         { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => sendMenuAction('close-tab') },
-        { role: 'close', accelerator: 'Shift+CmdOrCtrl+W' },
+        { label: 'Close All Tabs', accelerator: 'Shift+CmdOrCtrl+W', click: () => sendMenuAction('close-all-tabs') },
       ],
     },
     {
@@ -719,26 +731,59 @@ function createWindow() {
           autoHideMenuBar: true,
         };
 
+  const isE2E = Boolean(process.env.MASTERBRAIN_E2E_SCRIPT);
   const boundsFile = path.join(app.getPath('userData'), 'window-bounds.json');
   let savedBounds = null;
-  if (!process.env.MASTERBRAIN_E2E_SCRIPT && fs.existsSync(boundsFile)) {
+  if (!isE2E && fs.existsSync(boundsFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(boundsFile, 'utf8'));
       if (parsed && parsed.width >= 900 && parsed.height >= 580) {
-        savedBounds = parsed;
+        // Validate saved coordinates intersect at least one currently connected display (prevents invisible off-screen window after unplugging a monitor)
+        let onScreen = false;
+        if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+          try {
+            const displays = screen.getAllDisplays();
+            onScreen = displays.some((d) => {
+              const wa = d.workArea || d.bounds;
+              const overlapW = Math.min(parsed.x + parsed.width, wa.x + wa.width) - Math.max(parsed.x, wa.x);
+              const overlapH = Math.min(parsed.y + parsed.height, wa.y + wa.height) - Math.max(parsed.y, wa.y);
+              return overlapW >= 160 && overlapH >= 100;
+            });
+          } catch {
+            onScreen = true;
+          }
+        }
+        savedBounds = {
+          width: parsed.width,
+          height: parsed.height,
+          ...(onScreen ? { x: parsed.x, y: parsed.y } : {}),
+          // Upgrade legacy schemaVersion<2 configs (which saved unmaximized 1280x800 by mistake) to maximized-by-default!
+          isMaximized: parsed.schemaVersion === 2 ? parsed.isMaximized !== false : true,
+          isFullScreen: parsed.schemaVersion === 2 ? Boolean(parsed.isFullScreen) : false,
+        };
       }
     } catch {}
   }
 
+  let primaryWorkArea = { width: 1440, height: 900 };
+  try {
+    primaryWorkArea = screen.getPrimaryDisplay()?.workAreaSize || primaryWorkArea;
+  } catch {}
+  const defaultW = isE2E ? 1280 : Math.max(1280, Math.round(primaryWorkArea.width * 0.92));
+  const defaultH = isE2E ? 800 : Math.max(800, Math.round(primaryWorkArea.height * 0.92));
+  const shouldMaximize = !isE2E && (savedBounds ? savedBounds.isMaximized !== false : true);
+  const shouldFullScreen = !isE2E && Boolean(savedBounds?.isFullScreen);
+
   const winIcon64 = path.join(__dirname, 'assets', 'icon-64.png');
   mainWindow = new BrowserWindow({
-    width: savedBounds?.width || 1280,
-    height: savedBounds?.height || 800,
+    width: savedBounds?.width || defaultW,
+    height: savedBounds?.height || defaultH,
     ...(typeof savedBounds?.x === 'number' && typeof savedBounds?.y === 'number' ? { x: savedBounds.x, y: savedBounds.y } : {}),
     minWidth: 960,
     minHeight: 620,
+    show: isE2E,
     title: 'MASTERBRAIN',
-    backgroundColor: '#05070b',
+    backgroundColor: '#0d0f14',
     icon: fs.existsSync(winIcon64) ? winIcon64 : path.join(__dirname, 'assets', 'icon.png'),
     ...frameOpts,
     webPreferences: {
@@ -748,19 +793,57 @@ function createWindow() {
       webviewTag: true,
       spellcheck: false,
       backgroundThrottling: false,
-      v8CacheOptions: 'none',
       enableWebSQL: false,
       additionalArguments: [`--jetlite-port=${corePort}`, `--jetlite-token=${sessionToken}`],
     },
   });
 
-  if (savedBounds?.isMaximized && !process.env.MASTERBRAIN_E2E_SCRIPT) {
-    mainWindow.maximize();
-  }
-
   if (!isMac) {
     mainWindow.setMenuBarVisibility(false);
   }
+
+  // Maximize / fullscreen BEFORE first show so Windows & macOS open directly at full workspace size with zero half-box flash!
+  let windowShown = isE2E;
+  const revealWindow = () => {
+    if (windowShown || !mainWindow || mainWindow.isDestroyed()) return;
+    windowShown = true;
+    try {
+      if (shouldFullScreen) {
+        mainWindow.setFullScreen(true);
+      } else if (shouldMaximize) {
+        mainWindow.maximize();
+      }
+      mainWindow.show();
+      mainWindow.focus();
+    } catch {}
+  };
+  if (!isE2E) {
+    if (shouldFullScreen) {
+      try { mainWindow.setFullScreen(true); } catch {}
+    } else if (shouldMaximize) {
+      try { mainWindow.maximize(); } catch {}
+    }
+    mainWindow.once('ready-to-show', revealWindow);
+    setTimeout(revealWindow, 360);
+  }
+
+  const persistWindowState = () => {
+    if (!mainWindow || mainWindow.isDestroyed() || isE2E) return;
+    try {
+      const isMaximized = mainWindow.isMaximized();
+      const isFullScreen = mainWindow.isFullScreen();
+      const b = mainWindow.getNormalBounds();
+      fs.writeFileSync(
+        boundsFile,
+        JSON.stringify({ schemaVersion: 2, ...b, isMaximized, isFullScreen }),
+        'utf8'
+      );
+    } catch {}
+  };
+  mainWindow.on('maximize', persistWindowState);
+  mainWindow.on('unmaximize', persistWindowState);
+  mainWindow.on('enter-full-screen', persistWindowState);
+  mainWindow.on('leave-full-screen', persistWindowState);
 
   // Intercept any target="_blank" / window.open external HTTP(S) links and open in OS default browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -828,24 +911,21 @@ function createWindow() {
 
   mainWindow.loadURL(getAppURL());
 
-  // Run post-hydration memory trim once initial React mount + /api/workspace fetches settle (~850ms)
+  // Run post-hydration HTTP cache trim once initial React mount settles (~850ms) — keep V8 compiled code caches hot for 120fps responsiveness!
   mainWindow.webContents.once('did-finish-load', () => {
+    revealWindow();
     setTimeout(async () => {
       try {
         await session.defaultSession.clearCache();
-        if (typeof session.defaultSession.clearCodeCaches === 'function') {
-          await session.defaultSession.clearCodeCaches({});
-        }
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('jetlite:trim-renderer');
           await mainWindow.webContents
             .executeJavaScript(
-              'fetch("/api/system/gc", { method: "POST", headers: { "X-JetLite-Token": window.jetlite?.token || "" } }).catch(() => {}); if (typeof window.gc === "function") { window.gc(); window.gc(); } true;'
+              'fetch("/api/system/gc", { method: "POST", headers: { "X-JetLite-Token": window.jetlite?.token || "" } }).catch(() => {}); if (typeof window.gc === "function") { window.gc(); } true;'
             )
             .catch(() => {});
         }
         if (typeof global.gc === 'function') {
-          global.gc();
           global.gc();
         }
       } catch {}
@@ -861,12 +941,7 @@ function createWindow() {
   });
 
   mainWindow.on('close', () => {
-    if (!mainWindow || mainWindow.isDestroyed() || process.env.MASTERBRAIN_E2E_SCRIPT) return;
-    try {
-      const isMaximized = mainWindow.isMaximized();
-      const b = mainWindow.getNormalBounds();
-      fs.writeFileSync(boundsFile, JSON.stringify({ ...b, isMaximized }), 'utf8');
-    } catch {}
+    persistWindowState();
   });
 
   mainWindow.on('closed', () => {
@@ -954,6 +1029,8 @@ ipcMain.handle('window:control', (_event, action) => {
   else if (action === 'maximize') {
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
     else mainWindow.maximize();
+  } else if (action === 'fullscreen') {
+    mainWindow.setFullScreen(!mainWindow.isFullScreen());
   } else if (action === 'close') mainWindow.close();
 });
 
@@ -1047,17 +1124,13 @@ ipcMain.handle('metrics:memory', () => {
 ipcMain.handle('metrics:trim', async () => {
   try {
     await session.defaultSession.clearCache();
-    if (typeof session.defaultSession.clearCodeCaches === 'function') {
-      await session.defaultSession.clearCodeCaches({});
-    }
   } catch {}
   try {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('jetlite:trim-renderer');
-      await mainWindow.webContents.executeJavaScript('if (typeof window.gc === "function") { window.gc(); window.gc(); } true;');
+      await mainWindow.webContents.executeJavaScript('if (typeof window.gc === "function") { window.gc(); } true;');
     }
     if (typeof global.gc === 'function') {
-      global.gc();
       global.gc();
     }
   } catch {}
@@ -1129,43 +1202,74 @@ app.on('child-process-gone', (_event, details) => {
   }, 400);
 });
 
+function forwardOpenPathToWindow(targetPath) {
+  if (!targetPath || !mainWindow || mainWindow.isDestroyed()) return false;
+  try {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    mainWindow.webContents.send('jetlite:open-path', targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 app.on('open-file', (event, filePath) => {
   event.preventDefault();
-  pendingOpenPath = filePath;
-});
-
-app.whenReady().then(async () => {
-  try {
-    try {
-      session.defaultSession.setSpellCheckerEnabled(false);
-    } catch {}
-    const cliArg = process.argv.find((a, i) => i >= (app.isPackaged ? 1 : 2) && !a.startsWith('-') && fs.existsSync(a) && !process.env.MASTERBRAIN_E2E_SCRIPT);
-    await startCoreBackend(pendingOpenPath || cliArg || '');
-    if (process.platform === 'darwin') {
-      buildAppMenu();
-    } else {
-      Menu.setApplicationMenu(null);
-    }
-    createWindow();
-
-    // macOS / Windows overnight sleep-wake & screen-unlock compositor/renderer self-healing!
-    if (!process.env.MASTERBRAIN_E2E_SCRIPT && powerMonitor) {
-      powerMonitor.on('resume', () => {
-        setTimeout(() => {
-          verifyWindowHealthy('power-resume', true).catch(() => {});
-        }, 500);
-      });
-      powerMonitor.on('unlock-screen', () => {
-        setTimeout(() => {
-          verifyWindowHealthy('unlock-screen', true).catch(() => {});
-        }, 400);
-      });
-    }
-  } catch (err) {
-    dialog.showErrorBox('MASTERBRAIN Core Startup Error', String(err));
-    app.quit();
+  if (!forwardOpenPathToWindow(filePath)) {
+    pendingOpenPath = filePath;
   }
 });
+
+const gotSingleLock = process.env.MASTERBRAIN_E2E_SCRIPT ? true : app.requestSingleInstanceLock();
+if (!gotSingleLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    const cliTarget = (argv || []).find((a, i) => i >= 1 && !a.startsWith('-') && fs.existsSync(a));
+    if (cliTarget) {
+      forwardOpenPathToWindow(cliTarget);
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      try {
+        session.defaultSession.setSpellCheckerEnabled(false);
+      } catch {}
+      const cliArg = process.argv.find((a, i) => i >= (app.isPackaged ? 1 : 2) && !a.startsWith('-') && fs.existsSync(a) && !process.env.MASTERBRAIN_E2E_SCRIPT);
+      await startCoreBackend(pendingOpenPath || cliArg || '');
+      if (process.platform === 'darwin') {
+        buildAppMenu();
+      } else {
+        Menu.setApplicationMenu(null);
+      }
+      createWindow();
+
+      // macOS / Windows overnight sleep-wake & screen-unlock compositor/renderer self-healing!
+      if (!process.env.MASTERBRAIN_E2E_SCRIPT && powerMonitor) {
+        powerMonitor.on('resume', () => {
+          setTimeout(() => {
+            verifyWindowHealthy('power-resume', true).catch(() => {});
+          }, 500);
+        });
+        powerMonitor.on('unlock-screen', () => {
+          setTimeout(() => {
+            verifyWindowHealthy('unlock-screen', true).catch(() => {});
+          }, 400);
+        });
+      }
+    } catch (err) {
+      dialog.showErrorBox('MASTERBRAIN Core Startup Error', String(err));
+      app.quit();
+    }
+  });
+}
 
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0 && corePort > 0) {
@@ -1178,6 +1282,21 @@ app.on('activate', () => {
 app.on('before-quit', () => {
   isQuitting = true;
   terminateCore();
+});
+
+process.on('exit', () => {
+  isQuitting = true;
+  terminateCore();
+});
+process.on('SIGTERM', () => {
+  isQuitting = true;
+  terminateCore();
+  process.exit(0);
+});
+process.on('SIGINT', () => {
+  isQuitting = true;
+  terminateCore();
+  process.exit(0);
 });
 
 app.on('window-all-closed', () => {

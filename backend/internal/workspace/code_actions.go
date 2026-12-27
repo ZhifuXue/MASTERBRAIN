@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -448,11 +449,8 @@ func ExtractVariable(lang, content string, startLine, startCol, endLine, endCol 
 		return "", errors.New("extract variable supports single-line expressions")
 	}
 	l := lines[startLine-1]
-	s0 := startCol - 1
-	e0 := endCol - 1
-	if s0 < 0 {
-		s0 = 0
-	}
+	s0 := utf16ColToByteOffset(l, startCol)
+	e0 := utf16ColToByteOffset(l, endCol)
 	if e0 > len(l) || e0 <= s0 {
 		return "", errors.New("please select an expression first")
 	}
@@ -477,6 +475,86 @@ func ExtractVariable(lang, content string, startLine, startCol, endLine, endCol 
 	out = append(out, decl)
 	out = append(out, lines[startLine-1:]...)
 	return strings.Join(out, "\n"), nil
+}
+
+// utf16ColToByteOffset converts a 1-based Monaco UTF-16 column index into a safe UTF-8 byte index in s.
+func utf16ColToByteOffset(s string, col1Based int) int {
+	if col1Based <= 1 {
+		return 0
+	}
+	targetUnits := col1Based - 1
+	units := 0
+	for byteIdx, r := range s {
+		if units >= targetUnits {
+			return byteIdx
+		}
+		if r > 0xFFFF {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return len(s)
+}
+
+func insertPythonTopImport(content string, importStmt string) string {
+	lines := strings.Split(content, "\n")
+	insertAt := 0
+	i := 0
+	// 1. Skip shebang & PEP-263 encoding comments
+	for i < len(lines) && i < 3 {
+		t := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(t, "#!") || (strings.HasPrefix(t, "#") && strings.Contains(t, "coding")) {
+			i++
+			insertAt = i
+			continue
+		}
+		break
+	}
+	// 2. Skip blank lines & module docstring (`"""..."""` or `'''...'''`)
+	for i < len(lines) && strings.TrimSpace(lines[i]) == "" {
+		i++
+	}
+	if i < len(lines) {
+		t := strings.TrimSpace(lines[i])
+		for _, q := range []string{`"""`, `'''`} {
+			if strings.HasPrefix(t, q) {
+				rest := t[3:]
+				if strings.Contains(rest, q) {
+					i++
+					insertAt = i
+				} else {
+					i++
+					for i < len(lines) {
+						if strings.Contains(lines[i], q) {
+							i++
+							insertAt = i
+							break
+						}
+						i++
+					}
+				}
+				break
+			}
+		}
+	}
+	// 3. Always place after `from __future__ import ...`
+	for j := insertAt; j < len(lines); j++ {
+		t := strings.TrimSpace(lines[j])
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if strings.HasPrefix(t, "from __future__ import") {
+			insertAt = j + 1
+			continue
+		}
+		break
+	}
+	out := make([]string, 0, len(lines)+1)
+	out = append(out, lines[:insertAt]...)
+	out = append(out, importStmt)
+	out = append(out, lines[insertAt:]...)
+	return strings.Join(out, "\n")
 }
 
 // ExtractMethod extracts selected block of lines into a new helper method/function (Ctrl+Alt+M).
@@ -563,7 +641,7 @@ func ComputeQuickFixes(lang, content string, line int, diags []map[string]any) [
 					ID:         "import-" + mod,
 					Title:      fmt.Sprintf("Import '%s' (自动添加 import %s)", mod, mod),
 					Kind:       "edit",
-					NewContent: fmt.Sprintf("import %s\n%s", mod, content),
+					NewContent: insertPythonTopImport(content, "import "+mod),
 				})
 			}
 		}
@@ -760,6 +838,23 @@ func ComputeGutterRunTargets(wsRoot, absPath, relPath, content string) []GutterR
 		}
 
 	case ".java":
+		nearestPom := ""
+		for cur := filepath.Dir(absPath); cur != "" && cur != "/" && len(cur) > 3; cur = filepath.Dir(cur) {
+			cand := filepath.Join(cur, "pom.xml")
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				nearestPom = cand
+				break
+			}
+			if cur == filepath.Dir(cur) {
+				break
+			}
+		}
+		mvnPrefix := []string{}
+		if nearestPom != "" {
+			mvnPrefix = []string{"-f", nearestPom}
+		}
+		reJavaMethodDecl := regexp.MustCompile(`\b(?:public|protected|private)?\s*(?:void|[A-Za-z0-9_<>\[\]]+)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+		clsBase := strings.TrimSuffix(filepath.Base(absPath), ".java")
 		for idx, line := range lines {
 			ln := idx + 1
 			if reGutterJavaSpring.MatchString(line) {
@@ -768,7 +863,7 @@ func ComputeGutterRunTargets(wsRoot, absPath, relPath, content string) []GutterR
 					Label:   "Run Spring Boot Application",
 					Kind:    "spring",
 					Command: "mvn",
-					Args:    []string{"spring-boot:run"},
+					Args:    append(append([]string{}, mvnPrefix...), "spring-boot:run"),
 				})
 			} else if reGutterJavaMain.MatchString(line) {
 				items = append(items, GutterRunItem{
@@ -776,18 +871,30 @@ func ComputeGutterRunTargets(wsRoot, absPath, relPath, content string) []GutterR
 					Label:   "Run Java main()",
 					Kind:    "run",
 					Command: "mvn",
-					Args:    []string{"compile", "exec:java"},
+					Args:    append(append([]string{}, mvnPrefix...), "compile", "exec:java"),
 				})
 			} else if reGutterJavaTest.MatchString(line) {
-				testName := strings.TrimSuffix(filepath.Base(absPath), ".java")
+				methodName := ""
+				for look := idx; look < len(lines) && look <= idx+4; look++ {
+					if mm := reJavaMethodDecl.FindStringSubmatch(lines[look]); mm != nil && mm[1] != "if" && mm[1] != "for" {
+						methodName = mm[1]
+						break
+					}
+				}
+				target := clsBase
+				label := "Run JUnit @Test"
+				if methodName != "" {
+					target = clsBase + "#" + methodName
+					label = "Run '" + methodName + "()'"
+				}
 				items = append(items, GutterRunItem{
 					Line:      ln,
-					Label:     "Run JUnit @Test",
+					Label:     label,
 					Kind:      "test",
 					Framework: "junit",
 					Command:   "mvn",
-					Args:      []string{"test", "-Dtest=" + testName},
-					TestName:  testName,
+					Args:      append(append([]string{}, mvnPrefix...), "test", "-Dtest="+target),
+					TestName:  target,
 				})
 			}
 		}
@@ -803,6 +910,21 @@ func ComputeGutterRunTargets(wsRoot, absPath, relPath, content string) []GutterR
 					Command:   "npx",
 					Args:      []string{"vitest", "run", absPath, "-t", m[1]},
 					TestName:  m[1],
+				})
+			}
+		}
+
+	case ".http", ".rest":
+		reHTTPMethod := regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)`)
+		for idx, line := range lines {
+			t := strings.TrimSpace(line)
+			if m := reHTTPMethod.FindStringSubmatch(t); m != nil {
+				items = append(items, GutterRunItem{
+					Line:    idx + 1,
+					Label:   "Send HTTP " + m[1] + " " + m[2],
+					Kind:    "http",
+					Command: "__http_exec__",
+					Args:    []string{fmt.Sprintf("%d", idx+1)},
 				})
 			}
 		}

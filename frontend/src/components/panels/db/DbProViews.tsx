@@ -105,6 +105,36 @@ export const TableDesignerModal: React.FC<{
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  React.useEffect(() => {
+    if (mode !== 'alter' || !connectionId || !initialTable) return;
+    api<any[]>(`/api/db/columns?id=${encodeURIComponent(connectionId)}&schema=${encodeURIComponent(schema || '')}&table=${encodeURIComponent(initialTable)}`)
+      .then((cols) => {
+        if (Array.isArray(cols) && cols.length > 0) {
+          setColumns(
+            cols.map((c: any) => ({
+              name: c.name || '',
+              originalName: c.name || '',
+              type: c.type || (isSQLite ? 'TEXT' : 'VARCHAR(128)'),
+              nullable: Boolean(c.nullable),
+              primaryKey: Boolean(c.primaryKey),
+              autoIncrement: String(c.extra || '').toLowerCase().includes('auto_increment'),
+              defaultVal: c.defaultVal || '',
+              comment: c.comment || '',
+            }))
+          );
+        }
+      })
+      .catch(() => {});
+  }, [mode, connectionId, schema, initialTable, isSQLite]);
+
   const buildPayload = (execute: boolean) => ({
     connectionId,
     schema,
@@ -427,6 +457,11 @@ export const ServerMonitorModal: React.FC<{
   };
 
   React.useEffect(() => { load(''); }, [connectionId]);
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const killPid = async (pid: number) => {
     try {
@@ -530,6 +565,12 @@ export const SqlDumpImportModal: React.FC<{
   const [importScript, setImportScript] = useState('');
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
+
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const runDump = async () => {
     setBusy(true);

@@ -15,21 +15,22 @@ import (
 )
 
 var DefaultIgnoredDirs = map[string]bool{
-	".git":         true,
-	"node_modules": true,
-	".venv":        true,
-	"venv":         true,
-	"__pycache__":  true,
+	".git":          true,
+	"node_modules":  true,
+	".venv":         true,
+	"venv":          true,
+	"__pycache__":   true,
 	".pytest_cache": true,
-	".mypy_cache":  true,
-	".ruff_cache":  true,
-	"target":       true,
-	"build":        true,
-	"dist":         true,
-	".gradle":      true,
-	".next":        true,
-	".nuxt":        true,
-	".cache":       true,
+	".mypy_cache":   true,
+	".ruff_cache":   true,
+	"target":        true,
+	"build":         true,
+	"dist":          true,
+	"out":           true,
+	".gradle":       true,
+	".next":         true,
+	".nuxt":         true,
+	".cache":        true,
 }
 
 type FileNode struct {
@@ -53,6 +54,7 @@ type FileContent struct {
 	RelPath   string    `json:"relPath"`
 	Name      string    `json:"name"`
 	Content   string    `json:"content"`
+	Encoding  string    `json:"encoding"`
 	IsBinary  bool      `json:"isBinary"`
 	Size      int64     `json:"size"`
 	LineCount int       `json:"lineCount"`
@@ -138,6 +140,7 @@ type AppState struct {
 	MavenLocalRepo      string            `json:"mavenLocalRepo,omitempty"`
 	MavenVMOptions      string            `json:"mavenVmOptions,omitempty"`
 	MavenOffline        bool              `json:"mavenOffline,omitempty"`
+	MavenActiveProfiles []string          `json:"mavenActiveProfiles,omitempty"`
 	GradleHome          string            `json:"gradleHome,omitempty"`
 	GradleUserHome      string            `json:"gradleUserHome,omitempty"`
 	GitPath             string            `json:"gitPath,omitempty"`
@@ -182,11 +185,14 @@ type RoleColorRule struct {
 }
 
 type Manager struct {
-	mu        sync.RWMutex
-	root      string
-	configDir string
-	state     AppState
-	History   *HistoryManager
+	mu                  sync.RWMutex
+	root                string
+	configDir           string
+	state               AppState
+	defaultFileEncoding string
+	fileEncodings       map[string]string // slash-relPath -> charset from .idea/encodings.xml or detected on read
+	imlRoles            map[string]string // slash-relPath -> role from .idea/modules.xml + *.iml
+	History             *HistoryManager
 }
 
 func filterExistingDirs(paths []string) []string {
@@ -578,17 +584,82 @@ func dirHasVisibleChildren(absDir string, showHidden bool) bool {
 	return false
 }
 
+func (m *Manager) SetIdeaProjectOverlays(defaultEnc string, fileEncs map[string]string, imlRoles map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.defaultFileEncoding = NormalizeCharset(defaultEnc)
+	m.fileEncodings = map[string]string{}
+	for k, v := range fileEncs {
+		nk := strings.Trim(filepath.ToSlash(k), "/")
+		if nk != "" && v != "" {
+			m.fileEncodings[nk] = NormalizeCharset(v)
+		}
+	}
+	m.imlRoles = map[string]string{}
+	for k, v := range imlRoles {
+		nk := strings.Trim(filepath.ToSlash(k), "/")
+		if nk != "" && v != "" {
+			m.imlRoles[nk] = v
+		}
+	}
+}
+
+func (m *Manager) IsExcludedDir(absPath, baseName string) bool {
+	if DefaultIgnoredDirs[baseName] {
+		return true
+	}
+	rel := strings.Trim(filepath.ToSlash(m.RelPath(absPath)), "/")
+	if rel == "" || rel == "." {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.state.DirectoryMarks != nil && m.root != "" {
+		if role, ok := m.state.DirectoryMarks[m.root][rel]; ok {
+			if role == "excluded" {
+				return true
+			}
+			if role == "sources" || role == "test-sources" || role == "resources" || role == "unmarked" {
+				return false
+			}
+		}
+	}
+	if m.imlRoles != nil && m.imlRoles[rel] == "excluded" {
+		return true
+	}
+	for _, g := range m.state.ExcludedGlobs {
+		gt := strings.Trim(strings.TrimSpace(g), "/")
+		if gt == "" {
+			continue
+		}
+		if matched, _ := filepath.Match(gt, baseName); matched {
+			return true
+		}
+		if gt == rel {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Manager) directoryMarksForRoot() map[string]string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if m.root == "" || m.state.DirectoryMarks == nil {
+	if m.root == "" {
 		return nil
 	}
-	src := m.state.DirectoryMarks[m.root]
-	if len(src) == 0 {
+	var src map[string]string
+	if m.state.DirectoryMarks != nil {
+		src = m.state.DirectoryMarks[m.root]
+	}
+	if len(src) == 0 && len(m.imlRoles) == 0 {
 		return nil
 	}
-	cp := make(map[string]string, len(src))
+	cp := make(map[string]string, len(src)+len(m.imlRoles))
+	for k, v := range m.imlRoles {
+		cp[strings.Trim(filepath.ToSlash(k), "/")] = v
+	}
+	// Explicit user marks take precedence over .iml roles
 	for k, v := range src {
 		cp[strings.Trim(filepath.ToSlash(k), "/")] = v
 	}
@@ -896,10 +967,60 @@ func (m *Manager) ReadFile(path string) (*FileContent, error) {
 	if err != nil {
 		return nil, err
 	}
-	if IsBinaryBytes(data) {
+	return m.decodeFileBytes(abs, info, data, "")
+}
+
+func (m *Manager) ReadFileWithEncoding(path string, overrideCharset string) (*FileContent, error) {
+	abs, err := m.ResolvePath(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, errors.New("cannot read directory as file")
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, err
+	}
+	return m.decodeFileBytes(abs, info, data, overrideCharset)
+}
+
+func (m *Manager) preferredCharsetForRel(rel string) string {
+	norm := strings.Trim(filepath.ToSlash(rel), "/")
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.fileEncodings != nil {
+		if cs, ok := m.fileEncodings[norm]; ok && cs != "" {
+			return cs
+		}
+	}
+	if strings.HasSuffix(strings.ToLower(norm), ".properties") && m.defaultFileEncoding != "" {
+		return m.defaultFileEncoding
+	}
+	if m.defaultFileEncoding != "" {
+		return m.defaultFileEncoding
+	}
+	if m.state.Encoding != "" {
+		return m.state.Encoding
+	}
+	return "UTF-8"
+}
+
+func (m *Manager) decodeFileBytes(abs string, info os.FileInfo, data []byte, overrideCharset string) (*FileContent, error) {
+	rel := m.RelPath(abs)
+	pref := strings.TrimSpace(overrideCharset)
+	if pref == "" {
+		pref = m.preferredCharsetForRel(rel)
+	}
+	str, detectedCS, isBin := DecodeTextBytes(data, pref)
+	if isBin {
 		return &FileContent{
 			Path:     abs,
-			RelPath:  m.RelPath(abs),
+			RelPath:  rel,
 			Name:     filepath.Base(abs),
 			IsBinary: true,
 			Size:     info.Size(),
@@ -907,17 +1028,26 @@ func (m *Manager) ReadFile(path string) (*FileContent, error) {
 			Language: DetectLanguage(abs),
 		}, nil
 	}
+	normRel := strings.Trim(filepath.ToSlash(rel), "/")
+	if normRel != "" && detectedCS != "" {
+		m.mu.Lock()
+		if m.fileEncodings == nil {
+			m.fileEncodings = map[string]string{}
+		}
+		m.fileEncodings[normRel] = detectedCS
+		m.mu.Unlock()
+	}
 	eol := "LF"
-	if bytes.Contains(data, []byte("\r\n")) {
+	if strings.Contains(str, "\r\n") {
 		eol = "CRLF"
 	}
-	str := string(data)
 	lineCount := strings.Count(str, "\n") + 1
 	return &FileContent{
 		Path:      abs,
-		RelPath:   m.RelPath(abs),
+		RelPath:   rel,
 		Name:      filepath.Base(abs),
 		Content:   str,
+		Encoding:  detectedCS,
 		IsBinary:  false,
 		Size:      info.Size(),
 		LineCount: lineCount,
@@ -928,25 +1058,74 @@ func (m *Manager) ReadFile(path string) (*FileContent, error) {
 }
 
 func (m *Manager) WriteFile(path string, content string) error {
+	return m.WriteFileWithEncoding(path, content, "")
+}
+
+func (m *Manager) WriteFileWithEncoding(path string, content string, overrideCharset string) error {
 	abs, err := m.ResolvePath(path)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
+	rel := m.RelPath(abs)
+	normRel := strings.Trim(filepath.ToSlash(rel), "/")
+	targetCS := strings.TrimSpace(overrideCharset)
+	if targetCS != "" {
+		targetCS = NormalizeCharset(targetCS)
+		if normRel != "" {
+			m.mu.Lock()
+			if m.fileEncodings == nil {
+				m.fileEncodings = map[string]string{}
+			}
+			m.fileEncodings[normRel] = targetCS
+			m.mu.Unlock()
+		}
+	} else {
+		targetCS = m.preferredCharsetForRel(rel)
+	}
+
+	rawBytes, encErr := EncodeTextString(content, targetCS)
+	if encErr != nil {
+		rawBytes = []byte(content)
+	}
+
+	// Resolve symlinks if target already exists so saving a symlinked file doesn't replace the symlink with a plain file,
+	// and preserve existing file mode (e.g., 0755 executable shell/mvnw/gradlew scripts!).
+	writeTarget := abs
+	perm := os.FileMode(0644)
+	if lstat, lErr := os.Lstat(abs); lErr == nil {
+		if lstat.Mode()&os.ModeSymlink != 0 {
+			if realPath, rErr := filepath.EvalSymlinks(abs); rErr == nil {
+				writeTarget = realPath
+			}
+		}
+		if st, sErr := os.Stat(writeTarget); sErr == nil {
+			perm = st.Mode().Perm()
+			if perm == 0 {
+				perm = 0644
+			}
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(writeTarget), 0755); err != nil {
 		return err
 	}
 	// Preserve pre-edit state in Local History if file already existed and has no snapshot yet
 	if m.History != nil {
-		if prev, err := os.ReadFile(abs); err == nil && len(m.History.List(abs)) == 0 {
+		if prev, err := os.ReadFile(writeTarget); err == nil && len(m.History.List(abs)) == 0 {
 			_, _ = m.History.RecordSnapshot(abs, prev, "Before edit")
 		}
 	}
-	tmp := abs + ".jetlite.tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0644); err != nil {
+	tmp := writeTarget + ".jetlite.tmp"
+	if err := os.WriteFile(tmp, rawBytes, perm); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, abs); err != nil {
-		return err
+	if err := os.Rename(tmp, writeTarget); err != nil {
+		_ = os.Remove(tmp)
+		// Fallback in-place write when Windows file locking blocks atomic rename
+		if wErr := os.WriteFile(writeTarget, rawBytes, perm); wErr != nil {
+			return err
+		}
 	}
 	if m.History != nil {
 		_, _ = m.History.RecordSnapshot(abs, []byte(content), "")
@@ -1002,6 +1181,29 @@ func (m *Manager) RenameEntry(oldPath, newPath string) error {
 	}
 	dst, err := m.ResolvePath(newPath)
 	if err != nil {
+		return err
+	}
+	if filepath.Clean(src) == filepath.Clean(dst) {
+		return nil
+	}
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	// Guard against moving a directory into itself or its own subdirectory
+	if srcInfo.IsDir() {
+		sep := string(filepath.Separator)
+		if strings.HasPrefix(filepath.Clean(dst)+sep, filepath.Clean(src)+sep) {
+			return errors.New("cannot move a directory into its own subdirectory")
+		}
+	}
+	// Prevent silent atomic overwrite of an existing distinct target file/folder!
+	if dstInfo, dErr := os.Stat(dst); dErr == nil {
+		if !os.SameFile(srcInfo, dstInfo) {
+			return fmt.Errorf("target already exists: %s", filepath.Base(dst))
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
 	}
 	return os.Rename(src, dst)

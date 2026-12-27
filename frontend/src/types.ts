@@ -93,6 +93,7 @@ export interface OpenTab {
   pinned?: boolean;
   isBinary?: boolean;
   eol?: string;
+  encoding?: string;
   lineCount?: number;
   jumpLine?: number;
   jumpCol?: number;
@@ -388,6 +389,8 @@ export interface RunConfig {
   cwd?: string;
   env?: Record<string, string>;
   source?: string;
+  workspaceRoot?: string;
+  selected?: boolean;
 }
 
 export interface BookmarkItem {
@@ -638,10 +641,11 @@ export interface PluginManifest {
 export interface GutterRunItem {
   line: number;
   label: string;
-  kind: 'run' | 'test' | 'npm' | 'spring' | string;
+  kind: 'run' | 'test' | 'npm' | 'spring' | 'http' | string;
   framework?: string;
   command: string;
   args: string[];
+  cwd?: string;
   testName?: string;
 }
 

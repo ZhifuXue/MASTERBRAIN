@@ -74,7 +74,7 @@ func (m *Manager) FindUsages(word string, maxResults int) ([]UsageItem, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if DefaultIgnoredDirs[d.Name()] {
+			if m.IsExcludedDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -188,7 +188,7 @@ func (m *Manager) RenameSymbol(oldName, newName string, dryRun bool, includePath
 			return nil
 		}
 		if d.IsDir() {
-			if DefaultIgnoredDirs[d.Name()] {
+			if m.IsExcludedDir(p, d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

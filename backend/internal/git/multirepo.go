@@ -138,7 +138,8 @@ func (e *Engine) DiscoverRepoPaths(workspaceDir string) []string {
 
 	// 2. Parse .idea/vcs.xml for IntelliJ multi-repo mappings
 	if vcsXML, err := os.ReadFile(filepath.Join(absWS, ".idea", "vcs.xml")); err == nil {
-		re := regexp.MustCompile(`<mapping\s+[^>]*directory="([^"]*)"[^>]*vcs="Git"|<mapping\s+[^>]*vcs="Git"[^>]*directory="([^"]*)"`)
+		home, _ := os.UserHomeDir()
+		re := regexp.MustCompile(`(?i)<mapping\s+[^>]*directory="([^"]*)"[^>]*vcs="git"|<mapping\s+[^>]*vcs="git"[^>]*directory="([^"]*)"`)
 		for _, m := range re.FindAllStringSubmatch(string(vcsXML), -1) {
 			rawDir := m[1]
 			if rawDir == "" {
@@ -149,11 +150,15 @@ func (e *Engine) DiscoverRepoPaths(workspaceDir string) []string {
 				addCandidate(absWS)
 				continue
 			}
-			if strings.HasPrefix(rawDir, "$PROJECT_DIR$/") {
-				rel := strings.TrimPrefix(rawDir, "$PROJECT_DIR$/")
-				addCandidate(filepath.Join(absWS, filepath.FromSlash(rel)))
-			} else if filepath.IsAbs(rawDir) {
-				addCandidate(rawDir)
+			expanded := strings.ReplaceAll(rawDir, "$PROJECT_DIR$", absWS)
+			if home != "" {
+				expanded = strings.ReplaceAll(expanded, "$USER_HOME$", home)
+			}
+			expanded = filepath.Clean(filepath.FromSlash(expanded))
+			if filepath.IsAbs(expanded) {
+				addCandidate(expanded)
+			} else {
+				addCandidate(filepath.Join(absWS, expanded))
 			}
 		}
 	}

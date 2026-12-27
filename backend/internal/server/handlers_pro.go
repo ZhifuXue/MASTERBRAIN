@@ -266,24 +266,28 @@ func (s *Server) handlePythonVenvCreate(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 400, err.Error())
 		return
 	}
+	toolchain.InvalidatePythonCache()
 	if body.Activate || body.DirName == "" {
 		s.WS.UpdateState(func(cur *workspace.AppState) {
 			cur.PythonInterpreter = pyBin
 		})
 	}
 	writeJSON(w, map[string]any{
-		"ok":           true,
-		"pythonPath":   pyBin,
-		"output":       out,
-		"pythonInfo":   toolchain.InspectPython(s.WS.Root(), pyBin),
+		"ok":          true,
+		"pythonPath":  pyBin,
+		"interpreter": pyBin,
+		"output":      out,
+		"pythonInfo":  toolchain.InspectPython(s.WS.Root(), pyBin),
 	})
 }
 
 func (s *Server) handlePythonPackages(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		PythonBin string `json:"pythonBin"`
+		Python    string `json:"python"`
 		Op        string `json:"op"` // install, upgrade, uninstall, install-requirements, freeze, outdated
 		Package   string `json:"package"`
+		Pkg       string `json:"pkg"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
@@ -291,13 +295,21 @@ func (s *Server) handlePythonPackages(w http.ResponseWriter, r *http.Request) {
 	}
 	py := strings.TrimSpace(body.PythonBin)
 	if py == "" {
+		py = strings.TrimSpace(body.Python)
+	}
+	if py == "" {
 		py = s.WS.State().PythonInterpreter
 	}
-	res, err := toolchain.ManagePythonPackages(py, s.WS.Root(), body.Op, body.Package)
+	pkgName := strings.TrimSpace(body.Package)
+	if pkgName == "" {
+		pkgName = strings.TrimSpace(body.Pkg)
+	}
+	res, err := toolchain.ManagePythonPackages(py, s.WS.Root(), body.Op, pkgName)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
+	toolchain.InvalidatePythonCache()
 	writeJSON(w, res)
 }
 

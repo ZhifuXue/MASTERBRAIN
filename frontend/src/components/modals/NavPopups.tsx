@@ -327,6 +327,10 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
   const trigger = (id?: string) => {
     if (!id) return;
     if (id === 'compare-branch') {
+      if (otherBranches.length > 1) {
+        setPickingCompare(true);
+        return;
+      }
       onAction('compare-branch', otherBranches[0]?.name || '');
       onClose();
       return;
@@ -337,7 +341,7 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" style={{ width: 430 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" data-testid="vcs-popup-modal" style={{ width: 430 }} onClick={(e) => e.stopPropagation()}>
         <div className="panel-header">
           <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <GitBranch size={14} color="var(--accent-text)" />
@@ -395,3 +399,404 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
     </div>
   );
 };
+
+/* ==================== 4. JETBRAINS SWITCHER POPUP (Ctrl+Tab) ==================== */
+export interface SwitcherTabEntry {
+  id: string;
+  title: string;
+  path?: string;
+  dirty?: boolean;
+}
+
+interface SwitcherPopupModalProps {
+  open: boolean;
+  tabs: SwitcherTabEntry[];
+  activeTabId: string;
+  onSelectTab: (tabId: string) => void;
+  onTriggerTool: (actionId: string) => void;
+  onClose: () => void;
+}
+
+const SWITCHER_TOOLS: { key: string; actionId: string; label: string }[] = [
+  { key: '1', actionId: 'toggle-project', label: 'Project' },
+  { key: '0', actionId: 'toggle-git', label: 'Commit (Git)' },
+  { key: '9', actionId: 'toggle-git-log', label: 'Git Log & Branches' },
+  { key: '2', actionId: 'toggle-db', label: 'Database Studio' },
+  { key: '3', actionId: 'global-search', label: 'Find in Files' },
+  { key: '4', actionId: 'toggle-tests', label: 'Test Runner' },
+  { key: '5', actionId: 'toggle-pyconsole', label: 'Python Console' },
+  { key: '6', actionId: 'toggle-terminal', label: 'Terminal' },
+  { key: '7', actionId: 'toggle-maven', label: 'Maven / Gradle / npm' },
+  { key: '8', actionId: 'toggle-ai', label: 'AI Studio Hub' },
+];
+
+export const SwitcherPopupModal: React.FC<SwitcherPopupModalProps> = ({
+  open, tabs, activeTabId, onSelectTab, onTriggerTool, onClose,
+}) => {
+  const [col, setCol] = useState<'tools' | 'files'>('files');
+  const [selIdx, setSelIdx] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    if (tabs.length > 0) {
+      setCol('files');
+      const curIdx = tabs.findIndex((t) => t.id === activeTabId);
+      setSelIdx(tabs.length > 1 ? (curIdx + 1) % tabs.length : 0);
+    } else {
+      setCol('tools');
+      setSelIdx(0);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && e.ctrlKey) {
+        e.preventDefault();
+        if (tabs.length > 0) {
+          setCol('files');
+          setSelIdx((i) => (e.shiftKey ? (i - 1 + tabs.length) % tabs.length : (i + 1) % tabs.length));
+        }
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCol('tools');
+        setSelIdx((i) => Math.min(i, SWITCHER_TOOLS.length - 1));
+        return;
+      }
+      if (e.key === 'ArrowRight' && tabs.length > 0) {
+        e.preventDefault();
+        setCol('files');
+        setSelIdx((i) => Math.min(i, tabs.length - 1));
+        return;
+      }
+      const listLen = col === 'tools' ? SWITCHER_TOOLS.length : tabs.length;
+      if (e.key === 'ArrowDown' && listLen > 0) {
+        e.preventDefault();
+        setSelIdx((i) => (i + 1) % listLen);
+      } else if (e.key === 'ArrowUp' && listLen > 0) {
+        e.preventDefault();
+        setSelIdx((i) => (i - 1 + listLen) % listLen);
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (col === 'tools') {
+          const t = SWITCHER_TOOLS[selIdx];
+          if (t) { onTriggerTool(t.actionId); onClose(); }
+        } else {
+          const f = tabs[selIdx];
+          if (f) { onSelectTab(f.id); onClose(); }
+        }
+      } else if (/^[0-9]$/.test(e.key)) {
+        const hit = SWITCHER_TOOLS.find((t) => t.key === e.key);
+        if (hit) {
+          e.preventDefault();
+          onTriggerTool(hit.actionId);
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, col, selIdx, tabs, onSelectTab, onTriggerTool, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" data-testid="switcher-popup-modal" style={{ width: 620 }} onClick={(e) => e.stopPropagation()}>
+        <div className="panel-header">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <Layers size={14} color="var(--accent-text)" /> Switcher
+          </span>
+          <span className="kbd">Ctrl+Tab</span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '220px 1fr', minHeight: 280, maxHeight: 400 }}>
+          <div style={{ borderRight: '1px solid var(--border)', padding: '6px 4px', overflowY: 'auto', background: 'var(--bg-panel-alt)' }}>
+            <div style={{ padding: '2px 10px 5px', fontSize: 10.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              Tool Windows
+            </div>
+            {SWITCHER_TOOLS.map((t, idx) => (
+              <div
+                key={t.key}
+                className={`tree-row ${col === 'tools' && selIdx === idx ? 'selected' : ''}`}
+                style={{ height: 28, padding: '0 8px', gap: 8 }}
+                onMouseEnter={() => { setCol('tools'); setSelIdx(idx); }}
+                onClick={() => { onTriggerTool(t.actionId); onClose(); }}
+              >
+                <span className="kbd" style={{ minWidth: 17, justifyContent: 'center' }}>{t.key}</span>
+                <span>{t.label}</span>
+              </div>
+            ))}
+          </div>
+          <div style={{ padding: '6px 4px', overflowY: 'auto' }}>
+            <div style={{ padding: '2px 10px 5px', fontSize: 10.5, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              Open Tabs ({tabs.length})
+            </div>
+            {tabs.map((f, idx) => (
+              <div
+                key={f.id}
+                className={`tree-row ${col === 'files' && selIdx === idx ? 'selected' : ''}`}
+                style={{ height: 28, padding: '0 10px', gap: 8 }}
+                onMouseEnter={() => { setCol('files'); setSelIdx(idx); }}
+                onClick={() => { onSelectTab(f.id); onClose(); }}
+              >
+                <span style={{ fontWeight: f.id === activeTabId ? 700 : 500, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  {f.title}{f.dirty ? ' •' : ''}
+                </span>
+                {f.id === activeTabId && <span className="pill pill-blue" style={{ fontSize: 9.5 }}>Active</span>}
+              </div>
+            ))}
+            {tabs.length === 0 && (
+              <div style={{ padding: 24, textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+                当前没有已打开的编辑器标签页
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== 5. REFACTOR THIS QUICK LIST (IntelliJ Ctrl+T) ==================== */
+interface RefactorThisModalProps {
+  open: boolean;
+  symbolWord?: string;
+  onAction: (actionId: string) => void;
+  onClose: () => void;
+}
+
+const REFACTOR_ITEMS: { key: string; id: string; label: string; shortcut: string }[] = [
+  { key: '1', id: 'rename-symbol', label: 'Rename... (跨文件安全重命名)', shortcut: '⇧F6' },
+  { key: '2', id: 'extract-variable', label: 'Extract / Introduce Variable...', shortcut: '⌘⌥V' },
+  { key: '3', id: 'extract-method', label: 'Extract Method / Function...', shortcut: '⌘⌥M' },
+  { key: '4', id: 'code-surround-with', label: 'Surround With... (if / try / region)', shortcut: '⌘⌥T' },
+  { key: '5', id: 'optimize-imports', label: 'Optimize Imports', shortcut: '⌃⌥O' },
+  { key: '6', id: 'format-file', label: 'Reformat Code', shortcut: '⌘⌥L' },
+  { key: '7', id: 'edit-toggle-case', label: 'Toggle Case (camelCase ↔ snake_case)', shortcut: '⇧⌘U' },
+  { key: '8', id: 'inline-ai-edit', label: 'AI Refactor & Visual Inline Diff...', shortcut: '⌘I' },
+];
+
+export const RefactorThisModal: React.FC<RefactorThisModalProps> = ({
+  open, symbolWord, onAction, onClose,
+}) => {
+  const [selIdx, setSelIdx] = useState(0);
+
+  useEffect(() => {
+    if (open) setSelIdx(0);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); setSelIdx((i) => (i + 1) % REFACTOR_ITEMS.length); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setSelIdx((i) => (i - 1 + REFACTOR_ITEMS.length) % REFACTOR_ITEMS.length); return; }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const it = REFACTOR_ITEMS[selIdx];
+        if (it) { onClose(); onAction(it.id); }
+        return;
+      }
+      const hit = REFACTOR_ITEMS.find((it) => it.key === e.key);
+      if (hit) {
+        e.preventDefault();
+        onClose();
+        onAction(hit.id);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, selIdx, onAction, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" data-testid="refactor-this-modal" style={{ width: 410 }} onClick={(e) => e.stopPropagation()}>
+        <div className="panel-header">
+          <span>Refactor This{symbolWord ? ` — ${symbolWord}` : ''}</span>
+          <span className="kbd">Ctrl+T</span>
+        </div>
+        <div style={{ padding: '6px 4px' }}>
+          {REFACTOR_ITEMS.map((it, idx) => (
+            <div
+              key={it.id}
+              className={`tree-row ${idx === selIdx ? 'selected' : ''}`}
+              style={{ height: 31, padding: '0 10px', gap: 9 }}
+              onMouseEnter={() => setSelIdx(idx)}
+              onClick={() => { onClose(); onAction(it.id); }}
+            >
+              <span className="kbd" style={{ minWidth: 18, justifyContent: 'center' }}>{it.key}</span>
+              <span style={{ flex: 1, fontWeight: 500 }}>{it.label}</span>
+              <span className="kbd">{fmtShortcut(it.shortcut)}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== 6. QUICK DEFINITION POPUP (IntelliJ ⌥Space / Ctrl+Shift+I) ==================== */
+interface QuickDefinitionModalProps {
+  open: boolean;
+  symbolName: string;
+  filePath: string;
+  relPath: string;
+  line: number;
+  snippet: string;
+  onOpenInEditor: () => void;
+  onClose: () => void;
+}
+
+export const QuickDefinitionModal: React.FC<QuickDefinitionModalProps> = ({
+  open, symbolName, relPath, line, snippet, onOpenInEditor, onClose,
+}) => {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+      else if (e.key === 'Enter' || e.key === 'F4') { e.preventDefault(); onOpenInEditor(); onClose(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onOpenInEditor, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" data-testid="quick-definition-modal" style={{ width: 680, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
+        <div className="panel-header">
+          <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Eye size={14} color="var(--accent-text)" />
+            <span>Definition of <code className="mono" style={{ color: 'var(--cyan)' }}>{symbolName}</code></span>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>{relPath}:{line}</span>
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button className="btn btn-primary btn-sm" onClick={() => { onOpenInEditor(); onClose(); }}>
+              Open in Editor (Enter)
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={onClose}><X size={13} /></button>
+          </div>
+        </div>
+        <pre
+          className="mono"
+          style={{
+            margin: 0,
+            padding: '12px 14px',
+            maxHeight: 360,
+            overflow: 'auto',
+            fontSize: 12,
+            lineHeight: 1.55,
+            background: 'var(--bg-editor)',
+            color: 'var(--text-primary)',
+          }}
+        >
+          {snippet || '(Empty preview)'}
+        </pre>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== 7. ABOUT MASTERBRAIN MODAL ==================== */
+interface AboutMasterbrainModalProps {
+  open: boolean;
+  version?: string;
+  workspaceRoot?: string;
+  memoryMB?: number;
+  onCheckUpdates?: () => void;
+  onClose: () => void;
+}
+
+export const AboutMasterbrainModal: React.FC<AboutMasterbrainModalProps> = ({
+  open, version = '2.0.0', workspaceRoot, memoryMB, onCheckUpdates, onClose,
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setCopied(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const sysText = [
+    `MASTERBRAIN ${version} (Ultra-Lightweight Native Polyglot IDE)`,
+    `Architecture: Go Native Engine + Monaco Per-File Model Core + Electron Shell`,
+    `Compatibility: IntelliJ IDEA / PyCharm / WebStorm / DataGrip (.idea, *.iml, dataSources.xml, runConfigurations)`,
+    memoryMB ? `Active Footprint: ${memoryMB.toFixed(1)} MB` : '',
+    workspaceRoot ? `Workspace: ${workspaceRoot}` : '',
+    `License: MIT Open Source`,
+  ].filter(Boolean).join('\n');
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-box" data-testid="about-masterbrain-modal" style={{ width: 500, maxWidth: '94vw' }} onClick={(e) => e.stopPropagation()}>
+        <div className="panel-header">
+          <span style={{ fontWeight: 700 }}>About MASTERBRAIN</span>
+          <button className="btn btn-ghost btn-sm" onClick={onClose}><X size={13} /></button>
+        </div>
+        <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div>
+              <div style={{ fontSize: 17, fontWeight: 800, letterSpacing: '0.04em', color: 'var(--text-bright)' }}>
+                MASTERBRAIN {version}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                Next-Generation Ultra-Lightweight JetBrains-Compatible Polyglot IDE
+              </div>
+            </div>
+            <span className="pill pill-green" style={{ fontSize: 10.5 }}>MIT Free</span>
+          </div>
+          <div
+            className="mono"
+            style={{
+              padding: '10px 12px',
+              borderRadius: 8,
+              background: 'var(--bg-panel-alt)',
+              border: '1px solid var(--border)',
+              fontSize: 11.2,
+              lineHeight: 1.65,
+              color: 'var(--text-secondary)',
+              whiteSpace: 'pre-wrap',
+            }}
+          >
+            {sysText}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                navigator.clipboard?.writeText(sysText).catch(() => {});
+                setCopied(true);
+              }}
+            >
+              {copied ? '✓ Copied Info' : 'Copy System Info'}
+            </button>
+            {onCheckUpdates && (
+              <button className="btn btn-sm" onClick={() => { onClose(); onCheckUpdates(); }}>
+                Check for Updates...
+              </button>
+            )}
+            <button className="btn btn-primary btn-sm" onClick={onClose}>Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+

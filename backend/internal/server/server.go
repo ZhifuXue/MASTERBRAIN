@@ -81,7 +81,7 @@ func New(initialWorkspace, token, staticDir string) *Server {
 	if os.Getenv("MASTERBRAIN_DISABLE_AUTO_UPDATE_POLL") != "1" && os.Getenv("MASTERBRAIN_E2E_CLEAN_BOOT") != "1" {
 		updMgr.StartHourlyAutoCheck(time.Hour)
 	}
-	return &Server{
+	srv := &Server{
 		Token:     token,
 		StartTime: time.Now(),
 		StaticDir: staticDir,
@@ -96,6 +96,19 @@ func New(initialWorkspace, token, staticDir string) *Server {
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
+	}
+	if root := wsMgr.Root(); root != "" {
+		srv.applyWorkspaceIdeaConfig(root)
+	}
+	return srv
+}
+
+func (s *Server) Close() {
+	if s.Run != nil {
+		s.Run.StopAll()
+	}
+	if s.PyConsole != nil {
+		s.PyConsole.Close()
 	}
 }
 
@@ -279,6 +292,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/jetbrains/plugins", s.handleJetBrainsPlugins)
 	mux.HandleFunc("/api/jetbrains/commit-plugins", s.handleJetBrainsCommitPlugins)
 	mux.HandleFunc("/api/jetbrains/http-exec", s.handleJetBrainsHTTPExec)
+	mux.HandleFunc("/api/jetbrains/http-envs", s.handleJetBrainsHTTPEnvs)
+	mux.HandleFunc("/api/jetbrains/reload-idea", s.handleJetBrainsReloadIdea)
 
 	// AI Hub (Claude / Codex / Antigravity CLIs + DeepSeek / Doubao / MiniMax / Qwen / GLM / Kimi / SiliconFlow / OpenRouter / Ollama / LM Studio)
 	mux.HandleFunc("/api/ai/providers", s.handleAIProviders)
@@ -424,6 +439,9 @@ func (s *Server) handleWorkspaceInfo(w http.ResponseWriter, r *http.Request) {
 	name := ""
 	if root != "" {
 		name = filepath.Base(root)
+		if ideaInfo != nil && strings.TrimSpace(ideaInfo.ProjectName) != "" {
+			name = strings.TrimSpace(ideaInfo.ProjectName)
+		}
 	}
 	writeJSON(w, map[string]interface{}{
 		"root":               root,
@@ -465,30 +483,82 @@ func (s *Server) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setActiveGitRepo("")
-	// Auto-inherit project-level .idea/workspace.xml Maven/Gradle config if user hasn't explicitly configured one yet
-	if ideaMaven := jetbrains.ExtractProjectIdeaMavenConfig(target); ideaMaven.MavenHome != "" || ideaMaven.MavenSettingsPath != "" || ideaMaven.MavenLocalRepo != "" || ideaMaven.GradleHome != "" {
-		s.WS.UpdateState(func(cur *workspace.AppState) {
-			if cur.MavenHome == "" && ideaMaven.MavenHome != "" {
-				cur.MavenHome = ideaMaven.MavenHome
-			}
-			if cur.MavenSettingsPath == "" && ideaMaven.MavenSettingsPath != "" {
-				cur.MavenSettingsPath = ideaMaven.MavenSettingsPath
-			}
-			if cur.MavenLocalRepo == "" && ideaMaven.MavenLocalRepo != "" {
-				cur.MavenLocalRepo = ideaMaven.MavenLocalRepo
-			}
-			if cur.MavenVMOptions == "" && ideaMaven.MavenVMOptions != "" {
-				cur.MavenVMOptions = ideaMaven.MavenVMOptions
-			}
-			if cur.GradleHome == "" && ideaMaven.GradleHome != "" {
-				cur.GradleHome = ideaMaven.GradleHome
-			}
-			if cur.GradleUserHome == "" && ideaMaven.GradleUserHome != "" {
-				cur.GradleUserHome = ideaMaven.GradleUserHome
-			}
-		})
+	s.applyWorkspaceIdeaConfig(target)
+	s.handleWorkspaceInfo(w, r)
+}
+
+// applyWorkspaceIdeaConfig directly reads and applies all native JetBrains .idea/*, *.iml,
+// .editorconfig, and dataSources.xml settings whenever a workspace is opened, cloned, or restored.
+func (s *Server) applyWorkspaceIdeaConfig(target string) {
+	if target == "" {
+		return
 	}
-	// Auto-import IntelliJ project-level .idea/dataSources.xml + .idea/dataSources.local.xml on project open
+	full := s.JB.ExtractFullIdeaProject(target)
+	_, imlRoles, _ := workspace.ParseWorkspaceIMLModules(target)
+	s.WS.SetIdeaProjectOverlays(full.DefaultEncoding, full.FileEncodings, imlRoles)
+
+	s.WS.UpdateState(func(cur *workspace.AppState) {
+		// Project-level .idea Maven & Gradle settings override stale workspace paths when explicitly defined in .idea
+		if full.Maven.MavenHome != "" {
+			cur.MavenHome = full.Maven.MavenHome
+		}
+		if full.Maven.MavenSettingsPath != "" {
+			cur.MavenSettingsPath = full.Maven.MavenSettingsPath
+		}
+		if full.Maven.MavenLocalRepo != "" {
+			cur.MavenLocalRepo = full.Maven.MavenLocalRepo
+		}
+		if full.Maven.MavenVMOptions != "" {
+			cur.MavenVMOptions = full.Maven.MavenVMOptions
+		}
+		if full.Maven.MavenOffline != nil {
+			cur.MavenOffline = *full.Maven.MavenOffline
+		}
+		if full.HasIdeaDir && len(full.MavenActiveProfiles) > 0 {
+			cur.MavenActiveProfiles = full.MavenActiveProfiles
+		}
+		if full.Maven.GradleHome != "" {
+			cur.GradleHome = full.Maven.GradleHome
+		}
+		if full.Maven.GradleUserHome != "" {
+			cur.GradleUserHome = full.Maven.GradleUserHome
+		}
+		// Auto-bind JDK / Python SDK / WebStorm Node interpreter from .idea/misc.xml & .idea/nodejs.xml
+		if full.ResolvedJavaHome != "" {
+			cur.JavaHome = full.ResolvedJavaHome
+		}
+		if full.ResolvedPythonBin != "" {
+			cur.PythonInterpreter = full.ResolvedPythonBin
+		}
+		if full.NodeInterpreter != "" {
+			cur.NodePath = full.NodeInterpreter
+		}
+		if full.PackageManager != "" {
+			cur.PackageManager = full.PackageManager
+		}
+		// Project-level code style & file encoding (.idea/codeStyles/Project.xml, .idea/encodings.xml, .editorconfig)
+		if full.TabSize >= 1 && full.TabSize <= 16 {
+			cur.TabSize = full.TabSize
+		}
+		if full.InsertSpaces != nil {
+			v := *full.InsertSpaces
+			cur.InsertSpaces = &v
+		}
+		if full.DefaultEncoding != "" {
+			cur.Encoding = full.DefaultEncoding
+		}
+		if full.DefaultEOL == "LF" || full.DefaultEOL == "CRLF" {
+			cur.DefaultEOL = full.DefaultEOL
+		}
+		if full.TrimTrailingWS != nil {
+			cur.TrimTrailingWS = *full.TrimTrailingWS
+		}
+		if full.PrettierOnSave {
+			cur.FormatOnSave = true
+		}
+	})
+
+	// Auto-import IntelliJ project-level .idea/dataSources.xml + .idea/dataSources.local.xml
 	for _, ds := range jetbrains.ExtractWorkspaceIdeaDataSources(target) {
 		_, _, _ = s.DB.UpsertImportedConnection(db.ConnectionConfig{
 			Name:     ds.Name,
@@ -503,13 +573,12 @@ func (s *Server) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request) {
 			Source:   ds.Source,
 		})
 	}
-	// Deep-scan workspace configs (application*.yml, jdbc.properties, spring XML, .env*, docker-compose) on project open
+	// Deep-scan workspace configs (application*.yml, jdbc.properties, spring XML, .env*, docker-compose)
 	if autoList, err := s.DB.AutoDiscoverProject(target, false); err == nil {
 		for _, ac := range autoList {
 			_, _, _ = s.DB.UpsertImportedConnection(ac.Config)
 		}
 	}
-	s.handleWorkspaceInfo(w, r)
 }
 
 func (s *Server) handleWorkspaceCreateProject(w http.ResponseWriter, r *http.Request) {
@@ -852,7 +921,16 @@ func (s *Server) handleFSTree(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFSRead(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query().Get("path")
-	fc, err := s.WS.ReadFile(p)
+	enc := strings.TrimSpace(r.URL.Query().Get("encoding"))
+	var (
+		fc  *workspace.FileContent
+		err error
+	)
+	if enc != "" {
+		fc, err = s.WS.ReadFileWithEncoding(p, enc)
+	} else {
+		fc, err = s.WS.ReadFile(p)
+	}
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -862,14 +940,15 @@ func (s *Server) handleFSRead(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleFSWrite(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		Path     string `json:"path"`
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	if err := s.WS.WriteFile(body.Path, body.Content); err != nil {
+	if err := s.WS.WriteFileWithEncoding(body.Path, body.Content, body.Encoding); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
@@ -1228,6 +1307,7 @@ func (s *Server) handleGitClone(w http.ResponseWriter, r *http.Request) {
 	if res != nil && res.OK && autoOpen && res.TargetDir != "" {
 		_ = s.WS.SetRoot(res.TargetDir)
 		s.setActiveGitRepo("")
+		s.applyWorkspaceIdeaConfig(res.TargetDir)
 	}
 	writeJSON(w, res)
 }
@@ -2383,8 +2463,23 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 	cmd := strings.TrimSpace(body.Command)
 	args := append([]string{}, body.Args...)
 	env := map[string]string{}
+	var pathPrepends []string
 	if st.JavaHome != "" {
 		env["JAVA_HOME"] = st.JavaHome
+		pathPrepends = append(pathPrepends, filepath.Join(st.JavaHome, "bin"))
+	}
+	if st.NodePath != "" {
+		if info, err := os.Stat(st.NodePath); err == nil {
+			if info.IsDir() {
+				pathPrepends = append(pathPrepends, st.NodePath)
+			} else {
+				pathPrepends = append(pathPrepends, filepath.Dir(st.NodePath))
+			}
+		}
+	}
+	if len(pathPrepends) > 0 {
+		sep := string(os.PathListSeparator)
+		env["PATH"] = strings.Join(pathPrepends, sep) + sep + os.Getenv("PATH")
 	}
 	if st.MavenVMOptions != "" {
 		env["MAVEN_OPTS"] = st.MavenVMOptions
@@ -2408,6 +2503,7 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 		hasSettingsFlag := false
 		hasRepoProp := false
 		hasOfflineFlag := false
+		hasProfileFlag := false
 		for _, a := range args {
 			if a == "-s" || a == "--settings" {
 				hasSettingsFlag = true
@@ -2417,6 +2513,9 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 			}
 			if a == "-o" || a == "--offline" {
 				hasOfflineFlag = true
+			}
+			if a == "-P" || strings.HasPrefix(a, "-P") || a == "--activate-profiles" {
+				hasProfileFlag = true
 			}
 		}
 		var prefix []string
@@ -2431,8 +2530,26 @@ func (s *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 		if st.MavenOffline && !hasOfflineFlag {
 			prefix = append(prefix, "-o")
 		}
+		if len(st.MavenActiveProfiles) > 0 && !hasProfileFlag {
+			prefix = append(prefix, "-P", strings.Join(st.MavenActiveProfiles, ","))
+		}
 		if len(prefix) > 0 {
 			args = append(prefix, args...)
+		}
+	} else if (cmd == "gradle" || baseLow == "gradle" || baseLow == "gradle.bat") && st.GradleHome != "" {
+		gBin := "gradle"
+		if runtime.GOOS == "windows" {
+			gBin = "gradle.bat"
+		}
+		for _, cand := range []string{filepath.Join(st.GradleHome, "bin", gBin), st.GradleHome} {
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+				cmd = cand
+				break
+			}
+		}
+	} else if (cmd == "node" || baseLow == "node" || baseLow == "node.exe") && st.NodePath != "" {
+		if info, err := os.Stat(st.NodePath); err == nil && !info.IsDir() {
+			cmd = st.NodePath
 		}
 	} else if (cmd == "python" || cmd == "python3") && st.PythonInterpreter != "" {
 		if _, err := os.Stat(st.PythonInterpreter); err == nil {
@@ -2862,18 +2979,58 @@ func (s *Server) handleMarketplaceInstall(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleJetBrainsHTTPExec(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Raw string `json:"raw"`
+		Raw         string            `json:"raw"`
+		FilePath    string            `json:"filePath"`
+		Environment string            `json:"environment"`
+		CursorLine  int               `json:"cursorLine"`
+		BlockIndex  *int              `json:"blockIndex"`
+		ExtraVars   map[string]string `json:"extraVars"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	res, err := jetbrains.ExecuteHTTPRequest(body.Raw)
+	blkIdx := -1
+	if body.BlockIndex != nil {
+		blkIdx = *body.BlockIndex
+	}
+	res, err := jetbrains.ExecuteHTTPRequestWithOpts(body.Raw, jetbrains.HTTPExecOptions{
+		WorkspaceRoot: s.WS.Root(),
+		FilePath:      body.FilePath,
+		Environment:   body.Environment,
+		CursorLine:    body.CursorLine,
+		BlockIndex:    blkIdx,
+		ExtraVars:     body.ExtraVars,
+	})
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	writeJSON(w, res)
+}
+
+func (s *Server) handleJetBrainsHTTPEnvs(w http.ResponseWriter, r *http.Request) {
+	fp := strings.TrimSpace(r.URL.Query().Get("filePath"))
+	envs, names := jetbrains.DiscoverHTTPEnvironments(s.WS.Root(), fp)
+	writeJSON(w, map[string]interface{}{
+		"environments": envs,
+		"names":        names,
+	})
+}
+
+func (s *Server) handleJetBrainsReloadIdea(w http.ResponseWriter, r *http.Request) {
+	root := s.WS.Root()
+	if root == "" {
+		writeError(w, 400, "no active workspace")
+		return
+	}
+	s.applyWorkspaceIdeaConfig(root)
+	writeJSON(w, map[string]interface{}{
+		"ok":    true,
+		"idea":  s.JB.InspectIdeaProject(root),
+		"state": s.WS.State(),
+		"model": s.WS.AnalyzeProject(),
+	})
 }
 
 // ==================== AI HUB ====================
@@ -2985,8 +3142,9 @@ func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitConfig(w http.ResponseWriter, r *http.Request) {
+	repo := s.repoDir(r)
 	if r.Method == http.MethodGet {
-		writeJSON(w, s.Git.GetUserConfig(s.WS.Root()))
+		writeJSON(w, s.Git.GetUserConfig(repo))
 		return
 	}
 	var body struct {
@@ -2998,11 +3156,11 @@ func (s *Server) handleGitConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
-	if err := s.Git.SetUserConfig(s.WS.Root(), body.UserName, body.UserEmail, body.Global); err != nil {
+	if err := s.Git.SetUserConfig(repo, body.UserName, body.UserEmail, body.Global); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	writeJSON(w, s.Git.GetUserConfig(s.WS.Root()))
+	writeJSON(w, s.Git.GetUserConfig(repo))
 }
 
 func (s *Server) handleSystemOpenURL(w http.ResponseWriter, r *http.Request) {

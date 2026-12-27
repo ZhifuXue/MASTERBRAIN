@@ -340,7 +340,40 @@ func pythonVersion(bin string) string {
 	return strings.TrimSpace(string(out))
 }
 
+type pyCacheEntry struct {
+	info *PythonProjectInfo
+	at   time.Time
+}
+
+var (
+	pyInspectMu    sync.Mutex
+	pyInspectCache = map[string]pyCacheEntry{}
+)
+
+func InvalidatePythonCache() {
+	pyInspectMu.Lock()
+	pyInspectCache = map[string]pyCacheEntry{}
+	pyInspectMu.Unlock()
+}
+
 func InspectPython(root string, preferredBin string) *PythonProjectInfo {
+	cacheKey := filepath.Clean(root) + "::" + strings.TrimSpace(preferredBin)
+	pyInspectMu.Lock()
+	if hit, ok := pyInspectCache[cacheKey]; ok && time.Since(hit.at) < 25*time.Second && hit.info != nil {
+		cp := *hit.info
+		pyInspectMu.Unlock()
+		return &cp
+	}
+	pyInspectMu.Unlock()
+
+	info := inspectPythonUncached(root, preferredBin)
+	pyInspectMu.Lock()
+	pyInspectCache[cacheKey] = pyCacheEntry{info: info, at: time.Now()}
+	pyInspectMu.Unlock()
+	return info
+}
+
+func inspectPythonUncached(root string, preferredBin string) *PythonProjectInfo {
 	info := &PythonProjectInfo{
 		Environments:  []PythonEnv{},
 		DeclaredDeps:  []string{},
@@ -672,14 +705,16 @@ func InspectNode(root string) []NodeProjectInfo {
 // ==================== RUN CONFIGS & STREAMING TASK RUNNER ====================
 
 type RunConfig struct {
-	ID      string            `json:"id"`
-	Name    string            `json:"name"`
-	Type    string            `json:"type"` // "shell", "maven", "python", "pytest", "java"
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Cwd     string            `json:"cwd,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Source  string            `json:"source,omitempty"` // "user", "idea"
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	Type          string            `json:"type"` // "shell", "maven", "gradle", "python", "pytest", "java", "springboot", "junit", "npm", "node", "go", "compound"
+	Command       string            `json:"command"`
+	Args          []string          `json:"args"`
+	Cwd           string            `json:"cwd,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	Source        string            `json:"source,omitempty"` // "user", "idea"
+	WorkspaceRoot string            `json:"workspaceRoot,omitempty"`
+	Selected      bool              `json:"selected,omitempty"`
 }
 
 type RunnerManager struct {
@@ -696,90 +731,761 @@ func NewRunnerManager(configDir string) *RunnerManager {
 }
 
 func (rm *RunnerManager) ListConfigs(workspaceRoot string) []RunConfig {
-	var all []RunConfig
+	rm.mu.Lock()
+	var saved []RunConfig
 	if b, err := os.ReadFile(rm.configPath); err == nil {
-		_ = json.Unmarshal(b, &all)
+		_ = json.Unmarshal(b, &saved)
 	}
-	// Also import .idea/runConfigurations/*.xml & .run/*.run.xml
+	rm.mu.Unlock()
+
+	cleanWS := ""
 	if workspaceRoot != "" {
-		dirs := []string{
-			filepath.Join(workspaceRoot, ".idea", "runConfigurations"),
-			filepath.Join(workspaceRoot, ".run"),
+		cleanWS = filepath.Clean(workspaceRoot)
+	}
+
+	var all []RunConfig
+	seenIDs := map[string]int{}
+	for _, c := range saved {
+		if cleanWS != "" && c.WorkspaceRoot != "" && filepath.Clean(c.WorkspaceRoot) != cleanWS {
+			continue
 		}
-		for _, d := range dirs {
-			entries, err := os.ReadDir(d)
+		if strings.TrimSpace(c.Command) == "" {
+			continue
+		}
+		seenIDs[c.ID] = len(all)
+		all = append(all, c)
+	}
+
+	if cleanWS == "" {
+		return all
+	}
+
+	addIdeaCfg := func(rc *RunConfig) {
+		if rc == nil || strings.TrimSpace(rc.Command) == "" {
+			return
+		}
+		if _, overridden := seenIDs[rc.ID]; overridden {
+			return
+		}
+		seenIDs[rc.ID] = len(all)
+		all = append(all, *rc)
+	}
+
+	type pendingCompound struct {
+		name    string
+		targets []string
+	}
+	var compounds []pendingCompound
+	selectedName := ""
+
+	// 1. Parse .idea/runConfigurations/*.xml & .run/*.run.xml
+	dirs := []string{
+		filepath.Join(cleanWS, ".idea", "runConfigurations"),
+		filepath.Join(cleanWS, ".run"),
+	}
+	for _, d := range dirs {
+		entries, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".xml") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(d, e.Name()))
 			if err != nil {
 				continue
 			}
-			for _, e := range entries {
-				if !strings.HasSuffix(e.Name(), ".xml") {
-					continue
+			for _, block := range extractConfigurationBlocks(string(b)) {
+				rc, compTargets := parseIdeaRunConfigFull(block, cleanWS)
+				if len(compTargets) > 0 && rc != nil {
+					compounds = append(compounds, pendingCompound{name: rc.Name, targets: compTargets})
+				} else {
+					addIdeaCfg(rc)
 				}
-				b, err := os.ReadFile(filepath.Join(d, e.Name()))
-				if err != nil {
-					continue
+			}
+		}
+	}
+
+	// 2. Parse embedded <component name="RunManager" selected="..."> inside .idea/workspace.xml
+	if b, err := os.ReadFile(filepath.Join(cleanWS, ".idea", "workspace.xml")); err == nil {
+		wsXML := string(b)
+		if rmBlock := extractComponentBlock(wsXML, "RunManager"); rmBlock != "" {
+			if sm := regexp.MustCompile(`<component\b[^>]*name="RunManager"[^>]*selected="([^"]+)"`).FindStringSubmatch(rmBlock); sm != nil {
+				sel := sm[1]
+				if dot := strings.LastIndex(sel, "."); dot >= 0 && dot+1 < len(sel) {
+					selectedName = sel[dot+1:]
+				} else {
+					selectedName = sel
 				}
-				if rc := parseIdeaRunConfig(string(b), workspaceRoot); rc != nil {
-					all = append(all, *rc)
+			}
+			for _, block := range extractConfigurationBlocks(rmBlock) {
+				rc, compTargets := parseIdeaRunConfigFull(block, cleanWS)
+				if len(compTargets) > 0 && rc != nil {
+					compounds = append(compounds, pendingCompound{name: rc.Name, targets: compTargets})
+				} else {
+					addIdeaCfg(rc)
 				}
+			}
+		}
+	}
+
+	// 3. Materialize CompoundRunConfigurationType by chaining constituent RunConfigs
+	for _, comp := range compounds {
+		var parts []string
+		mergedEnv := map[string]string{}
+		for _, tName := range comp.targets {
+			for _, existing := range all {
+				if existing.Name == tName {
+					cmdLine := existing.Command
+					if len(existing.Args) > 0 {
+						quoted := make([]string, 0, len(existing.Args))
+						for _, a := range existing.Args {
+							if strings.ContainsAny(a, " \t\"") {
+								quoted = append(quoted, strconv.Quote(a))
+							} else {
+								quoted = append(quoted, a)
+							}
+						}
+						cmdLine += " " + strings.Join(quoted, " ")
+					}
+					parts = append(parts, cmdLine)
+					for k, v := range existing.Env {
+						mergedEnv[k] = v
+					}
+					break
+				}
+			}
+		}
+		if len(parts) > 0 {
+			rc := &RunConfig{
+				ID:            "idea-" + comp.name,
+				Name:          comp.name,
+				Type:          "compound",
+				Command:       strings.Join(parts, " && "),
+				Cwd:           cleanWS,
+				Source:        "idea",
+				WorkspaceRoot: cleanWS,
+			}
+			if len(mergedEnv) > 0 {
+				rc.Env = mergedEnv
+			}
+			addIdeaCfg(rc)
+		}
+	}
+
+	if selectedName != "" {
+		for i := range all {
+			if all[i].Name == selectedName {
+				all[i].Selected = true
 			}
 		}
 	}
 	return all
 }
 
+func extractComponentBlock(xmlText, compName string) string {
+	needle := `name="` + compName + `"`
+	idx := strings.Index(xmlText, needle)
+	if idx < 0 {
+		return ""
+	}
+	start := strings.LastIndex(xmlText[:idx], "<component")
+	if start < 0 {
+		return ""
+	}
+	depth := 0
+	i := start
+	for i < len(xmlText) {
+		nextOpen := strings.Index(xmlText[i:], "<component")
+		nextClose := strings.Index(xmlText[i:], "</component>")
+		if nextClose < 0 {
+			return xmlText[start:]
+		}
+		if nextOpen >= 0 && nextOpen < nextClose {
+			tagEnd := strings.IndexByte(xmlText[i+nextOpen:], '>')
+			if tagEnd > 0 && xmlText[i+nextOpen+tagEnd-1] == '/' {
+				if i+nextOpen == start {
+					return xmlText[start : i+nextOpen+tagEnd+1]
+				}
+				i += nextOpen + tagEnd + 1
+				continue
+			}
+			depth++
+			i += nextOpen + 10
+		} else {
+			depth--
+			endPos := i + nextClose + len("</component>")
+			if depth <= 0 {
+				return xmlText[start:endPos]
+			}
+			i = endPos
+		}
+	}
+	return ""
+}
+
+func extractConfigurationBlocks(xmlText string) []string {
+	var blocks []string
+	i := 0
+	for i < len(xmlText) {
+		rel := strings.Index(xmlText[i:], "<configuration")
+		if rel < 0 {
+			break
+		}
+		start := i + rel
+		// Must be `<configuration ` or `<configuration>` (not `<configurations>`)
+		after := start + len("<configuration")
+		if after < len(xmlText) && xmlText[after] != ' ' && xmlText[after] != '\t' && xmlText[after] != '>' && xmlText[after] != '/' {
+			i = after
+			continue
+		}
+		tagEndRel := strings.IndexByte(xmlText[start:], '>')
+		if tagEndRel < 0 {
+			break
+		}
+		if xmlText[start+tagEndRel-1] == '/' {
+			blocks = append(blocks, xmlText[start:start+tagEndRel+1])
+			i = start + tagEndRel + 1
+			continue
+		}
+		depth := 1
+		cur := start + tagEndRel + 1
+		for cur < len(xmlText) && depth > 0 {
+			nOpen := strings.Index(xmlText[cur:], "<configuration")
+			nClose := strings.Index(xmlText[cur:], "</configuration>")
+			if nClose < 0 {
+				blocks = append(blocks, xmlText[start:])
+				cur = len(xmlText)
+				break
+			}
+			if nOpen >= 0 && nOpen < nClose {
+				chk := cur + nOpen + len("<configuration")
+				if chk < len(xmlText) && (xmlText[chk] == ' ' || xmlText[chk] == '\t' || xmlText[chk] == '>') {
+					te := strings.IndexByte(xmlText[cur+nOpen:], '>')
+					if te > 0 && xmlText[cur+nOpen+te-1] != '/' {
+						depth++
+					}
+				}
+				cur += nOpen + len("<configuration")
+			} else {
+				depth--
+				endPos := cur + nClose + len("</configuration>")
+				if depth == 0 {
+					blocks = append(blocks, xmlText[start:endPos])
+				}
+				cur = endPos
+			}
+		}
+		i = cur
+	}
+	return blocks
+}
+
+func expandRunMacro(val, workspaceRoot string) string {
+	s := strings.TrimSpace(val)
+	if s == "" {
+		return ""
+	}
+	s = strings.TrimPrefix(s, "file://")
+	s = strings.ReplaceAll(s, "$PROJECT_DIR$", workspaceRoot)
+	s = strings.ReplaceAll(s, "$MODULE_DIR$", workspaceRoot)
+	s = strings.ReplaceAll(s, "$MODULE_WORKING_DIR$", workspaceRoot)
+	s = strings.ReplaceAll(s, "%MODULE_WORKING_DIR%", workspaceRoot)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		s = strings.ReplaceAll(s, "$USER_HOME$", home)
+		if strings.HasPrefix(s, "~/") {
+			s = filepath.Join(home, s[2:])
+		}
+	}
+	return s
+}
+
+func findRunOption(xmlStr, optName string) string {
+	re1 := regexp.MustCompile(`<option\b[^>]*name="` + regexp.QuoteMeta(optName) + `"[^>]*value="([^"]*)"`)
+	if m := re1.FindStringSubmatch(xmlStr); m != nil {
+		return m[1]
+	}
+	re2 := regexp.MustCompile(`<option\b[^>]*value="([^"]*)"[^>]*name="` + regexp.QuoteMeta(optName) + `"`)
+	if m := re2.FindStringSubmatch(xmlStr); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+func findRunOptionList(xmlStr, optName string) []string {
+	re := regexp.MustCompile(`(?s)<option\b[^>]*name="` + regexp.QuoteMeta(optName) + `"[^>]*>\s*<list>(.*?)</list>`)
+	m := re.FindStringSubmatch(xmlStr)
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, om := range regexp.MustCompile(`<option\b[^>]*value="([^"]+)"`).FindAllStringSubmatch(m[1], -1) {
+		if v := strings.TrimSpace(om[1]); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func parseIdeaRunConfig(xmlStr, workspaceRoot string) *RunConfig {
+	rc, _ := parseIdeaRunConfigFull(xmlStr, workspaceRoot)
+	return rc
+}
+
+func parseIdeaRunConfigFull(xmlStr, workspaceRoot string) (*RunConfig, []string) {
 	cfgTag := xmlStr
 	if cm := regexp.MustCompile(`<configuration\b[^>]*>`).FindString(xmlStr); cm != "" {
 		cfgTag = cm
 	}
-	nameM := regexp.MustCompile(`name="([^"]+)"`).FindStringSubmatch(cfgTag)
-	typeM := regexp.MustCompile(`type="([^"]+)"`).FindStringSubmatch(cfgTag)
-	if nameM == nil {
-		return nil
+	// Skip RunManager template defaults (`default="true"`)
+	if regexp.MustCompile(`\bdefault="true"`).MatchString(cfgTag) {
+		return nil, nil
 	}
+	nameM := regexp.MustCompile(`\bname="([^"]+)"`).FindStringSubmatch(cfgTag)
+	typeM := regexp.MustCompile(`\btype="([^"]+)"`).FindStringSubmatch(cfgTag)
+	factoryM := regexp.MustCompile(`\bfactoryName="([^"]+)"`).FindStringSubmatch(cfgTag)
+	if nameM == nil || strings.TrimSpace(nameM[1]) == "" {
+		return nil, nil
+	}
+
 	rc := &RunConfig{
-		ID:     "idea-" + nameM[1],
-		Name:   nameM[1],
-		Type:   "shell",
-		Cwd:    workspaceRoot,
-		Source: "idea",
+		ID:            "idea-" + nameM[1],
+		Name:          nameM[1],
+		Type:          "shell",
+		Cwd:           workspaceRoot,
+		Source:        "idea",
+		WorkspaceRoot: workspaceRoot,
 	}
-	t := ""
+
+	// Parse <envs><env name="..." value="..."/></envs>
+	envMap := map[string]string{}
+	if envBlock := regexp.MustCompile(`(?s)<envs>(.*?)</envs>`).FindStringSubmatch(xmlStr); envBlock != nil {
+		for _, em := range regexp.MustCompile(`<env\b([^>]*)/?>`).FindAllStringSubmatch(envBlock[1], -1) {
+			kM := regexp.MustCompile(`\bname="([^"]+)"`).FindStringSubmatch(em[1])
+			vM := regexp.MustCompile(`\bvalue="([^"]*)"`).FindStringSubmatch(em[1])
+			if kM != nil && vM != nil {
+				envMap[kM[1]] = expandRunMacro(vM[1], workspaceRoot)
+			}
+		}
+	}
+	for _, wdKey := range []string{"WORKING_DIRECTORY", "workingDirPath", "SCRIPT_WORKING_DIRECTORY", "working_directory"} {
+		if wd := findRunOption(xmlStr, wdKey); wd != "" {
+			resolved := filepath.Clean(filepath.FromSlash(expandRunMacro(wd, workspaceRoot)))
+			if st, err := os.Stat(resolved); err == nil && st.IsDir() {
+				rc.Cwd = resolved
+				break
+			}
+		}
+	}
+	if wdAttr := regexp.MustCompile(`<working-dir\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); wdAttr != nil {
+		resolved := filepath.Clean(filepath.FromSlash(expandRunMacro(wdAttr[1], workspaceRoot)))
+		if st, err := os.Stat(resolved); err == nil && st.IsDir() {
+			rc.Cwd = resolved
+		}
+	}
+
+	rawType := ""
 	if typeM != nil {
-		t = strings.ToLower(typeM[1])
+		rawType = typeM[1]
 	}
+	t := strings.ToLower(rawType)
+	factory := ""
+	if factoryM != nil {
+		factory = strings.ToLower(factoryM[1])
+	}
+
+	resolveWorkspacePython := func() string {
+		if sdkHome := findRunOption(xmlStr, "SDK_HOME"); sdkHome != "" {
+			cand := filepath.Clean(filepath.FromSlash(expandRunMacro(sdkHome, workspaceRoot)))
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand
+			}
+		}
+		pySub := "bin/python"
+		if runtime.GOOS == "windows" {
+			pySub = `Scripts\python.exe`
+		}
+		for _, vd := range []string{".venv", "venv", "env"} {
+			cand := filepath.Join(workspaceRoot, vd, pySub)
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand
+			}
+		}
+		if runtime.GOOS == "windows" {
+			return "python"
+		}
+		return "python3"
+	}
+
+	resolveGradleBin := func(baseDir string) string {
+		wrapper := "gradlew"
+		if runtime.GOOS == "windows" {
+			wrapper = "gradlew.bat"
+		}
+		for _, d := range []string{baseDir, workspaceRoot} {
+			if d == "" {
+				continue
+			}
+			cand := filepath.Join(d, wrapper)
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				return cand
+			}
+		}
+		return "gradle"
+	}
+
+	resolveJavaClasspath := func(baseDir string) string {
+		sep := ":"
+		if runtime.GOOS == "windows" {
+			sep = ";"
+		}
+		var cp []string
+		for _, d := range []string{
+			filepath.Join(baseDir, "target", "classes"),
+			filepath.Join(baseDir, "build", "classes", "java", "main"),
+			filepath.Join(baseDir, "build", "resources", "main"),
+			filepath.Join(workspaceRoot, "target", "classes"),
+			filepath.Join(workspaceRoot, "build", "classes", "java", "main"),
+		} {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				cp = append(cp, d)
+			}
+		}
+		outProd := filepath.Join(workspaceRoot, "out", "production")
+		if entries, err := os.ReadDir(outProd); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					cp = append(cp, filepath.Join(outProd, e.Name()))
+				}
+			}
+		}
+		if entries, err := os.ReadDir(filepath.Join(workspaceRoot, "lib")); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(strings.ToLower(e.Name()), ".jar") {
+					cp = append(cp, filepath.Join(workspaceRoot, "lib", e.Name()))
+				}
+			}
+		}
+		return strings.Join(cp, sep)
+	}
+
 	switch {
+	case strings.Contains(t, "compoundrunconfiguration"):
+		var targets []string
+		for _, tm := range regexp.MustCompile(`<toRun\b[^>]*name="([^"]+)"`).FindAllStringSubmatch(xmlStr, -1) {
+			if tm[1] != "" {
+				targets = append(targets, tm[1])
+			}
+		}
+		return rc, targets
+
 	case strings.Contains(t, "maven"):
 		rc.Type = "maven"
-		rc.Command = "mvn"
-		if m := regexp.MustCompile(`name="goals"\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); m != nil {
-			rc.Args = strings.Fields(m[1])
-		} else {
-			rc.Args = []string{"test"}
+		rc.Command = ResolveMavenExecutable(rc.Cwd, "")
+		goals := findRunOptionList(xmlStr, "goals")
+		if len(goals) == 0 {
+			if g := findRunOption(xmlStr, "goals"); g != "" {
+				goals = strings.Fields(g)
+			}
 		}
+		if len(goals) == 0 {
+			goals = []string{"package"}
+		}
+		if pomFile := findRunOption(xmlStr, "pomFileName"); pomFile != "" {
+			resolvedPom := filepath.Clean(filepath.FromSlash(expandRunMacro(pomFile, workspaceRoot)))
+			if _, err := os.Stat(resolvedPom); err == nil {
+				rc.Args = append(rc.Args, "-f", resolvedPom)
+			}
+		}
+		if profBlock := regexp.MustCompile(`(?s)<option\b[^>]*name="profilesMap"[^>]*>\s*<map>(.*?)</map>`).FindStringSubmatch(xmlStr); profBlock != nil {
+			var activeProfs []string
+			for _, em := range regexp.MustCompile(`<entry\b[^>]*key="([^"]+)"[^>]*value="true"`).FindAllStringSubmatch(profBlock[1], -1) {
+				activeProfs = append(activeProfs, em[1])
+			}
+			if len(activeProfs) > 0 {
+				rc.Args = append(rc.Args, "-P", strings.Join(activeProfs, ","))
+			}
+		}
+		if vm := findRunOption(xmlStr, "vmOptions"); vm != "" {
+			envMap["MAVEN_OPTS"] = vm
+		}
+		rc.Args = append(rc.Args, goals...)
+
+	case strings.Contains(t, "gradle"):
+		rc.Type = "gradle"
+		if extPath := findRunOption(xmlStr, "externalProjectPath"); extPath != "" {
+			resolved := filepath.Clean(filepath.FromSlash(expandRunMacro(extPath, workspaceRoot)))
+			if st, err := os.Stat(resolved); err == nil && st.IsDir() {
+				rc.Cwd = resolved
+			}
+		}
+		rc.Command = resolveGradleBin(rc.Cwd)
+		tasks := findRunOptionList(xmlStr, "taskNames")
+		if len(tasks) == 0 {
+			tasks = []string{"build"}
+		}
+		rc.Args = append(rc.Args, tasks...)
+		if sp := findRunOption(xmlStr, "scriptParameters"); sp != "" {
+			rc.Args = append(rc.Args, strings.Fields(sp)...)
+		}
+		if vm := findRunOption(xmlStr, "vmOptions"); vm != "" {
+			envMap["JAVA_OPTS"] = vm
+		}
+
+	case strings.Contains(t, "springboot"):
+		rc.Type = "springboot"
+		mainCls := findRunOption(xmlStr, "SPRING_BOOT_MAIN_CLASS")
+		if mainCls == "" {
+			mainCls = findRunOption(xmlStr, "MAIN_CLASS_NAME")
+		}
+		profiles := strings.TrimSpace(findRunOption(xmlStr, "ACTIVE_PROFILES"))
+		vmParams := strings.Fields(expandRunMacro(findRunOption(xmlStr, "VM_PARAMETERS"), workspaceRoot))
+		progParams := strings.Fields(expandRunMacro(findRunOption(xmlStr, "PROGRAM_PARAMETERS"), workspaceRoot))
+		if _, err := os.Stat(filepath.Join(rc.Cwd, "pom.xml")); err == nil {
+			rc.Command = ResolveMavenExecutable(rc.Cwd, "")
+			rc.Args = []string{"spring-boot:run"}
+			if mainCls != "" {
+				rc.Args = append(rc.Args, "-Dspring-boot.run.main-class="+mainCls)
+			}
+			if profiles != "" {
+				rc.Args = append(rc.Args, "-Dspring-boot.run.profiles="+profiles)
+			}
+			if len(vmParams) > 0 {
+				rc.Args = append(rc.Args, "-Dspring-boot.run.jvmArguments="+strings.Join(vmParams, " "))
+			}
+		} else if _, err := os.Stat(filepath.Join(rc.Cwd, "build.gradle")); err == nil || fileExistsSimple(filepath.Join(rc.Cwd, "build.gradle.kts")) {
+			rc.Command = resolveGradleBin(rc.Cwd)
+			rc.Args = []string{"bootRun"}
+			if profiles != "" {
+				envMap["SPRING_PROFILES_ACTIVE"] = profiles
+			}
+		} else if mainCls != "" {
+			rc.Command = "java"
+			rc.Args = append(rc.Args, vmParams...)
+			if cp := resolveJavaClasspath(rc.Cwd); cp != "" {
+				rc.Args = append(rc.Args, "-cp", cp)
+			}
+			rc.Args = append(rc.Args, mainCls)
+			if profiles != "" {
+				rc.Args = append(rc.Args, "--spring.profiles.active="+profiles)
+			}
+			rc.Args = append(rc.Args, progParams...)
+		}
+
+	case t == "junit" || strings.Contains(t, "junit"):
+		rc.Type = "junit"
+		mainCls := findRunOption(xmlStr, "MAIN_CLASS_NAME")
+		method := findRunOption(xmlStr, "METHOD_NAME")
+		target := mainCls
+		if mainCls != "" && method != "" {
+			target = mainCls + "#" + method
+		}
+		if fileExistsSimple(filepath.Join(rc.Cwd, "pom.xml")) || fileExistsSimple(filepath.Join(workspaceRoot, "pom.xml")) {
+			rc.Command = ResolveMavenExecutable(rc.Cwd, "")
+			rc.Args = []string{"test"}
+			if target != "" {
+				rc.Args = append(rc.Args, "-Dtest="+target)
+			}
+		} else if fileExistsSimple(filepath.Join(rc.Cwd, "build.gradle")) || fileExistsSimple(filepath.Join(rc.Cwd, "build.gradle.kts")) {
+			rc.Command = resolveGradleBin(rc.Cwd)
+			rc.Args = []string{"test"}
+			if mainCls != "" {
+				gTarget := mainCls
+				if method != "" {
+					gTarget += "." + method
+				}
+				rc.Args = append(rc.Args, "--tests", gTarget)
+			}
+		}
+
+	case strings.Contains(t, "goapplication") || strings.Contains(t, "gotest"):
+		rc.Type = "go"
+		rc.Command = "go"
+		isTest := strings.Contains(t, "gotest")
+		if dir := findRunOption(xmlStr, "directory"); dir != "" {
+			resolved := filepath.Clean(filepath.FromSlash(expandRunMacro(dir, workspaceRoot)))
+			if st, err := os.Stat(resolved); err == nil && st.IsDir() {
+				rc.Cwd = resolved
+			}
+		}
+		if isTest {
+			rc.Args = []string{"test", "-v"}
+			if pat := findRunOption(xmlStr, "pattern"); pat != "" {
+				rc.Args = append(rc.Args, "-run", pat)
+			}
+			if pkg := findRunOption(xmlStr, "package"); pkg != "" {
+				rc.Args = append(rc.Args, pkg)
+			} else {
+				rc.Args = append(rc.Args, "./...")
+			}
+		} else {
+			rc.Args = []string{"run"}
+			if goParams := findRunOption(xmlStr, "go_parameters"); goParams != "" {
+				rc.Args = append(rc.Args, strings.Fields(goParams)...)
+			}
+			if fileOpt := findRunOption(xmlStr, "file"); fileOpt != "" {
+				rc.Args = append(rc.Args, filepath.FromSlash(expandRunMacro(fileOpt, workspaceRoot)))
+			} else if pkg := findRunOption(xmlStr, "package"); pkg != "" {
+				rc.Args = append(rc.Args, pkg)
+			} else {
+				rc.Args = append(rc.Args, ".")
+			}
+			if pParams := findRunOption(xmlStr, "parameters"); pParams != "" {
+				rc.Args = append(rc.Args, strings.Fields(expandRunMacro(pParams, workspaceRoot))...)
+			}
+		}
+
+	case strings.Contains(t, "js.build_tools.npm") || t == "npm":
+		rc.Type = "npm"
+		pkgMgr := "npm"
+		if pmM := regexp.MustCompile(`<package-manager\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); pmM != nil {
+			lowPM := strings.ToLower(filepath.Base(pmM[1]))
+			for _, cand := range []string{"pnpm", "yarn", "bun", "npm"} {
+				if strings.Contains(lowPM, cand) {
+					pkgMgr = cand
+					break
+				}
+			}
+		}
+		if pjM := regexp.MustCompile(`<package-json\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); pjM != nil {
+			pjPath := filepath.Clean(filepath.FromSlash(expandRunMacro(pjM[1], workspaceRoot)))
+			if dir := filepath.Dir(pjPath); dir != "" {
+				if st, err := os.Stat(dir); err == nil && st.IsDir() {
+					rc.Cwd = dir
+				}
+			}
+		}
+		cmdVerb := "run"
+		if cM := regexp.MustCompile(`<command\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); cM != nil && cM[1] != "" {
+			cmdVerb = cM[1]
+		}
+		rc.Command = pkgMgr
+		rc.Args = []string{cmdVerb}
+		for _, sM := range regexp.MustCompile(`<script\s+value="([^"]+)"`).FindAllStringSubmatch(xmlStr, -1) {
+			if sM[1] != "" {
+				rc.Args = append(rc.Args, sM[1])
+			}
+		}
+		if aM := regexp.MustCompile(`<arguments\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); aM != nil && strings.TrimSpace(aM[1]) != "" {
+			rc.Args = append(rc.Args, strings.Fields(aM[1])...)
+		}
+
+	case strings.Contains(t, "nodejsconfiguration"):
+		rc.Type = "node"
+		rc.Command = "node"
+		if np := regexp.MustCompile(`node-parameters="([^"]+)"`).FindStringSubmatch(xmlStr); np != nil {
+			rc.Args = append(rc.Args, strings.Fields(np[1])...)
+		} else if npOpt := findRunOption(xmlStr, "node-parameters"); npOpt != "" {
+			rc.Args = append(rc.Args, strings.Fields(npOpt)...)
+		}
+		jsFile := ""
+		if jf := regexp.MustCompile(`path-to-js-file="([^"]+)"`).FindStringSubmatch(xmlStr); jf != nil {
+			jsFile = jf[1]
+		} else {
+			jsFile = findRunOption(xmlStr, "path-to-js-file")
+		}
+		if jsFile == "" {
+			return nil, nil
+		}
+		rc.Args = append(rc.Args, filepath.FromSlash(expandRunMacro(jsFile, workspaceRoot)))
+		if ap := regexp.MustCompile(`application-parameters="([^"]+)"`).FindStringSubmatch(xmlStr); ap != nil {
+			rc.Args = append(rc.Args, strings.Fields(expandRunMacro(ap[1], workspaceRoot))...)
+		}
+
+	case t == "tests" || strings.Contains(factory, "pytest") || strings.Contains(factory, "py.test") || strings.Contains(factory, "unittest"):
+		rc.Type = "pytest"
+		rc.Command = resolveWorkspacePython()
+		isUnittest := strings.Contains(factory, "unittest")
+		if isUnittest {
+			rc.Args = []string{"-m", "unittest"}
+		} else {
+			rc.Args = []string{"-m", "pytest"}
+		}
+		if kw := strings.Trim(findRunOption(xmlStr, "_new_keywords"), `"' `); kw != "" && !isUnittest {
+			rc.Args = append(rc.Args, "-k", kw)
+		}
+		if addArgs := strings.Trim(findRunOption(xmlStr, "_new_additionalArguments"), `"' `); addArgs != "" {
+			rc.Args = append(rc.Args, strings.Fields(addArgs)...)
+		}
+		if tgt := strings.Trim(findRunOption(xmlStr, "_new_target"), `"' `); tgt != "" {
+			rc.Args = append(rc.Args, expandRunMacro(tgt, workspaceRoot))
+		} else if sn := findRunOption(xmlStr, "SCRIPT_NAME"); sn != "" {
+			rc.Args = append(rc.Args, expandRunMacro(sn, workspaceRoot))
+		}
+
 	case strings.Contains(t, "python"):
 		rc.Type = "python"
-		rc.Command = "python3"
-		if m := regexp.MustCompile(`name="SCRIPT_NAME"\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); m != nil {
-			script := strings.ReplaceAll(m[1], "$PROJECT_DIR$", workspaceRoot)
-			rc.Args = []string{script}
+		rc.Command = resolveWorkspacePython()
+		script := expandRunMacro(findRunOption(xmlStr, "SCRIPT_NAME"), workspaceRoot)
+		if script == "" {
+			return nil, nil
 		}
+		if strings.EqualFold(findRunOption(xmlStr, "MODULE_MODE"), "true") {
+			rc.Args = append(rc.Args, "-m", script)
+		} else {
+			rc.Args = append(rc.Args, filepath.FromSlash(script))
+		}
+		if params := findRunOption(xmlStr, "PARAMETERS"); params != "" {
+			rc.Args = append(rc.Args, strings.Fields(expandRunMacro(params, workspaceRoot))...)
+		}
+
 	case strings.Contains(t, "application"):
+		mainCls := findRunOption(xmlStr, "MAIN_CLASS_NAME")
+		if mainCls == "" {
+			return nil, nil
+		}
 		rc.Type = "java"
 		rc.Command = "java"
-		if m := regexp.MustCompile(`name="MAIN_CLASS_NAME"\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); m != nil {
-			rc.Args = []string{m[1]}
+		if vm := findRunOption(xmlStr, "VM_PARAMETERS"); vm != "" {
+			rc.Args = append(rc.Args, strings.Fields(expandRunMacro(vm, workspaceRoot))...)
 		}
+		if cp := resolveJavaClasspath(rc.Cwd); cp != "" {
+			rc.Args = append(rc.Args, "-cp", cp)
+		}
+		rc.Args = append(rc.Args, mainCls)
+		if prog := findRunOption(xmlStr, "PROGRAM_PARAMETERS"); prog != "" {
+			rc.Args = append(rc.Args, strings.Fields(expandRunMacro(prog, workspaceRoot))...)
+		}
+
 	default:
-		if m := regexp.MustCompile(`name="SCRIPT_TEXT"\s+value="([^"]+)"`).FindStringSubmatch(xmlStr); m != nil {
-			rc.Command = m[1]
+		if st := findRunOption(xmlStr, "SCRIPT_TEXT"); strings.TrimSpace(st) != "" {
+			rc.Command = strings.TrimSpace(st)
+		} else if sp := findRunOption(xmlStr, "SCRIPT_PATH"); strings.TrimSpace(sp) != "" {
+			interp := strings.TrimSpace(findRunOption(xmlStr, "INTERPRETER_PATH"))
+			resolvedScript := filepath.FromSlash(expandRunMacro(sp, workspaceRoot))
+			if interp != "" {
+				rc.Command = interp
+				rc.Args = append(rc.Args, resolvedScript)
+			} else if runtime.GOOS != "windows" && strings.HasSuffix(strings.ToLower(resolvedScript), ".sh") {
+				rc.Command = "bash"
+				rc.Args = append(rc.Args, resolvedScript)
+			} else {
+				rc.Command = resolvedScript
+			}
+			if sOpts := findRunOption(xmlStr, "SCRIPT_OPTIONS"); sOpts != "" {
+				rc.Args = append(rc.Args, strings.Fields(expandRunMacro(sOpts, workspaceRoot))...)
+			}
 		}
 	}
-	return rc
+
+	if strings.TrimSpace(rc.Command) == "" {
+		return nil, nil
+	}
+	if len(envMap) > 0 {
+		rc.Env = envMap
+	}
+	return rc, nil
+}
+
+func fileExistsSimple(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }
 
 func (rm *RunnerManager) SaveConfig(cfg RunConfig) ([]RunConfig, error) {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	if cfg.ID == "" {
 		cfg.ID = fmt.Sprintf("rc-%d", time.Now().UnixNano())
 	}
@@ -791,6 +1497,9 @@ func (rm *RunnerManager) SaveConfig(cfg RunConfig) ([]RunConfig, error) {
 	found := false
 	for i := range list {
 		if list[i].ID == cfg.ID {
+			if cfg.WorkspaceRoot == "" {
+				cfg.WorkspaceRoot = list[i].WorkspaceRoot
+			}
 			list[i] = cfg
 			found = true
 			break
@@ -807,6 +1516,8 @@ func (rm *RunnerManager) SaveConfig(cfg RunConfig) ([]RunConfig, error) {
 }
 
 func (rm *RunnerManager) DeleteConfig(id string) error {
+	rm.mu.Lock()
+	defer rm.mu.Unlock()
 	var list, kept []RunConfig
 	if b, err := os.ReadFile(rm.configPath); err == nil {
 		_ = json.Unmarshal(b, &list)
@@ -831,7 +1542,19 @@ func (rm *RunnerManager) StopTask(taskID string) bool {
 	return false
 }
 
-// StreamExec runs a command and streams stdout/stderr lines via SSE!
+func (rm *RunnerManager) StopAll() {
+	rm.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(rm.running))
+	for _, c := range rm.running {
+		cancels = append(cancels, c)
+	}
+	rm.mu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+}
+
+// StreamExec runs a command in an isolated process group and streams stdout/stderr lines via SSE!
 func (rm *RunnerManager) StreamExec(w http.ResponseWriter, r *http.Request, taskID, cwd, command string, args []string, envMap map[string]string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -867,14 +1590,15 @@ func (rm *RunnerManager) StreamExec(w http.ResponseWriter, r *http.Request, task
 	var cmd *exec.Cmd
 	if len(args) == 0 && (strings.Contains(command, " ") || strings.Contains(command, "|") || strings.Contains(command, "&&")) {
 		if runtime.GOOS == "windows" {
-			cmd = exec.CommandContext(ctx, "cmd.exe", "/C", command)
+			cmd = exec.Command("cmd.exe", "/C", command)
 		} else {
-			cmd = exec.CommandContext(ctx, "/bin/sh", "-c", command)
+			cmd = exec.Command("/bin/sh", "-c", command)
 		}
 	} else {
 		resolvedBin, resolvedArgs := ResolveExecutable(command, args)
-		cmd = exec.CommandContext(ctx, resolvedBin, resolvedArgs...)
+		cmd = exec.Command(resolvedBin, resolvedArgs...)
 	}
+	configureProcessGroup(cmd)
 	if cwd != "" {
 		if st, err := os.Stat(cwd); err == nil && st.IsDir() {
 			cmd.Dir = cwd
@@ -904,6 +1628,15 @@ func (rm *RunnerManager) StreamExec(w http.ResponseWriter, r *http.Request, task
 		return
 	}
 
+	doneCh := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			killProcessTree(cmd)
+		case <-doneCh:
+		}
+	}()
+
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	streamPipe := func(rd io.Reader, kind string) {
@@ -921,6 +1654,7 @@ func (rm *RunnerManager) StreamExec(w http.ResponseWriter, r *http.Request, task
 	go streamPipe(stdout, "stdout")
 	go streamPipe(stderr, "stderr")
 	wg.Wait()
+	close(doneCh)
 
 	err = cmd.Wait()
 	code := 0

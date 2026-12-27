@@ -198,19 +198,27 @@ export function monacoThemeForApp(appTheme: string): string {
   return appTheme; // imported JetBrains theme id
 }
 
+let liveTemplateDisposables: monaco.IDisposable[] = [];
+
 export function registerLiveTemplates(templates: LiveTemplate[]) {
-  if (liveTemplatesRegistered || !templates.length) return;
+  for (const d of liveTemplateDisposables) {
+    try { d.dispose(); } catch {}
+  }
+  liveTemplateDisposables = [];
+  liveTemplatesRegistered = false;
+  if (!templates || !templates.length) return;
   liveTemplatesRegistered = true;
 
   const byLang = new Map<string, LiveTemplate[]>();
   for (const t of templates) {
-    const arr = byLang.get(t.language) || [];
+    const langKey = t.language === 'all' ? '*' : t.language;
+    const arr = byLang.get(langKey) || [];
     arr.push(t);
-    byLang.set(t.language, arr);
+    byLang.set(langKey, arr);
   }
 
   for (const [lang, list] of byLang.entries()) {
-    monaco.languages.registerCompletionItemProvider(lang, {
+    const disp = monaco.languages.registerCompletionItemProvider(lang, {
       provideCompletionItems(model, position) {
         const word = model.getWordUntilPosition(position);
         const range = {
@@ -231,25 +239,28 @@ export function registerLiveTemplates(templates: LiveTemplate[]) {
         };
       },
     });
+    liveTemplateDisposables.push(disp);
   }
 }
 
 let sqlCompletionRegistered = false;
 let liveSQLSchema: { tables?: { name: string; type: string }[]; columns?: Record<string, { name: string; type: string; primaryKey?: boolean }[]> } | null = null;
 
-function parseSQLTableAliases(fullSQL: string): Map<string, string> {
+function parseSQLTableAliases(fullSQL: string): { aliases: Map<string, string>; referencedTables: Set<string> } {
   const aliases = new Map<string, string>();
+  const referencedTables = new Set<string>();
   const re = /\b(?:FROM|JOIN|UPDATE|INTO)\s+[`"']?([A-Za-z_][A-Za-z0-9_]*)[`"']?(?:\s+(?:AS\s+)?[`"']?([A-Za-z_][A-Za-z0-9_]*)[`"']?)?/gi;
   const reserved = new Set(['WHERE', 'ON', 'SET', 'INNER', 'LEFT', 'RIGHT', 'OUTER', 'CROSS', 'JOIN', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'VALUES', 'SELECT']);
   let m: RegExpExecArray | null;
   while ((m = re.exec(fullSQL)) !== null) {
     const tbl = m[1];
     const alias = m[2];
+    if (tbl) referencedTables.add(tbl.toLowerCase());
     if (tbl && alias && !reserved.has(alias.toUpperCase())) {
       aliases.set(alias.toLowerCase(), tbl);
     }
   }
-  return aliases;
+  return { aliases, referencedTables };
 }
 
 export function updateSQLSchemaCompletions(
@@ -270,7 +281,7 @@ export function updateSQLSchemaCompletions(
   ];
 
   monaco.languages.registerCompletionItemProvider('sql', {
-    triggerCharacters: ['.', ' '],
+    triggerCharacters: ['.'],
     provideCompletionItems(model, position) {
       const word = model.getWordUntilPosition(position);
       const range = {
@@ -282,11 +293,12 @@ export function updateSQLSchemaCompletions(
       const linePrefix = model.getLineContent(position.lineNumber).slice(0, position.column - 1);
       const suggestions: monaco.languages.CompletionItem[] = [];
 
+      const { aliases: aliasMap, referencedTables } = parseSQLTableAliases(model.getValue());
+
       // Table.Column OR Alias.Column dot-completion (e.g. SELECT u. FROM users u)
       const dotMatch = linePrefix.match(/([A-Za-z_][A-Za-z0-9_]*)\.\w*$/);
       if (dotMatch && liveSQLSchema?.columns) {
         const rawRef = dotMatch[1];
-        const aliasMap = parseSQLTableAliases(model.getValue());
         const resolvedTbl = aliasMap.get(rawRef.toLowerCase()) || rawRef;
         const cols = liveSQLSchema.columns[resolvedTbl] ||
           Object.entries(liveSQLSchema.columns).find(([k]) => k.toLowerCase() === resolvedTbl.toLowerCase())?.[1] || [];
@@ -302,7 +314,8 @@ export function updateSQLSchemaCompletions(
         if (suggestions.length > 0) return { suggestions };
       }
 
-      // Live tables & views
+      const includeAllCols = referencedTables.size > 0 || word.word.length >= 2;
+      const seenCol = new Set<string>();
       for (const t of liveSQLSchema?.tables || []) {
         const cols = liveSQLSchema?.columns?.[t.name] || [];
         suggestions.push({
@@ -312,14 +325,18 @@ export function updateSQLSchemaCompletions(
           insertText: t.name,
           range,
         });
-        for (const c of cols) {
-          suggestions.push({
-            label: c.name,
-            kind: monaco.languages.CompletionItemKind.Field,
-            detail: `${t.name}.${c.name} (${c.type})`,
-            insertText: c.name,
-            range,
-          });
+        if (includeAllCols && (referencedTables.size === 0 || referencedTables.has(t.name.toLowerCase()))) {
+          for (const c of cols) {
+            if (seenCol.has(c.name) && referencedTables.size === 0) continue;
+            seenCol.add(c.name);
+            suggestions.push({
+              label: c.name,
+              kind: monaco.languages.CompletionItemKind.Field,
+              detail: `${t.name}.${c.name} (${c.type})`,
+              insertText: c.name,
+              range,
+            });
+          }
         }
       }
 

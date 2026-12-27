@@ -72,13 +72,23 @@ export const DEFAULT_ROLE_COLOR_RULES: RoleColorRule[] = [
   },
 ];
 
+const RESOLVED_RULES_CACHE = new WeakMap<object, RoleColorRule[]>();
+const DEFAULT_RESOLVED_SINGLETON: RoleColorRule[] = DEFAULT_ROLE_COLOR_RULES.map((r) => ({
+  ...r,
+  keywords: r.keywords.map((k) => k.trim()),
+}));
+
 export function resolveRoleRules(custom?: RoleColorRule[] | null): RoleColorRule[] {
   if (!custom || custom.length === 0) {
-    return DEFAULT_ROLE_COLOR_RULES.map((r) => ({ ...r, keywords: [...r.keywords] }));
+    return DEFAULT_RESOLVED_SINGLETON;
   }
+  // If caller already passed a resolved rule array containing all default IDs, return or cache directly
+  const cached = RESOLVED_RULES_CACHE.get(custom);
+  if (cached) return cached;
+
   const byId = new Map<string, RoleColorRule>();
-  for (const def of DEFAULT_ROLE_COLOR_RULES) {
-    byId.set(def.id, { ...def, keywords: [...def.keywords] });
+  for (const def of DEFAULT_RESOLVED_SINGLETON) {
+    byId.set(def.id, def);
   }
   const customOnly: RoleColorRule[] = [];
   for (const r of custom) {
@@ -89,7 +99,10 @@ export function resolveRoleRules(custom?: RoleColorRule[] | null): RoleColorRule
       customOnly.push({ ...r, keywords: Array.isArray(r.keywords) ? r.keywords : [] });
     }
   }
-  return [...Array.from(byId.values()), ...customOnly];
+  const resolved = [...Array.from(byId.values()), ...customOnly];
+  RESOLVED_RULES_CACHE.set(custom, resolved);
+  RESOLVED_RULES_CACHE.set(resolved, resolved);
+  return resolved;
 }
 
 export function hexToRgba(hex: string, alpha: number): string {
@@ -111,11 +124,11 @@ function matchRuleText(text: string, rules: RoleColorRule[]): RoleColorRule | nu
     if (!rule.enabled) continue;
     let score = 0;
     for (const kw of rule.keywords) {
-      const k = kw.trim();
-      if (!k) continue;
-      if (k.startsWith('@') || k.endsWith('(') || k.endsWith('/') || k.startsWith('.')) {
-        if (lower.includes(k.toLowerCase())) score += 4;
-      } else if (lower.includes(k.toLowerCase())) {
+      if (!kw) continue;
+      const kl = kw.toLowerCase();
+      if (kw.startsWith('@') || kw.endsWith('(') || kw.endsWith('/') || kw.startsWith('.')) {
+        if (lower.includes(kl)) score += 4;
+      } else if (lower.includes(kl)) {
         score += 2;
       }
     }
@@ -125,6 +138,8 @@ function matchRuleText(text: string, rules: RoleColorRule[]): RoleColorRule | nu
   }
   return best ? best.rule : null;
 }
+
+const PATH_ROLE_MEMO = new Map<string, { rulesRef: RoleColorRule[]; role: RoleColorRule | null }>();
 
 /**
  * Classifies a file's primary architectural role (for JetBrains File Colors in Tabs & Project Tree).
@@ -136,21 +151,30 @@ export function detectFileRole(
 ): RoleColorRule | null {
   const rules = resolveRoleRules(customRules);
   const normPath = (relPath || '').replace(/\\/g, '/');
-  // Test files take highest priority by filename pattern
-  const testRule = rules.find((r) => r.id === 'test' && r.enabled);
-  if (testRule && /(?:^|\/)(?:test_[^/]+\.py|[^/]+(?:Test|Tests|Spec)\.[a-z]+|[^/]+_test\.go|[^/]+\.(?:test|spec)\.[a-z]+)$/i.test(normPath)) {
-    return testRule;
+  if (!content && normPath) {
+    const hit = PATH_ROLE_MEMO.get(normPath);
+    if (hit && hit.rulesRef === rules) return hit.role;
   }
-  const byPath = matchRuleText(normPath, rules);
-  if (byPath) return byPath;
+  const testRule = rules.find((r) => r.id === 'test' && r.enabled);
+  let found: RoleColorRule | null = null;
+  if (testRule && /(?:^|\/)(?:test_[^/]+\.py|[^/]+(?:Test|Tests|Spec)\.[a-z]+|[^/]+_test\.go|[^/]+\.(?:test|spec)\.[a-z]+)$/i.test(normPath)) {
+    found = testRule;
+  } else {
+    found = matchRuleText(normPath, rules);
+  }
+  if (!content && normPath) {
+    if (PATH_ROLE_MEMO.size > 4000) PATH_ROLE_MEMO.clear();
+    PATH_ROLE_MEMO.set(normPath, { rulesRef: rules, role: found });
+  }
+  if (found) return found;
   if (content) {
-    const head = content.slice(0, 1400);
-    return matchRuleText(head, rules);
+    return matchRuleText(content.slice(0, 1400), rules);
   }
   return null;
 }
 
-const RE_BLOCK_START = /^\s*(?:(?:export\s+)?(?:default\s+)?(?:public|private|protected|internal|static|final|abstract|async|override|open|suspend)\s+)*(?:(?:class|interface|struct|enum|record|trait|def|func|function|const|let|var)\s+[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_<>,\s\[\]?]*\s+[A-Za-z_][A-Za-z0-9_]*\s*\()/;
+// Fast bounded linear-time block starter (zero catastrophic backtracking on long lines)
+const RE_BLOCK_START = /^\s*(?:export\s+)?(?:default\s+)?(?:(?:public|private|protected|internal|static|final|abstract|async|override|open|suspend)\s+){0,5}(?:(?:class|interface|struct|enum|record|trait|def|func|function|const|let|var)\s+[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_<>,\[\]?]{0,64}\s+[A-Za-z_][A-Za-z0-9_]*\s*\()/;
 const RE_DECORATOR = /^\s*@[A-Za-z_][A-Za-z0-9_.]*/;
 
 /**
@@ -164,15 +188,16 @@ export function analyzeCodeRoleBlocks(
   relPath: string,
   customRules?: RoleColorRule[] | null
 ): CodeRoleBlock[] {
+  if (!content || content.length > 360000) return [];
   const rules = resolveRoleRules(customRules);
-  const lines = content.split(/\r?\n/);
+  const allLines = content.split(/\r?\n/);
+  const lines = allLines.length > 3600 ? allLines.slice(0, 3600) : allLines;
   if (lines.length === 0 || (lines.length === 1 && !lines[0].trim())) return [];
 
   const lang = (language || '').toLowerCase();
   const isPython = lang === 'python';
   const blocks: CodeRoleBlock[] = [];
 
-  // For SQL / YAML / CSS / JSON files, classify as a single crisp functional block if matched
   if (lang === 'sql' || lang === 'yaml' || lang === 'css' || lang === 'scss' || lang === 'html' || lang === 'json') {
     const fRole = detectFileRole(relPath, content, rules);
     if (fRole) {
@@ -191,6 +216,10 @@ export function analyzeCodeRoleBlocks(
   let i = 0;
   while (i < lines.length && blocks.length < 120) {
     const raw = lines[i];
+    if (raw.length > 500) {
+      i++;
+      continue;
+    }
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
       i++;

@@ -21,7 +21,7 @@ interface ConsoleEntry {
   durationMs?: number;
 }
 
-export const PythonConsolePanel: React.FC<PythonConsolePanelProps> = ({
+export const PythonConsolePanel: React.FC<PythonConsolePanelProps> = React.memo(({
   workspaceRoot,
   activePython,
   pendingCode,
@@ -34,6 +34,15 @@ export const PythonConsolePanel: React.FC<PythonConsolePanelProps> = ({
   const [histIdx, setHistIdx] = useState(-1);
   const [tableVar, setTableVar] = useState<PythonVariable | null>(null);
   const outRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!tableVar) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTableVar(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [tableVar]);
 
   const execCode = async (snippet: string) => {
     const trimmed = snippet.trim();
@@ -287,4 +296,4 @@ export const PythonConsolePanel: React.FC<PythonConsolePanelProps> = ({
       )}
     </div>
   );
-};
+});

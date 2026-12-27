@@ -90,7 +90,7 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
   }, []);
 
-  const handleConfirm = () => {
+  const handleConfirm = useCallback(() => {
     if (!active) return;
     if (active.kind === 'prompt') {
       active.resolve(inputVal);
@@ -100,9 +100,9 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       active.resolve();
     }
     popNext();
-  };
+  }, [active, inputVal, popNext]);
 
-  const handleCancel = () => {
+  const handleCancel = useCallback(() => {
     if (!active) return;
     if (active.kind === 'prompt') {
       active.resolve(null);
@@ -112,7 +112,36 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       active.resolve();
     }
     popNext();
-  };
+  }, [active, popNext]);
+
+  // Capture-phase keyboard shield: prevents Escape / Enter from leaking to underlying parent modals!
+  useEffect(() => {
+    if (!active) return;
+    const onCaptureKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        handleCancel();
+      } else if (e.key === 'Enter' && (active.kind !== 'prompt' || !active.opts.multiline || e.ctrlKey || e.metaKey)) {
+        // Allow clicking explicitly focused Cancel button via Enter
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl?.getAttribute('data-testid') === 'ide-dialog-cancel') {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          handleCancel();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        handleConfirm();
+      }
+    };
+    window.addEventListener('keydown', onCaptureKeyDown, true);
+    return () => window.removeEventListener('keydown', onCaptureKeyDown, true);
+  }, [active, handleCancel, handleConfirm]);
 
   return (
     <DialogContext.Provider value={{ showPrompt, showConfirm, showAlert }}>
@@ -120,18 +149,9 @@ export const DialogProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       {active && (
         <div
           className="modal-backdrop"
+          data-testid="ide-dialog-backdrop"
           style={{ zIndex: 13000 }}
           onClick={handleCancel}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              handleCancel();
-            } else if (e.key === 'Enter' && (active.kind !== 'prompt' || !active.opts.multiline || e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
-              e.stopPropagation();
-              handleConfirm();
-            }
-          }}
           tabIndex={-1}
         >
           <div

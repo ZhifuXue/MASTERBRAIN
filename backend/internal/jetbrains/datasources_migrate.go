@@ -472,8 +472,69 @@ func convertJetBrainsDataSource(ds jbDataSourceXML, local jbLocalDataSourceXML, 
 		res.Database = strings.TrimPrefix(u.Path, "/")
 		applyJDBCURLAuthAndSSL(&res, u, propMap)
 
+	case strings.HasPrefix(low, "jdbc:redis:"), strings.HasPrefix(low, "redis://"), strings.HasPrefix(low, "rediss://"):
+		res.Driver = "redis"
+		cleaned := strings.TrimPrefix(raw, "jdbc:")
+		cleaned = strings.TrimPrefix(cleaned, "JDBC:")
+		if !strings.Contains(cleaned, "://") {
+			cleaned = "redis://" + strings.TrimPrefix(cleaned, "//")
+		}
+		u, err := url.Parse(cleaned)
+		if err != nil {
+			return MigratedDataSource{}, false
+		}
+		res.Host = u.Hostname()
+		if res.Host == "" {
+			res.Host = "127.0.0.1"
+		}
+		res.Port = 6379
+		if u.Port() != "" {
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+				res.Port = p
+			}
+		}
+		res.Database = strings.TrimPrefix(u.Path, "/")
+		if res.Database == "" {
+			res.Database = "0"
+		}
+		if strings.HasPrefix(low, "rediss://") {
+			res.SSLMode = "require"
+		}
+		applyJDBCURLAuthAndSSL(&res, u, propMap)
+		if res.Name == "" {
+			res.Name = fmt.Sprintf("Redis · %s:%d", res.Host, res.Port)
+		}
+		return res, true
+
+	case strings.HasPrefix(low, "jdbc:elasticsearch:"), strings.HasPrefix(low, "jdbc:es:"),
+		strings.Contains(strings.ToLower(ds.DriverRef+" "+ds.JdbcDriver), "elastic"):
+		res.Driver = "elasticsearch"
+		cleaned := normalizeJetBrainsJDBCURL(raw)
+		if strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "http://") {
+			cleaned = raw
+		}
+		u, err := url.Parse(cleaned)
+		if err != nil || u.Hostname() == "" {
+			return MigratedDataSource{}, false
+		}
+		res.Host = u.Hostname()
+		res.Port = 9200
+		if u.Port() != "" {
+			if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+				res.Port = p
+			}
+		}
+		if u.Scheme == "https" {
+			res.SSLMode = "require"
+		}
+		applyJDBCURLAuthAndSSL(&res, u, propMap)
+		if res.Name == "" {
+			res.Name = fmt.Sprintf("Elasticsearch · %s:%d", res.Host, res.Port)
+		}
+		return res, true
+
 	default:
-		// Fallback check on driver-ref / jdbc-driver for custom MySQL/PG wrappers
+		// Fallback check on driver-ref / jdbc-driver for custom MySQL/PG/Redis wrappers
 		drvHint := strings.ToLower(ds.DriverRef + " " + ds.JdbcDriver)
 		if strings.Contains(drvHint, "mysql") || strings.Contains(drvHint, "mariadb") {
 			res.Driver = "mysql"
@@ -507,6 +568,22 @@ func convertJetBrainsDataSource(ds jbDataSourceXML, local jbLocalDataSourceXML, 
 			} else {
 				return MigratedDataSource{}, false
 			}
+		} else if strings.Contains(drvHint, "redis") {
+			res.Driver = "redis"
+			cleaned := normalizeJetBrainsJDBCURL(raw)
+			if u, err := url.Parse(cleaned); err == nil && u.Hostname() != "" {
+				res.Host = u.Hostname()
+				res.Port = 6379
+				if u.Port() != "" {
+					if p, err := strconv.Atoi(u.Port()); err == nil && p > 0 {
+						res.Port = p
+					}
+				}
+				res.Database = strings.TrimPrefix(u.Path, "/")
+				applyJDBCURLAuthAndSSL(&res, u, propMap)
+				return res, true
+			}
+			return MigratedDataSource{}, false
 		} else {
 			return MigratedDataSource{}, false
 		}

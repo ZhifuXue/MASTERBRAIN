@@ -343,13 +343,24 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
     customRoleColors: resolveRoleRules(st?.customRoleColors),
   });
 
+  const initialThemeRef = React.useRef<string>(appState?.activeTheme || 'darcula');
+
   const refreshPlugins = () => api<PluginManifest[]>('/api/jetbrains/plugins').then((l) => setPlugins(l || [])).catch(() => {});
   const refreshTemplates = () => api<LiveTemplate[]>('/api/jetbrains/live-templates').then((l) => setTemplates(l || [])).catch(() => {});
   const refreshPython = (pyPath?: string) =>
-    api<any>(`/api/python/inspect${pyPath ? `?python=${encodeURIComponent(pyPath)}` : ''}`).then(setPyInfo).catch(() => {});
+    api<any>(`/api/python/inspect${pyPath ? `?python=${encodeURIComponent(pyPath)}` : ''}`).then((d) => d && setPyInfo(d)).catch(() => {});
+
+  const handleCancel = React.useCallback(() => {
+    const origTheme = initialThemeRef.current;
+    if (origTheme && draft?.activeTheme && draft.activeTheme !== origTheme) {
+      onThemeChange(origTheme);
+    }
+    onClose();
+  }, [draft?.activeTheme, onThemeChange, onClose]);
 
   useEffect(() => {
     if (!open) return;
+    initialThemeRef.current = appState?.activeTheme || 'darcula';
     if (initialSection) {
       setActiveNode(initialSection as SettingsNodeId);
     }
@@ -364,6 +375,18 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
     refreshPlugins();
     refreshTemplates();
   }, [open, initialSection, appState?.mavenHome, appState?.mavenSettingsPath, appState?.mavenLocalRepo, appState?.javaHome]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleCancel();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, handleCancel]);
 
   const filteredTree = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -460,8 +483,11 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      if (payload.activeTheme && payload.activeTheme !== appState?.activeTheme) {
-        onThemeChange(payload.activeTheme);
+      if (payload.activeTheme) {
+        initialThemeRef.current = payload.activeTheme;
+        if (payload.activeTheme !== appState?.activeTheme) {
+          onThemeChange(payload.activeTheme);
+        }
       }
       if (gitCfg.userName || gitCfg.userEmail) {
         await api('/api/git/config', {
@@ -489,8 +515,10 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
     setSaving(true);
     try {
       const nextState = await api<any>('/api/workspace/state/reset', { method: 'POST', body: '{}' });
+      const nextTheme = nextState.activeTheme || 'darcula';
+      initialThemeRef.current = nextTheme;
       setDraft(hydrateDraftFromState(nextState));
-      onThemeChange(nextState.activeTheme || 'darcula');
+      onThemeChange(nextTheme);
       onStateSaved(nextState);
       setConfirmReset(false);
       setStatusMsg('✓ 已恢复 JetBrains 默认设置（最近工程与书签已保留）');
@@ -576,14 +604,16 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
   const handleCreateVenv = async () => {
     setVenvBusy(true);
     try {
-      const res = await api<{ ok: boolean; interpreter: string }>('/api/python/venv/create', {
+      const res = await api<{ ok: boolean; pythonPath?: string; interpreter?: string; pythonInfo?: any }>('/api/python/venv/create', {
         method: 'POST',
-        body: JSON.stringify({ basePython: draft.pythonInterpreter || pyInfo.activePython || '', dirName: '.venv' }),
+        body: JSON.stringify({ basePython: draft.pythonInterpreter || pyInfo.activePython || '', dirName: '.venv', activate: true }),
       });
-      if (res?.interpreter) {
-        setDraft((prev: any) => ({ ...prev, pythonInterpreter: res.interpreter }));
-        await refreshPython(res.interpreter);
-        setStatusMsg(`✓ 已创建项目虚拟环境: ${res.interpreter}`);
+      const pyBin = res?.pythonPath || res?.interpreter;
+      if (pyBin) {
+        setDraft((prev: any) => ({ ...prev, pythonInterpreter: pyBin }));
+        if (res?.pythonInfo) setPyInfo(res.pythonInfo);
+        else await refreshPython(pyBin);
+        setStatusMsg(`✓ 已创建项目虚拟环境: ${pyBin}`);
       }
     } catch (e: any) {
       setStatusMsg(`Error: ${e.message}`);
@@ -597,12 +627,13 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
     if (!name) return;
     setPipBusy(true);
     try {
+      const targetPy = draft.pythonInterpreter || pyInfo.activePython || '';
       await api('/api/python/packages', {
         method: 'POST',
-        body: JSON.stringify({ op, pkg: name, python: draft.pythonInterpreter || pyInfo.activePython || '' }),
+        body: JSON.stringify({ op, package: name, pythonBin: targetPy }),
       });
       setPipPkgName('');
-      await refreshPython(draft.pythonInterpreter || pyInfo.activePython);
+      await refreshPython(targetPy);
       setStatusMsg(`✓ pip ${op} ${name} 完成`);
     } catch (e: any) {
       setStatusMsg(`Error: ${e.message}`);
@@ -630,7 +661,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
   });
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={handleCancel}>
       <div
         className="modal-box"
         data-testid="intellij-settings-modal"
@@ -644,7 +675,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
             <span>Settings</span>
             <span className="pill" style={{ fontSize: 10 }}>{fmtShortcut('Ctrl+Alt+S')}</span>
           </span>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} title="Close (Esc)">
+          <button type="button" className="btn btn-ghost btn-sm" onClick={handleCancel} title="Close (Esc)">
             <X size={13} />
           </button>
         </div>
@@ -1735,76 +1766,91 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
               )}
 
               {/* ==================== PYTHON INTERPRETER (PyCharm Pro) ==================== */}
-              {activeNode === 'python' && (
-                <>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>Python Interpreter (PyCharm 解释器与虚拟环境)</span>
-                    <button type="button" className="btn btn-sm" disabled={venvBusy} onClick={handleCreateVenv}>
-                      <Plus size={12} /> {venvBusy ? '创建中...' : '创建项目 .venv'}
-                    </button>
-                  </div>
-                  {pyInfo.candidates && pyInfo.candidates.length > 0 && (
-                    <select
-                      className="select mono"
-                      value={draft.pythonInterpreter || ''}
-                      onChange={(e) => {
-                        setDraft({ ...draft, pythonInterpreter: e.target.value });
-                        refreshPython(e.target.value);
-                      }}
-                    >
-                      <option value="">自动选择项目 .venv 或系统默认 ({pyInfo.activePython || 'python3'})</option>
-                      {pyInfo.candidates.map((c: any) => (
-                        <option key={c.path} value={c.path}>{c.version} — {c.path} ({c.source})</option>
-                      ))}
-                    </select>
-                  )}
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <input
-                      className="input mono"
-                      style={{ flex: 1 }}
-                      placeholder={pyInfo.activePython || '/usr/bin/python3'}
-                      value={draft.pythonInterpreter || ''}
-                      onChange={(e) => setDraft({ ...draft, pythonInterpreter: e.target.value })}
-                    />
-                    {window.jetlite?.openFileDialog && (
-                      <button type="button" className="btn btn-sm" onClick={() => browseFile('pythonInterpreter')}>
-                        <FolderOpen size={12.5} /> 选择
-                      </button>
-                    )}
-                  </div>
-
-                  {/* PyCharm Packages Table */}
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {activeNode === 'python' && (() => {
+                const pyEnvs: any[] = pyInfo.environments || pyInfo.candidates || [];
+                const pyPkgs: any[] = pyInfo.installedPackages || pyInfo.packages || [];
+                return (
+                  <>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>Installed Packages ({pyInfo.packages?.length || 0})</span>
-                      <div style={{ display: 'flex', gap: 5 }}>
-                        <input
-                          className="input mono"
-                          style={{ width: 170, height: 26, fontSize: 11 }}
-                          placeholder="pip install 包名..."
-                          value={pipPkgName}
-                          onChange={(e) => setPipPkgName(e.target.value)}
-                        />
-                        <button type="button" className="btn btn-primary btn-sm" disabled={pipBusy || !pipPkgName.trim()} onClick={() => handlePipOp('install', pipPkgName)}>
-                          <Plus size={11} /> 安装
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>Python Interpreter (PyCharm 解释器与虚拟环境)</span>
+                      <button type="button" className="btn btn-sm" data-testid="settings-create-venv-btn" disabled={venvBusy} onClick={handleCreateVenv}>
+                        <Plus size={12} /> {venvBusy ? '创建中...' : '创建项目 .venv'}
+                      </button>
+                    </div>
+                    {pyEnvs.length > 0 && (
+                      <select
+                        className="select mono"
+                        data-testid="settings-python-env-select"
+                        value={draft.pythonInterpreter || ''}
+                        onChange={(e) => {
+                          setDraft({ ...draft, pythonInterpreter: e.target.value });
+                          refreshPython(e.target.value);
+                        }}
+                      >
+                        <option value="">自动选择项目 .venv 或系统默认 ({pyInfo.activePython || 'python3'})</option>
+                        {pyEnvs.map((c: any) => (
+                          <option key={c.path} value={c.path}>
+                            {c.version || c.name || 'Python'} — {c.path} ({c.kind || c.source || 'env'})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        className="input mono"
+                        data-testid="settings-python-path-input"
+                        style={{ flex: 1 }}
+                        placeholder={pyInfo.activePython || '/usr/bin/python3'}
+                        value={draft.pythonInterpreter || ''}
+                        onChange={(e) => setDraft({ ...draft, pythonInterpreter: e.target.value })}
+                      />
+                      {window.jetlite?.openFileDialog && (
+                        <button type="button" className="btn btn-sm" onClick={() => browseFile('pythonInterpreter')}>
+                          <FolderOpen size={12.5} /> 选择
                         </button>
+                      )}
+                    </div>
+
+                    {/* PyCharm Packages Table */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600 }} data-testid="settings-python-pkgs-count">
+                          Installed Packages ({pyPkgs.length})
+                        </span>
+                        <div style={{ display: 'flex', gap: 5 }}>
+                          <input
+                            className="input mono"
+                            style={{ width: 170, height: 26, fontSize: 11 }}
+                            placeholder="pip install 包名..."
+                            value={pipPkgName}
+                            onChange={(e) => setPipPkgName(e.target.value)}
+                          />
+                          <button type="button" className="btn btn-primary btn-sm" disabled={pipBusy || !pipPkgName.trim()} onClick={() => handlePipOp('install', pipPkgName)}>
+                            <Plus size={11} /> 安装
+                          </button>
+                        </div>
+                      </div>
+                      <div style={{ maxHeight: 200, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 7 }}>
+                        {pyPkgs.slice(0, 100).map((pk: any, idx: number) => (
+                          <div key={pk.name} className="mono" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 10px', fontSize: 11, borderTop: idx > 0 ? '1px solid var(--border)' : 'none' }}>
+                            <span>{pk.name}</span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              <span style={{ color: 'var(--text-muted)' }}>{pk.version}</span>
+                              <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '0 4px', fontSize: 10 }} disabled={pipBusy} onClick={() => handlePipOp('upgrade', pk.name)}>↑</button>
+                              <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '0 4px', fontSize: 10, color: 'var(--red)' }} disabled={pipBusy} onClick={() => handlePipOp('uninstall', pk.name)}>×</button>
+                            </div>
+                          </div>
+                        ))}
+                        {pyPkgs.length === 0 && (
+                          <div style={{ padding: 14, textAlign: 'center', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                            当前环境未列出已安装的第三方 pip 包
+                          </div>
+                        )}
                       </div>
                     </div>
-                    <div style={{ maxHeight: 200, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 7 }}>
-                      {(pyInfo.packages || []).slice(0, 80).map((pk: any, idx: number) => (
-                        <div key={pk.name} className="mono" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 10px', fontSize: 11, borderTop: idx > 0 ? '1px solid var(--border)' : 'none' }}>
-                          <span>{pk.name}</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span style={{ color: 'var(--text-muted)' }}>{pk.version}</span>
-                            <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '0 4px', fontSize: 10 }} disabled={pipBusy} onClick={() => handlePipOp('upgrade', pk.name)}>↑</button>
-                            <button type="button" className="btn btn-ghost btn-sm" style={{ padding: '0 4px', fontSize: 10, color: 'var(--red)' }} disabled={pipBusy} onClick={() => handlePipOp('uninstall', pk.name)}>×</button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              )}
+                  </>
+                );
+              })()}
 
               {/* ==================== GIT ==================== */}
               {activeNode === 'git' && (
@@ -2250,7 +2296,7 @@ export const IntelliJSettingsModal: React.FC<IntelliJSettingsModalProps> = ({
             {statusMsg}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
-            <button type="button" className="btn" onClick={onClose}>取消 (Cancel)</button>
+            <button type="button" className="btn" data-testid="settings-cancel-btn" onClick={handleCancel}>取消 (Cancel)</button>
             <button type="button" className="btn" data-testid="settings-apply-btn" disabled={saving} onClick={() => saveSettings(false)}>应用 (Apply)</button>
             <button type="button" className="btn btn-primary" data-testid="settings-ok-btn" disabled={saving} onClick={() => saveSettings(true)}>
               <Check size={13} /> 确定 (OK)

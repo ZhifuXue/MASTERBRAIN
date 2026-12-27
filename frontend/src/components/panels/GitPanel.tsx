@@ -80,7 +80,7 @@ interface GitCommitPanelProps {
   fontSize: number;
 }
 
-export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
+export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
   workspaceRoot,
   status,
   onRefresh,
@@ -1317,7 +1317,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = ({
       )}
     </div>
   );
-};
+});
 
 interface GitLogPanelProps {
   workspaceRoot: string;
@@ -1334,7 +1334,7 @@ interface GitLogPanelProps {
   onAICodeReview: (diff: string, title: string) => void;
 }
 
-export const GitLogPanel: React.FC<GitLogPanelProps> = ({
+export const GitLogPanel: React.FC<GitLogPanelProps> = React.memo(({
   workspaceRoot,
   fileFilter,
   initialSubTab,
@@ -1364,6 +1364,7 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
   const [statusMsg, setStatusMsg] = useState('');
   const [dirtyCheckout, setDirtyCheckout] = useState<{ branch: string; err: string } | null>(null);
   const [commitCtxMenu, setCommitCtxMenu] = useState<{ x: number; y: number; commit: GitCommitInfo } | null>(null);
+  const [commitFileCtxMenu, setCommitFileCtxMenu] = useState<{ x: number; y: number; hash: string; file: GitCommitFile } | null>(null);
   const [resetModalCommit, setResetModalCommit] = useState<GitCommitInfo | null>(null);
   const [resetMode, setResetMode] = useState<'soft' | 'mixed' | 'hard'>('mixed');
 
@@ -1372,16 +1373,32 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
   }, [initialSubTab]);
 
   useEffect(() => {
-    if (!commitCtxMenu) return;
-    const close = () => setCommitCtxMenu(null);
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setCommitCtxMenu(null); };
+    const onGlobalClose = (ev: Event) => {
+      const src = (ev as CustomEvent)?.detail?.source;
+      if (src !== 'git-log') {
+        setCommitCtxMenu(null);
+        setCommitFileCtxMenu(null);
+      }
+    };
+    window.addEventListener('mb:close-menus', onGlobalClose);
+    return () => window.removeEventListener('mb:close-menus', onGlobalClose);
+  }, []);
+
+  useEffect(() => {
+    if (!commitCtxMenu && !commitFileCtxMenu) return;
+    window.dispatchEvent(new CustomEvent('mb:close-menus', { detail: { source: 'git-log' } }));
+    const close = () => {
+      setCommitCtxMenu(null);
+      setCommitFileCtxMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     window.addEventListener('click', close);
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [commitCtxMenu]);
+  }, [commitCtxMenu, commitFileCtxMenu]);
 
   const loadAll = async () => {
     if (!workspaceRoot) return;
@@ -1655,7 +1672,23 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
                   Changed Files ({commitFiles.length}) — click to view Diff
                 </div>
                 {commitFiles.map((f) => (
-                  <div key={f.path} className="tree-row" style={{ paddingLeft: 6 }} onClick={() => onOpenCommitFileDiff(selectedCommit.hash, f.path)}>
+                  <div
+                    key={f.path}
+                    className="tree-row"
+                    style={{ paddingLeft: 6 }}
+                    onClick={() => onOpenCommitFileDiff(selectedCommit.hash, f.path)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setCommitCtxMenu(null);
+                      setCommitFileCtxMenu({
+                        x: Math.max(8, Math.min(e.clientX, window.innerWidth - 210)),
+                        y: Math.max(8, Math.min(e.clientY, window.innerHeight - 150)),
+                        hash: selectedCommit.hash,
+                        file: f,
+                      });
+                    }}
+                  >
                     <span className={`pill ${f.status.startsWith('A') ? 'pill-green' : f.status.startsWith('D') ? 'pill-red' : 'pill-blue'}`} style={{ width: 20, justifyContent: 'center' }}>{f.status[0]}</span>
                     <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.path}</span>
                     <span className="mono" style={{ color: 'var(--green-bright)', fontSize: 11 }}>+{f.adds}</span>
@@ -1953,6 +1986,41 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
         </div>
       )}
 
+      {/* IntelliJ Git Log Changed File Right-Click Context Menu */}
+      {commitFileCtxMenu && (
+        <div
+          className="context-menu"
+          data-testid="git-log-file-context-menu"
+          style={{ left: commitFileCtxMenu.x, top: commitFileCtxMenu.y, minWidth: 205 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div
+            className="ctx-item"
+            onClick={() => {
+              const m = commitFileCtxMenu;
+              setCommitFileCtxMenu(null);
+              onOpenCommitFileDiff(m.hash, m.file.path);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <ArrowLeftRight size={13} /> 显示此提交差异 (Show Diff)
+            </span>
+          </div>
+          <div
+            className="ctx-item"
+            onClick={() => {
+              navigator.clipboard?.writeText(commitFileCtxMenu.file.path).catch(() => {});
+              setStatusMsg(`已复制路径: ${commitFileCtxMenu.file.path}`);
+              setCommitFileCtxMenu(null);
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <Copy size={13} /> 复制相对路径 (Copy Path)
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* IntelliJ Git Log Right-Click Commit Context Menu */}
       {commitCtxMenu && (
         <div
@@ -2055,11 +2123,10 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
             onClick={() => {
               const c = commitCtxMenu.commit;
               setCommitCtxMenu(null);
-              selectCommit(c);
-              setStatusMsg(`正在展开 ${c.shortHash} 相对本地差异文件`);
+              onCompareBranch(c.hash);
             }}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><Copy size={13} /> 与本地对比 (Compare with Local)</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}><ArrowLeftRight size={13} /> 与本地对比 (Compare with Local)</span>
           </div>
           <div className="ctx-sep" />
           <div
@@ -2139,4 +2206,4 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = ({
       )}
     </div>
   );
-};
+});

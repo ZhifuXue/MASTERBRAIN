@@ -11,6 +11,7 @@ export interface JoyCodeToolWindowProps {
   workspaceRoot: string;
   activeTab?: OpenTab;
   selectedText?: string;
+  pendingPrompt?: { text: string; nonce: number } | null;
   onOpenDiff?: (change: PlannedFileChange) => void;
   onFilesChanged?: (paths: string[]) => void;
   onToast?: (msg: string) => void;
@@ -55,10 +56,11 @@ const SLASH_COMMANDS = [
   { cmd: '/plan', label: '拆解多文件改造方案（先规划后执行）', prompt: '请先给出清晰的分步改造方案与涉及文件清单（Plan），确认后再执行修改：' },
 ];
 
-export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = ({
+export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = React.memo(({
   workspaceRoot,
   activeTab,
   selectedText,
+  pendingPrompt,
   onOpenDiff,
   onFilesChanged,
   onToast,
@@ -90,6 +92,29 @@ export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = ({
     () => sessions.find((s) => s.id === activeSessionId) || sessions[0],
     [sessions, activeSessionId]
   );
+
+  useEffect(() => {
+    if (!showAtMenu && !showSlashMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowAtMenu(false);
+        setShowSlashMenu(false);
+      }
+    };
+    const onClickOutside = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el?.closest?.('[data-testid="joycode-at-popover"]') || el?.closest?.('[data-testid="joycode-slash-popover"]')) return;
+      if (el?.closest?.('button[title="引用 @ 上下文"]') || el?.closest?.('button[title="快捷 / 斜杠命令"]')) return;
+      setShowAtMenu(false);
+      setShowSlashMenu(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousedown', onClickOutside);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousedown', onClickOutside);
+    };
+  }, [showAtMenu, showSlashMenu]);
 
   useEffect(() => {
     api<AIProvider[]>('/api/ai/providers').then((list) => {
@@ -324,6 +349,14 @@ export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = ({
       abortRef.current = null;
     }
   };
+
+  const sendPromptRef = useRef(sendPrompt);
+  sendPromptRef.current = sendPrompt;
+  useEffect(() => {
+    if (pendingPrompt?.text) {
+      sendPromptRef.current(pendingPrompt.text);
+    }
+  }, [pendingPrompt?.nonce]);
 
   const applyPlan = async (msgId: string, plan: VisualEditPlan) => {
     try {
@@ -776,4 +809,4 @@ export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1301,6 +1301,14 @@ textarea:focus-visible {
   background: var(--accent);
   box-shadow: 0 0 8px rgba(66, 130, 246, 0.55);
 }
+body.is-resizing,
+body.is-resizing * {
+  user-select: none !important;
+}
+body.is-resizing iframe,
+body.is-resizing webview {
+  pointer-events: none !important;
+}
 
 /* ==================== TREES, GIT CHANGELISTS, BADGES & POPOVERS ==================== */
 .tree-row {
@@ -1515,7 +1523,8 @@ textarea:focus-visible {
   max-height: calc(100vh - 24px);
   overflow-y: auto;
 }
-.ctx-submenu.flip-left {
+.ctx-submenu.flip-left,
+.ctx-submenu.ctx-submenu-left {
   left: auto;
   right: calc(100% - 2px);
 }
