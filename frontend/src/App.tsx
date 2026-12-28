@@ -182,6 +182,7 @@ export const App: React.FC = () => {
           (p.hasWebView ||
             p.uiAdapter === 'joycode-native' ||
             p.uiAdapter === 'devhelper-native' ||
+            p.uiAdapter === 'dongboot-native' ||
             (p.toolWindows && p.toolWindows.length > 0))
       ),
     [installedPlugins]
@@ -826,7 +827,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleMigrated = async (res: { report: any; state: any }) => {
+  const handleMigrated = async (res: { report: any; state: any; commitPlugins?: any }) => {
     const info = await refreshWorkspace();
     await Promise.all([
       refreshDefaultDB(),
@@ -842,7 +843,14 @@ export const App: React.FC = () => {
       const dbCnt = rep.dataSources?.length || 0;
       const mvnNote = rep.settings?.mavenSettingsPath || rep.settings?.mavenHome || rep.settings?.mavenLocalRepo ? ' · Maven 配置已同步' : '';
       const dbNote = dbCnt > 0 ? ` · 数据库 ${dbCnt}` : '';
-      showToast(`已从 ${rep.sourceProduct || rep.sourceFamily} 一键导入（插件 ${pCnt} · 主题 ${tCnt} · 模板 ${sCnt}${dbNote}${mvnNote}）`);
+      const cp = res.commitPlugins;
+      const aiCommitNames = [
+        cp?.dongBootDetected ? 'DongBoot AI总结/扫描' : '',
+        cp?.devHelperDetected ? 'DevHelper' : '',
+        cp?.joyCodeDetected ? 'JoyCode' : '',
+      ].filter(Boolean);
+      const aiCommitNote = aiCommitNames.length > 0 ? ` · ${aiCommitNames.join('/')}已接入` : '';
+      showToast(`已从 ${rep.sourceProduct || rep.sourceFamily} 一键导入（插件 ${pCnt} · 主题 ${tCnt} · 模板 ${sCnt}${dbNote}${mvnNote}${aiCommitNote}）`);
     }
   };
 
@@ -4562,21 +4570,24 @@ export const App: React.FC = () => {
                       setShowBranchCompareModal(true);
                     }}
                     focusRequest={gitFocusRequest}
+                    refreshBridgeNonce={pluginRefreshKey}
                     onBeforeGitReadOrMutate={flushDirtyTabsForGit}
                     onAfterWorkingTreeChanged={syncOpenTabsWithDisk}
                     onAIGenerateCommit={(diff, meta) => {
-                      const style = meta?.style || 'devhelper-zh';
-                      const useZH = meta?.lang === 'zh' || style === 'devhelper-zh' || style === 'joycode-detailed' || style === 'single-line-zh';
+                      const style = meta?.style || 'dongboot-zh';
+                      const useZH = meta?.lang === 'zh' || style === 'dongboot-zh' || style === 'devhelper-zh' || style === 'joycode-detailed' || style === 'single-line-zh';
                       const styleDesc =
-                        style === 'joycode-detailed'
-                          ? 'Style: joycode-detailed (简明中文 Conventional Commit 主题行 + 空行 + 3-5 条关键变动要点列表)。'
-                          : style === 'single-line-zh'
-                            ? 'Style: single-line-zh (仅输出一行简洁的中文 Conventional Commit 主题，<= 72 字符，不要正文列表)。'
-                            : style === 'conventional-en'
-                              ? 'Style: conventional-en (concise English Conventional Commit subject <= 72 chars + optional bullet points).'
-                              : 'Style: devhelper-zh (符合京东 DevHelper 习惯的简体中文 Conventional Commit：主题行 <= 72 字符 + 空行 + 精炼变更要点)。';
+                        style === 'dongboot-zh'
+                          ? 'Style: dongboot-zh (仿照 DongBoot AI总结规范：首行使用简明中文 Conventional Commit 标题 "<type>: <核心变更概括>" 不加多余 scope 括号，空一行后输出 2-5 条以 "- " 开头的精炼中文改动要点，每条直接描述具体业务/逻辑/状态/校验改动，禁止输出多余解释或代码块围栏)。'
+                          : style === 'joycode-detailed'
+                            ? 'Style: joycode-detailed (简明中文 Conventional Commit 主题行 + 空行 + 3-5 条关键变动要点列表)。'
+                            : style === 'single-line-zh'
+                              ? 'Style: single-line-zh (仅输出一行简洁的中文 Conventional Commit 主题，<= 72 字符，不要正文列表)。'
+                              : style === 'conventional-en'
+                                ? 'Style: conventional-en (concise English Conventional Commit subject <= 72 chars + optional bullet points).'
+                                : 'Style: devhelper-zh (符合京东 DevHelper 习惯的简体中文 Conventional Commit：主题行 <= 72 字符 + 空行 + 精炼变更要点)。';
                       const extras: string[] = [styleDesc];
-                      if (useZH) extras.push('Language: 请使用简体中文描述变更，保留类名、函数名与文件名原样。');
+                      if (useZH) extras.push('Language: 请使用简体中文描述变更，保留类名、函数名、状态码与文件名原样。');
                       if (meta?.ticket) extras.push(`Ticket prefix to include: ${meta.ticket}`);
                       if (meta?.amend) extras.push('Note: this is an --amend commit message.');
                       if (meta?.customPrompt) extras.push(`Custom instruction: ${meta.customPrompt}`);
@@ -4584,11 +4595,13 @@ export const App: React.FC = () => {
                       const prompt = `${useZH ? '请为以下 Git diff 生成一条规范的中文 Conventional Commit 提交信息。' : 'Generate a clean Conventional Commit message for this diff.'}\n${extras.join('\n')}`;
                       return runOneShotAI('commit-msg', prompt, [{ kind: 'git-diff', title: 'Staged/Working Diff', content: diff }], 25000, meta?.preferredProviderId);
                     }}
-                    onAICodeReview={(diff, title) => {
+                    onAICodeReview={(diff, title, mode) => {
                       setRightTool('ai');
                       setPendingAI({
                         action: 'code-review',
-                        prompt: `Review ${title} carefully for bugs, edge cases, and improvements.`,
+                        prompt: mode === 'dongboot-scan'
+                          ? `请作为 DongBoot AI代码扫描助手，针对「${title}」的当前勾选变更执行严格的代码质量与安全扫描：\n1. 排查潜在空指针(NPE)、边界条件、状态流转遗漏与异常吞没\n2. 排查并发/事务/资源泄漏与性能隐患\n3. 排查安全风险（注入、越权、硬编码密钥/敏感信息）\n4. 按「严重程度（高/中/低）+ 文件与行号 + 问题描述 + 修复建议」输出精炼中文扫描报告。`
+                          : `Review ${title} carefully for bugs, edge cases, and improvements.`,
                         attachments: [{ kind: 'git-diff', title, content: diff }],
                       });
                     }}

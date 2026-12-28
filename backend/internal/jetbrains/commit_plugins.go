@@ -12,27 +12,28 @@ import (
 )
 
 // DetectedCommitPlugin describes a discovered JetBrains/VSCode/local AI commit helper plugin
-// such as JD DevHelper, JoyCode, JoyCoder, Git Commit Message Helper, or AI Commit.
+// such as DongBoot, JD DevHelper, JoyCode, JoyCoder, Git Commit Message Helper, or AI Commit.
 type DetectedCommitPlugin struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
-	Kind    string `json:"kind"`   // "devhelper", "joycode", "commit-helper"
+	Kind    string `json:"kind"`   // "dongboot", "devhelper", "joycode", "commit-helper"
 	Source  string `json:"source"` // "imported", "jetbrains-plugins", "jetbrains-options", "desktop-app", "home-config"
 	Path    string `json:"path,omitempty"`
 }
 
-// CommitAssistantPrefs persists user preferences for the DevHelper / JoyCode-compatible AI Commit assistant.
+// CommitAssistantPrefs persists user preferences for the DongBoot / DevHelper / JoyCode-compatible AI Commit assistant.
 type CommitAssistantPrefs struct {
-	Style        string `json:"style"` // "devhelper-zh", "joycode-detailed", "single-line-zh", "conventional-en"
+	Style        string `json:"style"` // "dongboot-zh", "devhelper-zh", "joycode-detailed", "single-line-zh", "conventional-en"
 	Lang         string `json:"lang"`  // "zh" or "en"
 	AutoTicket   bool   `json:"autoTicket"`
 	TicketPrefix string `json:"ticketPrefix,omitempty"`
 	CustomPrompt string `json:"customPrompt,omitempty"`
 }
 
-// CommitPluginBridgeStatus reports detected JD DevHelper / JoyCode plugins, gateway config, and active prefs.
+// CommitPluginBridgeStatus reports detected DongBoot / JD DevHelper / JoyCode plugins, gateway config, and active prefs.
 type CommitPluginBridgeStatus struct {
+	DongBootDetected  bool                   `json:"dongBootDetected"`
 	DevHelperDetected bool                   `json:"devHelperDetected"`
 	JoyCodeDetected   bool                   `json:"joyCodeDetected"`
 	Style             string                 `json:"style"`
@@ -52,18 +53,18 @@ func (m *Manager) commitPrefsPath() string {
 	return filepath.Join(m.configDir, "commit-assistant.json")
 }
 
-// LoadCommitAssistantPrefs returns persisted DevHelper/JoyCode commit preferences (if any).
+// LoadCommitAssistantPrefs returns persisted DongBoot/DevHelper/JoyCode commit preferences (if any).
 func (m *Manager) LoadCommitAssistantPrefs() (CommitAssistantPrefs, bool) {
 	b, err := os.ReadFile(m.commitPrefsPath())
 	if err != nil {
-		return CommitAssistantPrefs{Style: "devhelper-zh", Lang: "zh", AutoTicket: true}, false
+		return CommitAssistantPrefs{Style: "dongboot-zh", Lang: "zh", AutoTicket: true}, false
 	}
 	var p CommitAssistantPrefs
 	if json.Unmarshal(b, &p) != nil {
-		return CommitAssistantPrefs{Style: "devhelper-zh", Lang: "zh", AutoTicket: true}, false
+		return CommitAssistantPrefs{Style: "dongboot-zh", Lang: "zh", AutoTicket: true}, false
 	}
 	if p.Style == "" {
-		p.Style = "devhelper-zh"
+		p.Style = "dongboot-zh"
 	}
 	if p.Lang == "" {
 		if p.Style == "conventional-en" {
@@ -78,9 +79,9 @@ func (m *Manager) LoadCommitAssistantPrefs() (CommitAssistantPrefs, bool) {
 // SaveCommitAssistantPrefs persists user preferences for AI Commit generation.
 func (m *Manager) SaveCommitAssistantPrefs(prefs CommitAssistantPrefs) error {
 	switch prefs.Style {
-	case "devhelper-zh", "joycode-detailed", "single-line-zh", "conventional-en":
+	case "dongboot-zh", "devhelper-zh", "joycode-detailed", "single-line-zh", "conventional-en":
 	default:
-		prefs.Style = "devhelper-zh"
+		prefs.Style = "dongboot-zh"
 	}
 	if prefs.Style == "conventional-en" && prefs.Lang == "" {
 		prefs.Lang = "en"
@@ -110,6 +111,8 @@ var (
 func classifyCommitPluginKind(hay string) string {
 	low := strings.ToLower(hay)
 	switch {
+	case strings.Contains(low, "dongboot") || strings.Contains(low, "dong-boot") || strings.Contains(low, "dong_boot"):
+		return "dongboot"
 	case strings.Contains(low, "devhelper") || strings.Contains(low, "dev-helper") || strings.Contains(low, "dev_helper"):
 		return "devhelper"
 	case strings.Contains(low, "joycode") || strings.Contains(low, "joycoder"):
@@ -125,6 +128,17 @@ func classifyCommitPluginKind(hay string) string {
 	}
 }
 
+func markCommitPluginKind(status *CommitPluginBridgeStatus, kind string) {
+	switch kind {
+	case "dongboot":
+		status.DongBootDetected = true
+	case "devhelper":
+		status.DevHelperDetected = true
+	case "joycode":
+		status.JoyCodeDetected = true
+	}
+}
+
 func parseKVForCommitGateway(k, v string, status *CommitPluginBridgeStatus, source string) {
 	kl := strings.ToLower(strings.TrimSpace(k))
 	val := strings.TrimSpace(html.UnescapeString(v))
@@ -135,7 +149,7 @@ func parseKVForCommitGateway(k, v string, status *CommitPluginBridgeStatus, sour
 	case status.GatewayBaseURL == "" &&
 		(strings.HasPrefix(val, "http://") || strings.HasPrefix(val, "https://")) &&
 		(kl == "apiurl" || kl == "baseurl" || kl == "apibase" || kl == "endpoint" ||
-			kl == "serverurl" || kl == "llmurl" || kl == "openaibaseurl" ||
+			kl == "serverurl" || kl == "llmurl" || kl == "openaibaseurl" || kl == "aiurl" ||
 			strings.Contains(kl, "baseurl") || strings.Contains(kl, "apiurl") ||
 			strings.Contains(kl, "apibase") || strings.Contains(kl, "endpoint")):
 		status.GatewayBaseURL = strings.TrimRight(val, "/")
@@ -155,11 +169,11 @@ func parseKVForCommitGateway(k, v string, status *CommitPluginBridgeStatus, sour
 		}
 	case status.GatewayModel == "" &&
 		(kl == "model" || kl == "modelname" || kl == "chatmodel" || kl == "commitmodel" ||
-			kl == "model_name" || kl == "commit_model"):
+			kl == "summarymodel" || kl == "model_name" || kl == "commit_model"):
 		status.GatewayModel = val
 	case status.CustomPrompt == "" &&
 		(kl == "commitprompt" || kl == "customprompt" || kl == "committemplate" ||
-			kl == "prompt" || kl == "template" || kl == "commit_prompt"):
+			kl == "summaryprompt" || kl == "prompt" || kl == "template" || kl == "commit_prompt"):
 		if len(val) >= 6 {
 			status.CustomPrompt = val
 		}
@@ -172,17 +186,25 @@ func scanCommitPluginXMLFile(path string, status *CommitPluginBridgeStatus, addP
 		return
 	}
 	txt := string(StripBOM(b))
+	lowTxt := strings.ToLower(txt)
 	base := filepath.Base(path)
 	lowBase := strings.ToLower(base)
 	kind := classifyCommitPluginKind(base + " " + txt)
 	if kind == "" && lowBase != "other.xml" {
 		return
 	}
-	// Avoid reading unrelated huge keys in other.xml unless they mention devhelper/joycode/commit
-	if lowBase == "other.xml" && !strings.Contains(strings.ToLower(txt), "devhelper") && !strings.Contains(strings.ToLower(txt), "joycode") {
+	// Avoid reading unrelated huge keys in other.xml unless they mention dongboot/devhelper/joycode/commit
+	if lowBase == "other.xml" &&
+		!strings.Contains(lowTxt, "dongboot") &&
+		!strings.Contains(lowTxt, "dong-boot") &&
+		!strings.Contains(lowTxt, "devhelper") &&
+		!strings.Contains(lowTxt, "joycode") {
 		return
 	}
-	if kind == "devhelper" {
+	if kind == "dongboot" {
+		status.DongBootDetected = true
+		addPlugin(DetectedCommitPlugin{ID: "opt-dongboot", Name: "DongBoot Settings", Kind: "dongboot", Source: "jetbrains-options", Path: path})
+	} else if kind == "devhelper" {
 		status.DevHelperDetected = true
 		addPlugin(DetectedCommitPlugin{ID: "opt-devhelper", Name: "JD DevHelper Settings", Kind: "devhelper", Source: "jetbrains-options", Path: path})
 	} else if kind == "joycode" {
@@ -264,25 +286,27 @@ func (m *Manager) scanPluginDirForCommitHelpers(plugDir string, status *CommitPl
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
+		lowName := strings.ToLower(e.Name())
 		nameKind := classifyCommitPluginKind(e.Name())
 		full := filepath.Join(plugDir, e.Name())
 		var jarPaths []string
 		if e.IsDir() {
 			jarPaths = append(jarPaths, globFiles(filepath.Join(full, "lib"), "*.jar")...)
 			jarPaths = append(jarPaths, globFiles(full, "*.jar")...)
-		} else if strings.HasSuffix(strings.ToLower(e.Name()), ".jar") {
+		} else if strings.HasSuffix(lowName, ".jar") {
 			jarPaths = []string{full}
 		}
-		if len(jarPaths) > 0 && (nameKind != "" || strings.Contains(strings.ToLower(e.Name()), "commit") || strings.Contains(strings.ToLower(e.Name()), "helper") || strings.Contains(strings.ToLower(e.Name()), "joy")) {
+		if len(jarPaths) > 0 && (nameKind != "" ||
+			strings.Contains(lowName, "commit") ||
+			strings.Contains(lowName, "helper") ||
+			strings.Contains(lowName, "joy") ||
+			strings.Contains(lowName, "dong") ||
+			strings.Contains(lowName, "boot")) {
 			pm, _, _ := inspectJetBrainsPluginJars(e.Name(), jarPaths)
 			if pm != nil {
 				k := classifyCommitPluginKind(pm.ID + " " + pm.Name + " " + pm.Description + " " + e.Name())
 				if k != "" {
-					if k == "devhelper" {
-						status.DevHelperDetected = true
-					} else if k == "joycode" {
-						status.JoyCodeDetected = true
-					}
+					markCommitPluginKind(status, k)
 					addPlugin(DetectedCommitPlugin{
 						ID:      pm.ID,
 						Name:    pm.Name,
@@ -296,11 +320,7 @@ func (m *Manager) scanPluginDirForCommitHelpers(plugDir string, status *CommitPl
 			}
 		}
 		if nameKind != "" {
-			if nameKind == "devhelper" {
-				status.DevHelperDetected = true
-			} else if nameKind == "joycode" {
-				status.JoyCodeDetected = true
-			}
+			markCommitPluginKind(status, nameKind)
 			addPlugin(DetectedCommitPlugin{
 				ID:     "dir-" + slugify(e.Name()),
 				Name:   e.Name(),
@@ -312,7 +332,7 @@ func (m *Manager) scanPluginDirForCommitHelpers(plugDir string, status *CommitPl
 	}
 }
 
-// InspectCommitPlugins discovers installed/imported JD DevHelper, JoyCode, JoyCoder, and Git Commit Helper plugins,
+// InspectCommitPlugins discovers installed/imported DongBoot, JD DevHelper, JoyCode, JoyCoder, and Git Commit Helper plugins,
 // extracts any non-encrypted OpenAI-compatible gateway config from their XML/JSON settings, and merges user prefs.
 func (m *Manager) InspectCommitPlugins(extraDirs ...string) CommitPluginBridgeStatus {
 	savedPrefs, hasSaved := m.LoadCommitAssistantPrefs()
@@ -340,11 +360,7 @@ func (m *Manager) InspectCommitPlugins(extraDirs ...string) CommitPluginBridgeSt
 		if k == "" {
 			continue
 		}
-		if k == "devhelper" {
-			status.DevHelperDetected = true
-		} else if k == "joycode" {
-			status.JoyCodeDetected = true
-		}
+		markCommitPluginKind(&status, k)
 		addPlugin(DetectedCommitPlugin{
 			ID:      p.ID,
 			Name:    p.Name,
@@ -376,6 +392,8 @@ func (m *Manager) InspectCommitPlugins(extraDirs ...string) CommitPluginBridgeSt
 		cfgDirs = append(cfgDirs, d)
 		if dirExists(filepath.Join(d, "plugins")) {
 			plugDirs = append(plugDirs, filepath.Join(d, "plugins"))
+		} else if strings.EqualFold(filepath.Base(d), "plugins") || !dirExists(filepath.Join(d, "options")) {
+			plugDirs = append(plugDirs, d)
 		}
 	}
 
@@ -396,20 +414,23 @@ func (m *Manager) InspectCommitPlugins(extraDirs ...string) CommitPluginBridgeSt
 				continue
 			}
 			low := strings.ToLower(e.Name())
-			if strings.Contains(low, "devhelper") || strings.Contains(low, "joycode") || strings.Contains(low, "joycoder") ||
+			if strings.Contains(low, "dongboot") || strings.Contains(low, "dong-boot") || strings.Contains(low, "dong_boot") ||
+				strings.Contains(low, "devhelper") || strings.Contains(low, "joycode") || strings.Contains(low, "joycoder") ||
 				strings.Contains(low, "commit") || low == "other.xml" {
 				scanCommitPluginXMLFile(filepath.Join(optDir, e.Name()), &status, addPlugin)
 			}
 		}
 	}
 
-	// 3. Home directories (~/.devhelper, ~/.joycode, ~/.joycoder) & desktop app bundles
+	// 3. Home directories (~/.dongboot, ~/.devhelper, ~/.joycode, ~/.joycoder) & desktop app bundles
 	home, _ := os.UserHomeDir()
 	for _, spec := range []struct {
 		dir  string
 		kind string
 		name string
 	}{
+		{filepath.Join(home, ".dongboot"), "dongboot", "DongBoot (~/.dongboot)"},
+		{filepath.Join(home, ".jd", "dongboot"), "dongboot", "DongBoot (~/.jd/dongboot)"},
 		{filepath.Join(home, ".devhelper"), "devhelper", "JD DevHelper (~/.devhelper)"},
 		{filepath.Join(home, ".joycode"), "joycode", "JD JoyCode (~/.joycode)"},
 		{filepath.Join(home, ".joycoder"), "joycode", "JD JoyCoder (~/.joycoder)"},
@@ -417,11 +438,7 @@ func (m *Manager) InspectCommitPlugins(extraDirs ...string) CommitPluginBridgeSt
 		if !dirExists(spec.dir) {
 			continue
 		}
-		if spec.kind == "devhelper" {
-			status.DevHelperDetected = true
-		} else {
-			status.JoyCodeDetected = true
-		}
+		markCommitPluginKind(&status, spec.kind)
 		addPlugin(DetectedCommitPlugin{
 			ID:     "home-" + spec.kind,
 			Name:   spec.name,
@@ -431,6 +448,9 @@ func (m *Manager) InspectCommitPlugins(extraDirs ...string) CommitPluginBridgeSt
 		})
 		for _, jf := range globFiles(spec.dir, "*.json") {
 			scanCommitPluginJSONFile(jf, &status)
+		}
+		for _, xf := range globFiles(spec.dir, "*.xml") {
+			scanCommitPluginXMLFile(xf, &status, addPlugin)
 		}
 	}
 
@@ -465,7 +485,11 @@ func (m *Manager) InspectCommitPlugins(extraDirs ...string) CommitPluginBridgeSt
 		status.CustomPrompt = savedPrefs.CustomPrompt
 	}
 	if !hasSaved {
-		status.Style = "devhelper-zh"
+		if status.DongBootDetected {
+			status.Style = "dongboot-zh"
+		} else {
+			status.Style = "devhelper-zh"
+		}
 		status.Lang = "zh"
 		status.AutoTicket = true
 	}

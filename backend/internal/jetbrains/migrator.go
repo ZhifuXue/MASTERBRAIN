@@ -161,6 +161,9 @@ type pluginCompatRule struct {
 }
 
 var nativePluginCompatRules = []pluginCompatRule{
+	{"dongboot", "native-built-in", "已由 MASTERBRAIN 原生接管 DongBoot Git 待提交区「AI总结」与「AI扫描」按钮并同步网关配置", []string{"ai", "git", "commit-msg", "ai-scan", "dongboot"}},
+	{"dong-boot", "native-built-in", "已由 MASTERBRAIN 原生接管 DongBoot Git 待提交区「AI总结」与「AI扫描」按钮并同步网关配置", []string{"ai", "git", "commit-msg", "ai-scan", "dongboot"}},
+	{"dong_boot", "native-built-in", "已由 MASTERBRAIN 原生接管 DongBoot Git 待提交区「AI总结」与「AI扫描」按钮并同步网关配置", []string{"ai", "git", "commit-msg", "ai-scan", "dongboot"}},
 	{"devhelper", "native-built-in", "已由 MASTERBRAIN 原生接管京东 DevHelper AI 提交信息生成、提交规范模板与研发效率工具", []string{"ai", "git", "commit-msg", "devtools"}},
 	{"joycode", "native-built-in", "已由 MASTERBRAIN 原生兼容京东 JoyCode 智能编程助手、AI Commit 与网关授权同步", []string{"ai", "git", "commit-msg"}},
 	{"joycoder", "native-built-in", "已由 MASTERBRAIN 原生兼容京东 JoyCoder 智能编码助手与 AI Commit", []string{"ai", "git", "commit-msg"}},

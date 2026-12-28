@@ -1256,6 +1256,14 @@ func DraftConventionalCommitMessageWithOpts(diff string, paths []string, opts Co
 	}
 
 	commitType := "feat"
+	lowDiff := strings.ToLower(diff)
+	hasFixSym := false
+	for _, sym := range topSymbols {
+		if strings.HasPrefix(strings.ToLower(sym), "fix") {
+			hasFixSym = true
+			break
+		}
+	}
 	switch {
 	case allDocs:
 		commitType = "docs"
@@ -1263,11 +1271,12 @@ func DraftConventionalCommitMessageWithOpts(diff string, paths []string, opts Co
 		commitType = "test"
 	case allConfig:
 		commitType = "chore"
-	case strings.Contains(strings.ToLower(diff), "fix ") || strings.Contains(strings.ToLower(diff), "bug"):
+	case hasFixSym || strings.Contains(lowDiff, "fix ") || strings.Contains(lowDiff, "fix:") || strings.Contains(lowDiff, "修复") || strings.Contains(lowDiff, "bug"):
 		commitType = "fix"
 	}
 
 	useZH := strings.EqualFold(opts.Lang, "zh") ||
+		opts.Style == "dongboot-zh" ||
 		opts.Style == "devhelper-zh" ||
 		opts.Style == "joycode-detailed" ||
 		opts.Style == "single-line-zh"
@@ -1305,7 +1314,7 @@ func DraftConventionalCommitMessageWithOpts(diff string, paths []string, opts Co
 		ticket = ExtractBranchTicket(opts.Branch)
 	}
 	headerPrefix := commitType
-	if scope := inferScope(fileOrder[0]); scope != "" && useZH {
+	if scope := inferScope(fileOrder[0]); scope != "" && useZH && opts.Style != "dongboot-zh" {
 		headerPrefix = fmt.Sprintf("%s(%s)", commitType, scope)
 	}
 	ticketTag := ""

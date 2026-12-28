@@ -2187,4 +2187,114 @@ x`,
 			t.Fatalf("expected C++ compute_checksum -> native.cpp:1, got %#v", defs)
 		}
 	})
+
+	t.Run("TC250_DongBootPluginImportAndGitCommitBridge", func(t *testing.T) {
+		t.Setenv("MASTERBRAIN_CONFIG_DIR", t.TempDir())
+		tok := "tc250-dongboot-tok"
+		h := server.New(t.TempDir(), tok, "").Handler()
+		fakeIDE := t.TempDir()
+
+		// Create synthetic DongBoot plugin JAR inside IntelliJ plugins/
+		jarDir := filepath.Join(fakeIDE, "plugins", "dongboot", "lib")
+		_ = os.MkdirAll(jarDir, 0755)
+		jarPath := filepath.Join(jarDir, "dongboot-core.jar")
+		jf, err := os.Create(jarPath)
+		if err != nil {
+			t.Fatalf("create dongboot jar: %v", err)
+		}
+		zw := zip.NewWriter(jf)
+		w, _ := zw.Create("META-INF/plugin.xml")
+		_, _ = w.Write([]byte(`<idea-plugin><id>com.jd.dongboot</id><name>DongBoot</name><version>3.2.0</version><description>DongBoot AI总结与AI扫描助手</description></idea-plugin>`))
+		_ = zw.Close()
+		_ = jf.Close()
+
+		// Create synthetic DongBoot options XML with gateway credentials and summary prompt
+		optDir := filepath.Join(fakeIDE, "options")
+		_ = os.MkdirAll(optDir, 0755)
+		_ = os.WriteFile(filepath.Join(optDir, "dongboot.xml"), []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<application>
+  <component name="DongBootSettings">
+    <option name="aiUrl" value="http://127.0.0.1:19888/v1" />
+    <option name="apiKey" value="db-mock-token-2026" />
+    <option name="summaryModel" value="dongboot-summary-v3" />
+    <option name="summaryPrompt" value="按DongBoot规范用中文条列输出核心改动" />
+  </component>
+</application>`), 0644)
+
+		// 1. Run 1-click IntelliJ migration -> must import DongBoot plugin AND sync commitPlugins + AI Hub gateway
+		var migResp struct {
+			Report        map[string]any `json:"report"`
+			CommitPlugins struct {
+				DongBootDetected bool   `json:"dongBootDetected"`
+				Style            string `json:"style"`
+				GatewayBaseURL   string `json:"gatewayBaseUrl"`
+				GatewayModel     string `json:"gatewayModel"`
+				GatewayHasKey    bool   `json:"gatewayHasKey"`
+				CustomPrompt     string `json:"customPrompt"`
+			} `json:"commitPlugins"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/migrate/run", map[string]any{
+			"family":         "jetbrains",
+			"product":        "IntelliJ IDEA",
+			"configDir":      fakeIDE,
+			"importPlugins":  true,
+			"importSettings": true,
+		}, tok), &migResp)
+		if !migResp.CommitPlugins.DongBootDetected || migResp.CommitPlugins.Style != "dongboot-zh" {
+			t.Fatalf("expected DongBoot detected & dongboot-zh style on migrate, got %+v", migResp.CommitPlugins)
+		}
+		if migResp.CommitPlugins.GatewayBaseURL != "http://127.0.0.1:19888/v1" || !migResp.CommitPlugins.GatewayHasKey || migResp.CommitPlugins.GatewayModel != "dongboot-summary-v3" {
+			t.Fatalf("expected DongBoot gateway synced on migrate, got %+v", migResp.CommitPlugins)
+		}
+
+		// 2. Subsequent GET /api/jetbrains/commit-plugins (without ?configDir=) must still report DongBoot & persisted prompt
+		var persisted struct {
+			DongBootDetected bool   `json:"dongBootDetected"`
+			Style            string `json:"style"`
+			CustomPrompt     string `json:"customPrompt"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/jetbrains/commit-plugins", nil, tok), &persisted)
+		if !persisted.DongBootDetected || persisted.Style != "dongboot-zh" || !strings.Contains(persisted.CustomPrompt, "DongBoot") {
+			t.Fatalf("expected persisted DongBoot commit bridge without configDir, got %+v", persisted)
+		}
+
+		// 3. Installed JetBrains plugins list must classify DongBoot as native-built-in with dongboot-native adapter
+		var plugins []map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/jetbrains/plugins", nil, tok), &plugins)
+		foundDongBoot := false
+		for _, p := range plugins {
+			if strings.Contains(strings.ToLower(fmt.Sprintf("%v %v", p["id"], p["name"])), "dongboot") {
+				foundDongBoot = true
+				if p["uiAdapter"] != "dongboot-native" || p["compatStatus"] != "native-built-in" {
+					t.Fatalf("expected DongBoot uiAdapter=dongboot-native & compatStatus=native-built-in, got %#v", p)
+				}
+			}
+		}
+		if !foundDongBoot {
+			t.Fatalf("expected DongBoot plugin imported into /api/jetbrains/plugins, got %#v", plugins)
+		}
+
+		// 4. AI Hub must contain synced jd-devhelper provider carrying DongBoot label
+		provRR := reqJSON(t, h, http.MethodGet, "/api/ai/providers", nil, tok)
+		if !strings.Contains(provRR.Body.String(), `"id":"jd-devhelper"`) || !strings.Contains(provRR.Body.String(), "DongBoot") {
+			t.Fatalf("expected synced DongBoot provider in AI Hub, got %s", provRR.Body.String())
+		}
+
+		// 5. Drafting commit message in dongboot-zh style produces clean Chinese header (no noisy scope) + bullet points
+		sampleDiff := "=== Changed Files Manifest ===\nmodified\tsrc/OrderRejectService.java\n\ndiff --git a/src/OrderRejectService.java b/src/OrderRejectService.java\n+public boolean fixRejectTransition(int status) { return status == 403005; }\n"
+		var draftResp struct {
+			Message string `json:"message"`
+		}
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/draft-commit-msg", map[string]any{
+			"diff":       sampleDiff,
+			"paths":      []string{"src/OrderRejectService.java"},
+			"lang":       "zh",
+			"style":      "dongboot-zh",
+			"autoTicket": false,
+		}, tok), &draftResp)
+		if !strings.HasPrefix(draftResp.Message, "fix: ") || !strings.Contains(draftResp.Message, "\n\n- ") {
+			t.Fatalf("expected clean dongboot-zh format 'fix: ...\\n\\n- ...', got %q", draftResp.Message)
+		}
+	})
 }
+

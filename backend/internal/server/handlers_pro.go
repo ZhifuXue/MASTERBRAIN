@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"jetlite-core/internal/ai"
 	"jetlite-core/internal/db"
 	"jetlite-core/internal/jetbrains"
 	"jetlite-core/internal/toolchain"
@@ -214,28 +213,8 @@ func (s *Server) handleActivateJoyCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
-	// Sync DevHelper / JoyCode gateway if discovered
-	status := s.JB.InspectCommitPlugins(body.ExtraDir)
-	if status.GatewayBaseURL != "" && status.GatewayAPIKey != "" {
-		model := status.GatewayModel
-		if model == "" {
-			model = "gpt-4o-mini"
-		}
-		_, _ = s.AI.UpdateProvider(ai.ProviderConfig{
-			ID:           "jd-devhelper",
-			Name:         "京东 DevHelper / JoyCode AI 网关",
-			ShortName:    "DevHelper",
-			Category:     "cloud",
-			Mode:         "http",
-			BaseURL:      status.GatewayBaseURL,
-			APIKey:       status.GatewayAPIKey,
-			Model:        model,
-			PresetModels: []string{model},
-			RequiresKey:  true,
-			AuthSource:   "desktop-config",
-			Detected:     true,
-		})
-	}
+	// Sync DongBoot / DevHelper / JoyCode gateway if discovered
+	status := s.syncCommitPluginGateway(false, body.ExtraDir)
 	writeJSON(w, map[string]any{
 		"ok":           true,
 		"plugin":       pm,

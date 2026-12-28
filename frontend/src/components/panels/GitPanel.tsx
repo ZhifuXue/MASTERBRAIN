@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, ArrowLeftRight, Check, CheckCircle2, ChevronDown,
-  ChevronRight, Copy, Download, Edit3, FileCode2, FolderGit2, GitBranch, GitCommit, GitMerge,
+  ChevronRight, Clock, Copy, Download, Edit3, FileCode2, FolderGit2, GitBranch, GitCommit, GitMerge,
   Minus, Plus, RefreshCw, RotateCcw, Search, Sparkles, Trash2, Upload, X, XCircle,
 } from 'lucide-react';
 import { api } from '../../api/client';
@@ -10,6 +10,8 @@ import {
 } from '../../types';
 import { fmtShortcut } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
+
+type CommitStyleId = 'dongboot-zh' | 'devhelper-zh' | 'joycode-detailed' | 'single-line-zh' | 'conventional-en';
 
 export function cleanCommitDraft(raw: string): string {
   let s = (raw || '')
@@ -61,6 +63,7 @@ interface GitCommitPanelProps {
   onOpenConflictResolver: (relPath?: string) => void;
   onCompareBranch: (targetBranch: string) => void;
   focusRequest?: { pathPrefix: string; isDir: boolean; nonce: number } | null;
+  refreshBridgeNonce?: number;
   onBeforeGitReadOrMutate?: (paths?: string[]) => Promise<void>;
   onAfterWorkingTreeChanged?: (paths?: string[], forceOverwriteDirty?: boolean) => Promise<void>;
   onAIGenerateCommit: (
@@ -75,7 +78,7 @@ interface GitCommitPanelProps {
       preferredProviderId?: string;
     },
   ) => Promise<string>;
-  onAICodeReview: (diff: string, title: string) => void;
+  onAICodeReview: (diff: string, title: string, mode?: 'review' | 'dongboot-scan') => void;
   theme: string;
   fontSize: number;
 }
@@ -91,6 +94,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
   onOpenConflictResolver,
   onCompareBranch,
   focusRequest,
+  refreshBridgeNonce = 0,
   onBeforeGitReadOrMutate,
   onAfterWorkingTreeChanged,
   onAIGenerateCommit,
@@ -104,18 +108,24 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
   const [changesOpen, setChangesOpen] = useState(true);
   const [untrackedOpen, setUntrackedOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [aiAction, setAiAction] = useState<'summary' | 'scan' | null>(null);
   const [notice, setNotice] = useState('');
   const [pushRecovery, setPushRecovery] = useState<'rejected' | 'no-upstream' | null>(null);
   const [fileCtxMenu, setFileCtxMenu] = useState<{ x: number; y: number; file: GitFileStatus } | null>(null);
   const [hunkModal, setHunkModal] = useState<{
     path: string; staged: boolean; hunks: any[];
   } | null>(null);
-  const [commitStyle, setCommitStyle] = useState<'devhelper-zh' | 'joycode-detailed' | 'single-line-zh' | 'conventional-en'>('devhelper-zh');
+  const [commitStyle, setCommitStyle] = useState<CommitStyleId>('dongboot-zh');
   const [autoTicket, setAutoTicket] = useState(true);
   const [ticketPrefix, setTicketPrefix] = useState('');
   const [customCommitPrompt, setCustomCommitPrompt] = useState('');
   const [showStylePopover, setShowStylePopover] = useState(false);
+  const [showHistoryPopover, setShowHistoryPopover] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [recentHistory, setRecentHistory] = useState<Array<{ key: string; subject: string; meta: string }>>([]);
+  const [sessionHistory, setSessionHistory] = useState<string[]>([]);
   const [commitBridge, setCommitBridge] = useState<{
+    dongBootDetected?: boolean;
     devHelperDetected?: boolean;
     joyCodeDetected?: boolean;
     gatewayBaseUrl?: string;
@@ -141,10 +151,50 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
 
   useEffect(() => {
     loadCommitBridge();
+  }, [refreshBridgeNonce]);
+
+  useEffect(() => {
+    onRefresh();
   }, []);
 
+  const toggleHistoryPopover = async () => {
+    const nextOpen = !showHistoryPopover;
+    setShowStylePopover(false);
+    setShowHistoryPopover(nextOpen);
+    if (!nextOpen) return;
+    setHistoryLoading(true);
+    try {
+      const log = await api<GitCommitInfo[]>('/api/git/log?limit=12');
+      const items: Array<{ key: string; subject: string; meta: string }> = [];
+      const seen = new Set<string>();
+      for (const s of sessionHistory) {
+        const clean = s.trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        items.push({ key: `sess-${items.length}`, subject: clean, meta: '本次提交' });
+      }
+      for (const c of Array.isArray(log) ? log : []) {
+        const clean = (c.subject || '').trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        items.push({
+          key: c.hash || `git-${items.length}`,
+          subject: clean,
+          meta: [c.shortHash, c.relDate].filter(Boolean).join(' · '),
+        });
+      }
+      setRecentHistory(items);
+    } catch {
+      setRecentHistory(
+        sessionHistory.map((s, i) => ({ key: `sess-${i}`, subject: s, meta: '本次提交' })),
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const persistCommitPrefs = async (next: {
-    style?: 'devhelper-zh' | 'joycode-detailed' | 'single-line-zh' | 'conventional-en';
+    style?: CommitStyleId;
     autoTicket?: boolean;
     ticketPrefix?: string;
     customPrompt?: string;
@@ -413,6 +463,10 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
           paths: selected,
         }),
       });
+      const committedMsg = message.trim();
+      if (committedMsg) {
+        setSessionHistory((prev) => [committedMsg, ...prev.filter((x) => x !== committedMsg)].slice(0, 15));
+      }
       setMessage('');
       onRefresh();
       if (andPush) {
@@ -444,6 +498,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
 
   const handleAICommitMsg = async () => {
     setBusy(true);
+    setAiAction('summary');
     const selected = Array.from(checkedPaths);
     const userHint = message.trim();
     const lang: 'zh' | 'en' = commitStyle === 'conventional-en' ? 'en' : 'zh';
@@ -457,10 +512,11 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
       autoTicket,
     };
     const styleLabel =
-      commitStyle === 'devhelper-zh' ? 'DevHelper 中文'
-        : commitStyle === 'joycode-detailed' ? 'JoyCode 详述'
-          : commitStyle === 'single-line-zh' ? '单行中文'
-            : 'EN';
+      commitStyle === 'dongboot-zh' ? 'DongBoot AI总结'
+        : commitStyle === 'devhelper-zh' ? 'DevHelper 中文'
+          : commitStyle === 'joycode-detailed' ? 'JoyCode 详述'
+            : commitStyle === 'single-line-zh' ? '单行中文'
+              : 'EN';
     setNotice(selected.length > 0 ? `正在按「${styleLabel}」分析已勾选的 ${selected.length} 个文件 Diff...` : `正在按「${styleLabel}」分析当前工作区改动...`);
     try {
       // Flush unsaved Monaco edits so AI analyzes the exact code on screen!
@@ -489,7 +545,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
         }));
         if (generated) {
           setMessage(generated);
-          setNotice(`✓ 已按「${styleLabel}」根据${selected.length > 0 ? `已勾选的 ${selected.length} 个文件` : '工作区改动'}生成 Commit Message`);
+          setNotice(`✓ 已按「${styleLabel}」根据${selected.length > 0 ? `已勾选的 ${selected.length} 个文件` : '工作区改动'}生成提交说明`);
           return;
         }
       } catch (aiErr: any) {
@@ -518,10 +574,13 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
       setNotice(`AI error: ${e.message}`);
     } finally {
       setBusy(false);
+      setAiAction(null);
     }
   };
 
-  const handleAIReview = async () => {
+  const handleAIReview = async (mode: 'review' | 'dongboot-scan' = 'review') => {
+    setBusy(true);
+    setAiAction('scan');
     try {
       const selected = Array.from(checkedPaths);
       await onBeforeGitReadOrMutate?.(selected.length > 0 ? selected : undefined);
@@ -534,15 +593,27 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
         }),
       });
       if (!diffRes.diff?.trim()) {
-        setNotice('No diff available for review.');
+        setNotice(mode === 'dongboot-scan'
+          ? '当前没有可扫描的改动（请先修改或勾选文件）。'
+          : 'No diff available for review.');
         return;
       }
-      const title = selected.length > 0
-        ? `Selected ${selected.length} File(s) Diff (${status?.branch || 'HEAD'})`
-        : `Working Tree Diff (${status?.branch || 'HEAD'})`;
-      onAICodeReview(diffRes.diff, title);
+      const title = mode === 'dongboot-scan'
+        ? (selected.length > 0
+          ? `DongBoot AI扫描 · 已勾选 ${selected.length} 个文件 (${status?.branch || 'HEAD'})`
+          : `DongBoot AI扫描 · 工作区改动 (${status?.branch || 'HEAD'})`)
+        : (selected.length > 0
+          ? `Selected ${selected.length} File(s) Diff (${status?.branch || 'HEAD'})`
+          : `Working Tree Diff (${status?.branch || 'HEAD'})`);
+      setNotice(mode === 'dongboot-scan'
+        ? `✓ 已将${selected.length > 0 ? `已勾选的 ${selected.length} 个文件` : '工作区改动'}提交给 AI 扫描`
+        : '');
+      onAICodeReview(diffRes.diff, title, mode);
     } catch (e: any) {
       setNotice(`Error: ${e.message}`);
+    } finally {
+      setBusy(false);
+      setAiAction(null);
     }
   };
 
@@ -689,7 +760,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
           )}
         </span>
         <div style={{ display: 'flex', gap: 1 }}>
-          <button className="btn btn-ghost btn-sm" title="AI Code Review Working Diff" onClick={handleAIReview}>
+          <button className="btn btn-ghost btn-sm" title="AI Code Review Working Diff" onClick={() => handleAIReview('review')}>
             <Sparkles size={13} color="var(--accent-text)" />
           </button>
           <button className="btn btn-ghost btn-sm" title="Fetch All" onClick={() => runSmartGitOp('fetch', 'Fetched remotes')}>
@@ -963,38 +1034,132 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
         )}
       </div>
 
-      {/* Authentic IntelliJ + JD DevHelper / JoyCode Bottom Commit Composer */}
+      {/* Authentic IntelliJ + DongBoot / JD DevHelper / JoyCode Bottom Commit Composer */}
       <div style={{ padding: 9, borderTop: '1px solid var(--border)', background: 'var(--bg-panel-alt)', display: 'flex', flexDirection: 'column', gap: 7, position: 'relative' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+        <div className="git-dongboot-bar" data-testid="git-dongboot-toolbar">
           <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, color: 'var(--text-secondary)', cursor: 'pointer', flexShrink: 0 }}>
             <input type="checkbox" checked={amend} onChange={(e) => setAmend(e.target.checked)} style={{ accentColor: 'var(--accent)' }} />
             Amend
           </label>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+          <button
+            type="button"
+            className="git-dongboot-summary-btn"
+            data-testid="git-ai-commit-btn"
+            disabled={busy}
+            onClick={handleAICommitMsg}
+            title="DongBoot: 基于当前勾选的变更自动生成提交说明"
+          >
+            {busy && aiAction === 'summary' ? '总结中...' : 'AI总结'}
+          </button>
+          <button
+            type="button"
+            className="git-dongboot-scan-btn"
+            data-testid="git-dongboot-scan-btn"
+            disabled={busy}
+            onClick={() => handleAIReview('dongboot-scan')}
+            title="DongBoot: 基于当前勾选的变更执行 AI 代码缺陷与安全扫描"
+          >
+            {busy && aiAction === 'scan' ? '扫描中...' : 'AI扫描'}
+          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2, marginLeft: 'auto', flexShrink: 0 }}>
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
-              data-testid="git-commit-style-btn"
-              title="京东 DevHelper / JoyCode AI 提交规范模板设置"
-              style={{ fontSize: 10.5, padding: '2px 6px' }}
-              onClick={() => setShowStylePopover((v) => !v)}
+              className="git-dongboot-icon-btn"
+              data-testid="git-commit-history-btn"
+              title="历史提交说明 (Commit Message History)"
+              onClick={toggleHistoryPopover}
             >
-              <Edit3 size={11} color="var(--cyan)" />
-              {commitStyle === 'devhelper-zh' ? 'DevHelper 中文'
-                : commitStyle === 'joycode-detailed' ? 'JoyCode 详述'
-                  : commitStyle === 'single-line-zh' ? '单行中文' : 'EN'}
+              <Clock size={13} />
             </button>
             <button
-              className="btn btn-ghost btn-sm"
-              data-testid="git-ai-commit-btn"
-              disabled={busy}
-              onClick={handleAICommitMsg}
-              title="基于已勾选文件（含新增未跟踪文件）按 DevHelper / JoyCode 规范智能生成 Commit Message"
+              type="button"
+              className="git-dongboot-icon-btn"
+              data-testid="git-commit-style-btn"
+              title="DongBoot / DevHelper / JoyCode 提交规范模板设置"
+              style={{ padding: '0 5px', gap: 3, fontSize: 10.5 }}
+              onClick={() => {
+                setShowHistoryPopover(false);
+                setShowStylePopover((v) => !v);
+              }}
             >
-              <Sparkles size={12} color="var(--accent-text)" /> AI Message
+              <Edit3 size={11} color="var(--cyan)" />
+              <span>
+                {commitStyle === 'dongboot-zh' ? '模板'
+                  : commitStyle === 'devhelper-zh' ? 'DevHelper'
+                    : commitStyle === 'joycode-detailed' ? 'JoyCode'
+                      : commitStyle === 'single-line-zh' ? '单行' : 'EN'}
+              </span>
             </button>
           </div>
         </div>
+
+        {showHistoryPopover && (
+          <div
+            data-testid="git-commit-history-popover"
+            style={{
+              padding: 8,
+              borderRadius: 8,
+              border: '1px solid var(--border-strong)',
+              background: 'var(--bg-panel)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              fontSize: 11.5,
+              maxHeight: 190,
+              overflowY: 'auto',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                <Clock size={12} color="var(--cyan)" /> 历史提交说明
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" style={{ padding: 2 }} onClick={() => setShowHistoryPopover(false)}>
+                <X size={11} />
+              </button>
+            </div>
+            {historyLoading ? (
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '6px 2px' }}>正在加载最近提交...</div>
+            ) : recentHistory.length === 0 ? (
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '6px 2px' }}>暂无历史提交记录</div>
+            ) : (
+              recentHistory.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  data-testid="git-commit-history-item"
+                  className="tree-row"
+                  style={{
+                    width: '100%',
+                    border: 'none',
+                    background: 'transparent',
+                    textAlign: 'left',
+                    padding: '4px 6px',
+                    borderRadius: 5,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                  title={item.subject}
+                  onClick={() => {
+                    setMessage(item.subject);
+                    setShowHistoryPopover(false);
+                  }}
+                >
+                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--text-primary)', fontSize: 11 }}>
+                    {item.subject}
+                  </span>
+                  {item.meta && (
+                    <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0 }}>
+                      {item.meta}
+                    </span>
+                  )}
+                </button>
+              ))
+            )}
+          </div>
+        )}
 
         {showStylePopover && (
           <div
@@ -1012,32 +1177,36 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
               <span style={{ fontWeight: 700, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                <Sparkles size={12} color="var(--accent-text)" /> 京东 DevHelper / JoyCode 兼容
+                <Sparkles size={12} color="var(--accent-text)" /> DongBoot / DevHelper / JoyCode 兼容
               </span>
               <button type="button" className="btn btn-ghost btn-sm" style={{ padding: 2 }} onClick={() => setShowStylePopover(false)}>
                 <X size={11} />
               </button>
             </div>
 
-            <div style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.4, background: 'var(--bg-editor)', padding: '4px 7px', borderRadius: 5, border: '1px solid var(--border)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              {commitBridge?.devHelperDetected || commitBridge?.joyCodeDetected
-                ? `已接入 ${[commitBridge.devHelperDetected ? 'JD DevHelper' : '', commitBridge.joyCodeDetected ? 'JoyCode' : ''].filter(Boolean).join(' / ')}`
-                : 'DevHelper / JoyCode 提交规范已就绪'}
+            <div
+              data-testid="git-commit-bridge-status"
+              style={{ fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.4, background: 'var(--bg-editor)', padding: '4px 7px', borderRadius: 5, border: '1px solid var(--border)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+            >
+              {commitBridge?.dongBootDetected || commitBridge?.devHelperDetected || commitBridge?.joyCodeDetected
+                ? `已接入 ${[commitBridge.dongBootDetected ? 'DongBoot' : '', commitBridge.devHelperDetected ? 'JD DevHelper' : '', commitBridge.joyCodeDetected ? 'JoyCode' : ''].filter(Boolean).join(' / ')}`
+                : 'DongBoot / DevHelper / JoyCode 提交规范已就绪'}
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
               {([
-                { id: 'devhelper-zh', label: 'DevHelper 中文' },
-                { id: 'joycode-detailed', label: 'JoyCode 详述' },
-                { id: 'single-line-zh', label: '单行中文' },
-                { id: 'conventional-en', label: 'Conventional EN' },
+                { id: 'dongboot-zh', label: 'DongBoot AI总结', full: true },
+                { id: 'devhelper-zh', label: 'DevHelper 中文', full: false },
+                { id: 'joycode-detailed', label: 'JoyCode 详述', full: false },
+                { id: 'single-line-zh', label: '单行中文', full: false },
+                { id: 'conventional-en', label: 'Conventional EN', full: false },
               ] as const).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   data-testid={`git-style-opt-${opt.id}`}
                   className={`btn btn-sm ${commitStyle === opt.id ? 'btn-primary' : ''}`}
-                  style={{ fontSize: 11, justifyContent: 'center' }}
+                  style={{ fontSize: 11, justifyContent: 'center', ...(opt.full ? { gridColumn: '1 / -1' } : {}) }}
                   onClick={() => persistCommitPrefs({ style: opt.id })}
                 >
                   {opt.label}
@@ -1087,7 +1256,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
               className="textarea"
               rows={2}
               style={{ fontSize: 11 }}
-              placeholder="自定义 DevHelper Prompt（选填，例如：用简洁中文列出核心改动和影响范围）"
+              placeholder="自定义 DongBoot / DevHelper Prompt（选填，例如：用简洁中文列出核心改动和影响范围）"
               value={customCommitPrompt}
               onChange={(e) => setCustomCommitPrompt(e.target.value)}
               onBlur={() => persistCommitPrefs({ customPrompt: customCommitPrompt })}

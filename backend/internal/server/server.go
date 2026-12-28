@@ -2933,9 +2933,11 @@ func (s *Server) handleMigrateRun(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(st.GitPath) != "" {
 		s.Git.GitBin = strings.TrimSpace(st.GitPath)
 	}
+	cpStatus := s.syncCommitPluginGateway(true, req.ConfigDir, req.PluginsDir)
 	writeJSON(w, map[string]interface{}{
-		"report": rep,
-		"state":  st,
+		"report":        rep,
+		"state":         st,
+		"commitPlugins": cpStatus,
 	})
 }
 
@@ -3416,6 +3418,67 @@ func (s *Server) handleDBTableMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, meta)
 }
 
+func (s *Server) syncCommitPluginGateway(persistDiscoveredPrefs bool, extraDirs ...string) jetbrains.CommitPluginBridgeStatus {
+	status := s.JB.InspectCommitPlugins(extraDirs...)
+	// Automatically sync DongBoot / JD DevHelper / JoyCode OpenAI-compatible gateway into AI Hub when credentials exist
+	if status.GatewayBaseURL != "" && status.GatewayAPIKey != "" {
+		model := status.GatewayModel
+		if model == "" {
+			model = "gpt-4o-mini"
+		}
+		providerName := "京东 DevHelper / JoyCode AI 网关"
+		shortName := "DevHelper"
+		if status.DongBootDetected {
+			providerName = "京东 DongBoot / DevHelper / JoyCode AI 网关"
+			shortName = "DongBoot"
+		}
+		_, _ = s.AI.UpdateProvider(ai.ProviderConfig{
+			ID:           "jd-devhelper",
+			Name:         providerName,
+			ShortName:    shortName,
+			Category:     "cloud",
+			Mode:         "http",
+			BaseURL:      status.GatewayBaseURL,
+			APIKey:       status.GatewayAPIKey,
+			Model:        model,
+			PresetModels: []string{model},
+			RequiresKey:  true,
+			AuthSource:   "desktop-config",
+			Detected:     true,
+		})
+	}
+	if persistDiscoveredPrefs && (status.DongBootDetected || status.DevHelperDetected || status.JoyCodeDetected) {
+		saved, hasSaved := s.JB.LoadCommitAssistantPrefs()
+		needsSave := false
+		if !hasSaved {
+			saved = jetbrains.CommitAssistantPrefs{
+				Style:        status.Style,
+				Lang:         status.Lang,
+				AutoTicket:   status.AutoTicket,
+				TicketPrefix: status.TicketPrefix,
+				CustomPrompt: status.CustomPrompt,
+			}
+			needsSave = true
+		} else {
+			if status.DongBootDetected && saved.Style != "dongboot-zh" {
+				saved.Style = "dongboot-zh"
+				saved.Lang = "zh"
+				status.Style = "dongboot-zh"
+				status.Lang = "zh"
+				needsSave = true
+			}
+			if status.CustomPrompt != "" && strings.TrimSpace(saved.CustomPrompt) == "" {
+				saved.CustomPrompt = status.CustomPrompt
+				needsSave = true
+			}
+		}
+		if needsSave {
+			_ = s.JB.SaveCommitAssistantPrefs(saved)
+		}
+	}
+	return status
+}
+
 func (s *Server) handleJetBrainsCommitPlugins(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		var prefs jetbrains.CommitAssistantPrefs
@@ -3429,28 +3492,7 @@ func (s *Server) handleJetBrainsCommitPlugins(w http.ResponseWriter, r *http.Req
 		}
 	}
 	extraDir := strings.TrimSpace(r.URL.Query().Get("configDir"))
-	status := s.JB.InspectCommitPlugins(extraDir)
-	// Automatically sync JD DevHelper / JoyCode OpenAI-compatible gateway into AI Hub when credentials exist
-	if status.GatewayBaseURL != "" && status.GatewayAPIKey != "" {
-		model := status.GatewayModel
-		if model == "" {
-			model = "gpt-4o-mini"
-		}
-		_, _ = s.AI.UpdateProvider(ai.ProviderConfig{
-			ID:           "jd-devhelper",
-			Name:         "京东 DevHelper / JoyCode AI 网关",
-			ShortName:    "DevHelper",
-			Category:     "cloud",
-			Mode:         "http",
-			BaseURL:      status.GatewayBaseURL,
-			APIKey:       status.GatewayAPIKey,
-			Model:        model,
-			PresetModels: []string{model},
-			RequiresKey:  true,
-			AuthSource:   "desktop-config",
-			Detected:     true,
-		})
-	}
+	status := s.syncCommitPluginGateway(false, extraDir)
 	writeJSON(w, status)
 }
 

@@ -2389,9 +2389,157 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         await evalInPage(`delete window.__MB_PLATFORM_OVERRIDE__; true;`);
       }
     });
+
+    // TC-181: DongBoot IntelliJ Plugin Migration & Git Commit Toolbar (AI总结, AI扫描, 历史提交说明, 模板联动)
+    await step('TC-181', 'DongBoot Plugin Import, Git Commit AI总结 / AI扫描 / History Toolbar & Live Migration Refresh', async () => {
+      // 1. Modify tracked OrderApp.java inside microWS so Changes has a real checked diff
+      const targetJava = path.join(microWS, 'src', 'OrderApp.java');
+      const origJava = fs.readFileSync(targetJava, 'utf8');
+      try {
+        fs.writeFileSync(
+          targetJava,
+          origJava +
+            '\n// fix: self-pickup reject early terminal status 403005\nclass OrderRejectGuard { static boolean shouldSkip(int cur, int next) { return cur == 403001 && next == 403005; } }\n',
+        );
+
+        // Build synthetic IntelliJ config dir with DongBoot plugin JAR + options/dongboot.xml
+        const fakeIntelliJ = path.join(tmpRoot, 'tc181-fake-intellij');
+        const plugLib = path.join(fakeIntelliJ, 'plugins', 'dongboot', 'lib');
+        const optDir = path.join(fakeIntelliJ, 'options');
+        fs.mkdirSync(plugLib, { recursive: true });
+        fs.mkdirSync(optDir, { recursive: true });
+        execFileSync(
+          'python3',
+          [
+            '-c',
+            `import zipfile, sys; z = zipfile.ZipFile(sys.argv[1], 'w'); z.writestr('META-INF/plugin.xml', '<idea-plugin><id>com.jd.dongboot</id><name>DongBoot</name><version>3.2.0</version><description>DongBoot AI总结与AI扫描</description></idea-plugin>'); z.close()`,
+            path.join(plugLib, 'dongboot.jar'),
+          ],
+          { stdio: 'pipe' },
+        );
+        fs.writeFileSync(
+          path.join(optDir, 'dongboot.xml'),
+          `<?xml version="1.0" encoding="UTF-8"?>\n<application><component name="DongBootSettings"><option name="summaryPrompt" value="按DongBoot规范中文总结要点" /></component></application>`,
+        );
+
+        // 2. Run 1-click IntelliJ migration -> must detect DongBoot & default style to dongboot-zh
+        const migRes = await apiCall('/api/migrate/run', 'POST', {
+          family: 'jetbrains',
+          product: 'IntelliJ IDEA',
+          configDir: fakeIntelliJ,
+          importPlugins: true,
+          importSettings: true,
+        });
+        assert(
+          migRes?.commitPlugins?.dongBootDetected === true && migRes?.commitPlugins?.style === 'dongboot-zh',
+          `Expected DongBoot detected & dongboot-zh on migrate, got: ${JSON.stringify(migRes?.commitPlugins)}`,
+        );
+
+        // 3. Ensure Git Commit sidebar mounts fresh (if already open, toggle off then back on) so it fetches commit-plugins & git status
+        const alreadyOpen = await evalInPage(`Boolean(document.querySelector('[data-testid="git-dongboot-toolbar"]'))`);
+        if (alreadyOpen) {
+          await evalInPage(`document.querySelector('[title*="Git 提交"]')?.click()`);
+          await sleep(150);
+        }
+        await evalInPage(`document.querySelector('[title*="Git 提交"]')?.click()`);
+        await waitForSelector('[data-testid="git-dongboot-toolbar"]', 6000);
+        await waitForSelector('[data-testid="git-ai-commit-btn"]', 5000);
+        await waitForSelector('[data-testid="git-dongboot-scan-btn"]', 5000);
+        await waitForSelector('[data-testid="git-commit-history-btn"]', 5000);
+        await waitForSelector('[data-testid="git-file-row"][data-file-path="src/OrderApp.java"]', 6000);
+        await sleep(300);
+
+        const barCheck = await evalInPage(`(() => {
+          const bar = document.querySelector('[data-testid="git-dongboot-toolbar"]');
+          const sumBtn = document.querySelector('[data-testid="git-ai-commit-btn"]');
+          const scanBtn = document.querySelector('[data-testid="git-dongboot-scan-btn"]');
+          const histBtn = document.querySelector('[data-testid="git-commit-history-btn"]');
+          if (!bar || !sumBtn || !scanBtn || !histBtn) return { ok: false };
+          const barR = bar.getBoundingClientRect();
+          const sumR = sumBtn.getBoundingClientRect();
+          const scanR = scanBtn.getBoundingClientRect();
+          return {
+            ok: true,
+            sumText: sumBtn.innerText.trim(),
+            sumTitle: sumBtn.getAttribute('title') || '',
+            scanText: scanBtn.innerText.trim(),
+            overflow: bar.scrollWidth - bar.clientWidth,
+            sameRow: Math.abs(sumR.top - scanR.top) < 4,
+            barWidth: barR.width,
+          };
+        })()`);
+        assert(
+          barCheck.ok && barCheck.sumText === 'AI总结' && barCheck.scanText === 'AI扫描' && barCheck.sameRow && barCheck.overflow <= 2,
+          `Expected crisp single-row DongBoot toolbar (AI总结 + AI扫描), got: ${JSON.stringify(barCheck)}`,
+        );
+        assert(
+          barCheck.sumTitle.includes('DongBoot') && barCheck.sumTitle.includes('自动生成提交说明'),
+          `Expected authentic DongBoot tooltip on AI总结 button, got: ${barCheck.sumTitle}`,
+        );
+
+        // 4. Open style popover -> verify DongBoot detection banner & dongboot-zh option
+        await evalInPage(`document.querySelector('[data-testid="git-commit-style-btn"]').click()`);
+        await waitForSelector('[data-testid="git-devhelper-popover"]', 4000);
+        const bridgeText = await evalInPage(`document.querySelector('[data-testid="git-commit-bridge-status"]')?.innerText || ''`);
+        assert(
+          bridgeText.includes('DongBoot'),
+          `Expected DongBoot detected in commit bridge status, got: ${bridgeText}`,
+        );
+        await waitForSelector('[data-testid="git-style-opt-dongboot-zh"]', 3000);
+        await evalInPage(`document.querySelector('[data-testid="git-style-opt-dongboot-zh"]').click()`);
+        await sleep(150);
+        await evalInPage(`document.querySelector('[data-testid="git-commit-style-btn"]').click()`);
+        await sleep(150);
+
+        // 5. Click AI总结 -> verify structured Chinese DongBoot commit message populates textarea
+        await evalInPage(`document.querySelector('[data-testid="git-ai-commit-btn"]').click()`);
+        let draftedMsg = '';
+        for (let i = 0; i < 40; i++) {
+          draftedMsg = await evalInPage(`document.querySelector('[data-testid="git-commit-textarea"]')?.value || ''`);
+          if (draftedMsg.trim().length > 10) break;
+          await sleep(150);
+        }
+        assert(
+          /^(?:feat|fix|refactor|chore|docs|test|perf|style): /.test(draftedMsg) && draftedMsg.includes('\n- '),
+          `Expected DongBoot AI总结 to generate structured bullet commit message, got: ${JSON.stringify(draftedMsg)}`,
+        );
+
+        // 6. Click Commit History Clock -> verify recent commit appears and fills textarea on click
+        await evalInPage(`document.querySelector('[data-testid="git-commit-history-btn"]').click()`);
+        await waitForSelector('[data-testid="git-commit-history-popover"]', 4000);
+        await waitForSelector('[data-testid="git-commit-history-item"]', 4000);
+        const histText = await evalInPage(`document.querySelector('[data-testid="git-commit-history-popover"]')?.innerText || ''`);
+        assert(
+          histText.includes('init micro'),
+          `Expected recent git commit "init micro" in history popover, got: ${histText}`,
+        );
+        await evalInPage(`document.querySelector('[data-testid="git-commit-history-item"]').click()`);
+        await sleep(150);
+        const afterHist = await evalInPage(`document.querySelector('[data-testid="git-commit-textarea"]')?.value || ''`);
+        assert(
+          afterHist.trim().length > 0,
+          `Expected clicking history item to populate commit textarea, got: ${afterHist}`,
+        );
+
+        // 7. Click AI扫描 -> verify AI Studio opens with DongBoot scan prompt & notice updates
+        await evalInPage(`document.querySelector('[data-testid="git-dongboot-scan-btn"]').click()`);
+        await sleep(500);
+        const scanOutcome = await evalInPage(`(() => ({
+          notice: document.querySelector('[data-testid="git-commit-notice"]')?.innerText || '',
+          aiOpen: !!document.querySelector('[data-testid="ai-composer-box"]'),
+        }))()`);
+        assert(
+          scanOutcome.aiOpen && scanOutcome.notice.includes('AI 扫描'),
+          `Expected AI扫描 to open AI Studio with scan notice, got: ${JSON.stringify(scanOutcome)}`,
+        );
+      } finally {
+        fs.writeFileSync(targetJava, origJava);
+      }
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }
 }
 
 module.exports = { runMicroSuite };
+

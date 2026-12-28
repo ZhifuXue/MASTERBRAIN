@@ -2016,3 +2016,98 @@ body.is-resizing webview {
   transform: translateY(-1.5px);
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
 }
+
+/* ==================== DONGBOOT GIT COMMIT TOOLBAR ==================== */
+.git-dongboot-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.git-dongboot-summary-btn,
+.git-dongboot-scan-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.14s var(--ease-out), border-color 0.14s var(--ease-out), color 0.14s var(--ease-out), box-shadow 0.14s var(--ease-out);
+}
+.git-dongboot-summary-btn {
+  color: #90bbfd;
+  background: rgba(74, 136, 240, 0.14);
+  border: 1px solid rgba(112, 168, 255, 0.36);
+}
+.git-dongboot-summary-btn:hover:not(:disabled) {
+  color: #bdd8ff;
+  background: rgba(74, 136, 240, 0.24);
+  border-color: rgba(132, 184, 255, 0.62);
+  box-shadow: 0 0 0 1px rgba(112, 168, 255, 0.16);
+}
+.git-dongboot-scan-btn {
+  color: #d2a8ff;
+  background: rgba(163, 113, 247, 0.14);
+  border: 1px solid rgba(188, 140, 255, 0.36);
+}
+.git-dongboot-scan-btn:hover:not(:disabled) {
+  color: #e6ccff;
+  background: rgba(163, 113, 247, 0.24);
+  border-color: rgba(206, 166, 255, 0.62);
+  box-shadow: 0 0 0 1px rgba(188, 140, 255, 0.16);
+}
+.git-dongboot-summary-btn:disabled,
+.git-dongboot-scan-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.git-dongboot-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 4px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.git-dongboot-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+[data-theme='intellij-light'] .git-dongboot-summary-btn {
+  color: #1d5fd1;
+  background: rgba(37, 99, 235, 0.08);
+  border-color: rgba(37, 99, 235, 0.34);
+}
+[data-theme='intellij-light'] .git-dongboot-summary-btn:hover:not(:disabled) {
+  color: #1648a8;
+  background: rgba(37, 99, 235, 0.15);
+  border-color: rgba(37, 99, 235, 0.52);
+}
+[data-theme='intellij-light'] .git-dongboot-scan-btn {
+  color: #7c3aed;
+  background: rgba(124, 58, 237, 0.08);
+  border-color: rgba(124, 58, 237, 0.34);
+}
+[data-theme='intellij-light'] .git-dongboot-scan-btn:hover:not(:disabled) {
+  color: #6228c8;
+  background: rgba(124, 58, 237, 0.15);
+  border-color: rgba(124, 58, 237, 0.52);
+}
+

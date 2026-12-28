@@ -107,7 +107,7 @@ export const MigrateIDEModal: React.FC<MigrateIDEModalProps> = ({
     setBusyId(payload.idKey);
     setErrorMsg('');
     try {
-      const res = await api<{ report: any; state: any }>('/api/migrate/run', {
+      const res = await api<{ report: any; state: any; commitPlugins?: any }>('/api/migrate/run', {
         method: 'POST',
         body: JSON.stringify({
           family: payload.family,

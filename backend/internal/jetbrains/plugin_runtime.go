@@ -520,6 +520,15 @@ func (m *Manager) EnrichPluginRuntimeAssets(pm *PluginManifest, sourceDir string
 			pm.CompatNote = "已挂载 JoyCode 独立侧栏工具窗口（支持 Agent / Plan / Ask、多会话并行、@上下文、/指令与本地网关同步）"
 		}
 		pm.Capabilities = dedupStrings(append(pm.Capabilities, "joycode", "toolwindow", "ai", "commit-msg"))
+	} else if strings.Contains(hay, "dongboot") || strings.Contains(hay, "dong-boot") || strings.Contains(hay, "dong_boot") {
+		if pm.UIAdapter == "" {
+			pm.UIAdapter = "dongboot-native"
+		}
+		if !pm.HasWebView {
+			pm.CompatStatus = "native-built-in"
+			pm.CompatNote = "已由 MASTERBRAIN 原生挂载 DongBoot Git 待提交区「AI总结」与「AI扫描」按钮，并自动同步网关/模型配置"
+		}
+		pm.Capabilities = dedupStrings(append(pm.Capabilities, "dongboot", "git", "commit-msg", "ai-scan", "ai"))
 	} else if strings.Contains(hay, "devhelper") || strings.Contains(hay, "dev-helper") {
 		if len(pm.ToolWindows) == 0 {
 			pm.ToolWindows = []PluginToolWindow{{
