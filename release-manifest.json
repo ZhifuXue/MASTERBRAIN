@@ -1,50 +1,50 @@
 {
   "app": "MASTERBRAIN",
-  "version": "2.0.0",
-  "buildTimestamp": 1798453707,
-  "buildTimeISO": "2026-12-28T10:28:27Z",
-  "commit": "7ab31d3",
+  "version": "2.1.0",
+  "buildTimestamp": 1798455715,
+  "buildTimeISO": "2026-12-28T11:01:55Z",
+  "commit": "5d9715b",
   "portalUrl": "https://evergreen-8b.vercel.app/masterbrain",
   "githubUrl": "https://github.com/ZhifuXue/MASTERBRAIN",
   "driveFolderUrl": "https://drive.google.com/drive/folders/1soCTmNIgY80EvV2vxYw6aOB4M3kMSNG7",
   "preserveUserData": true,
-  "notes": "支持每小时「版本号 + 构建时间戳」双重自动巡检与一键无感热更新；覆盖安装 100% 保留配置、AI 密钥、数据库、插件及已打开工程与未保存编辑标签；内置 WebStorm 实时热预览与 Markdown/Mermaid 离线矢量预览（冷启动内存 <100MB）。",
+  "notes": "MASTERBRAIN v2.1.0：支持每小时「语义版本号 + 构建时间戳」双重自动巡检与一键无感热更新；覆盖安装 100% 保留配置、AI 密钥、数据库、插件及已打开工程与未保存编辑标签；支持 Apple Silicon M 系列全系芯片与 Windows/macOS 全平台零障碍运行（冷启动内存 <100MB）。",
   "packages": {
     "win-x64-setup": {
-      "name": "MASTERBRAIN-Setup-2.0.0-win-x64.exe",
+      "name": "MASTERBRAIN-Setup-2.1.0-win-x64.exe",
       "fileId": "1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2",
       "url": "https://drive.usercontent.google.com/download?id=1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2&export=download&confirm=t",
       "portalDownloadUrl": "https://evergreen-8b.vercel.app/masterbrain/download/win-setup",
       "driveViewUrl": "https://drive.google.com/file/d/1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2/view",
-      "sizeBytes": 127849154,
-      "sha256": "94342ab777dcdc94a6f77e2f94a4a2051fd3bf07239159e4042f8a6ed775e1ba"
+      "sizeBytes": 127849520,
+      "sha256": "9d92f1999e9c0615fc1c32cee7e53d45a6ecac0f45484bee8172896bd1224ef6"
     },
     "win-x64-portable": {
-      "name": "MASTERBRAIN-2.0.0-win-x64.zip",
+      "name": "MASTERBRAIN-2.1.0-win-x64.zip",
       "fileId": "1Ve9EO_7lAMqDNCjd0clr9bJT7iQRwGY5",
       "url": "https://drive.usercontent.google.com/download?id=1Ve9EO_7lAMqDNCjd0clr9bJT7iQRwGY5&export=download&confirm=t",
       "portalDownloadUrl": "https://evergreen-8b.vercel.app/masterbrain/download/win-zip",
       "driveViewUrl": "https://drive.google.com/file/d/1Ve9EO_7lAMqDNCjd0clr9bJT7iQRwGY5/view",
-      "sizeBytes": 123603257,
-      "sha256": "d347a547122b46cd5a55ee6a8b4547f6d23215ed35d8a3e4dfe8c1f362e2a1da"
+      "sizeBytes": 123602260,
+      "sha256": "cdd3951c381d232bf1e14d8875ce3edcc4812fec5bec5199dd104893bb3f974e"
     },
     "mac-arm64": {
-      "name": "MASTERBRAIN-2.0.0-mac-arm64.zip",
+      "name": "MASTERBRAIN-2.1.0-mac-arm64.zip",
       "fileId": "1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj",
       "url": "https://drive.usercontent.google.com/download?id=1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj&export=download&confirm=t",
       "portalDownloadUrl": "https://evergreen-8b.vercel.app/masterbrain/download/mac-arm64",
       "driveViewUrl": "https://drive.google.com/file/d/1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj/view",
-      "sizeBytes": 105588762,
-      "sha256": "90ccc12353caa6d0c912e4283e4466b572e09cb2cfcfc391fea7c2cb63af46b1"
+      "sizeBytes": 105588518,
+      "sha256": "9e227b3449852023980793be84b1876cf6112650e916d7deac8b7953289cb333"
     },
     "mac-x64": {
-      "name": "MASTERBRAIN-2.0.0-mac-x64.zip",
+      "name": "MASTERBRAIN-2.1.0-mac-x64.zip",
       "fileId": "10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX",
       "url": "https://drive.usercontent.google.com/download?id=10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX&export=download&confirm=t",
       "portalDownloadUrl": "https://evergreen-8b.vercel.app/masterbrain/download/mac-x64",
       "driveViewUrl": "https://drive.google.com/file/d/10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX/view",
-      "sizeBytes": 111091235,
-      "sha256": "07913c20e8a2b3e7a2ea89ebb4db3fa95a67e192e7f2ba93320a7174704c6e71"
+      "sizeBytes": 111093047,
+      "sha256": "f8b9b894aea9ff16ac5d6a0a37e605f338bf9615c0d1e7100247eea1dca46c13"
     },
     "macos-installer-script": {
       "name": "Install-macOS.command",
@@ -52,17 +52,17 @@
       "url": "https://drive.usercontent.google.com/download?id=14X0eMQqB8dv0GDciDvrLA7Ju6uEFHbP7&export=download&confirm=t",
       "portalDownloadUrl": "https://evergreen-8b.vercel.app/masterbrain/download/macos-installer",
       "driveViewUrl": "https://drive.google.com/file/d/14X0eMQqB8dv0GDciDvrLA7Ju6uEFHbP7/view",
-      "sizeBytes": 5009,
-      "sha256": "2275c2d4753625a7fea68af21df98b5153c83274d5c56ffcd3c0bd77887cc61d"
+      "sizeBytes": 5013,
+      "sha256": "b78a1408df7a7dee0876837c35bda3911d81cb2f439e83d039024e4f21b7a68a"
     },
     "source": {
-      "name": "MASTERBRAIN-2.0.0-source.tar.gz",
+      "name": "MASTERBRAIN-2.1.0-source.tar.gz",
       "fileId": "1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu",
       "url": "https://drive.usercontent.google.com/download?id=1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu&export=download&confirm=t",
       "portalDownloadUrl": "https://evergreen-8b.vercel.app/masterbrain/download/source",
       "driveViewUrl": "https://drive.google.com/file/d/1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu/view",
-      "sizeBytes": 1556228,
-      "sha256": "d8e559177c281c20137011381db914b1da8f09c55df440c6a6415874ebaa26b7"
+      "sizeBytes": 1560156,
+      "sha256": "805de99f7a80e4de59bcb8d539a0582189fbe9ad96294dd108c37aead204a8e2"
     }
   }
 }

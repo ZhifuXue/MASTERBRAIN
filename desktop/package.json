@@ -1,7 +1,7 @@
 {
   "name": "masterbrain-ide",
   "productName": "MASTERBRAIN",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "MASTERBRAIN — Next-Gen Ultra-Lightweight (<100MB), 100% Free & Open-Source (MIT) AI-Native Polyglot IDE compatible with IntelliJ, PyCharm, DataGrip, Beyond Compare, VS Code & Eclipse",
   "main": "main.js",
   "author": "MASTERBRAIN Open Source Contributors",

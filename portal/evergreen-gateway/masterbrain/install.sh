@@ -125,7 +125,7 @@ rm -rf "$HOME/.jetlite/updates/"* "${TARGET_APP}.new" "/tmp/masterbrain-update.l
 BUILD_INFO=""
 META_FILE="${TARGET_APP}/Contents/Resources/build-meta.json"
 if [ -f "$META_FILE" ] && command -v python3 >/dev/null 2>&1; then
-  BUILD_INFO="$(python3 -c "import json; d=json.load(open('${META_FILE}')); print(f\"v{d.get('version','2.0.0')} · commit {d.get('commit','')} · {d.get('buildTimeISO','')}\")" 2>/dev/null || true)"
+  BUILD_INFO="$(python3 -c "import json; d=json.load(open('${META_FILE}')); print(f\"v{d.get('version','latest')} · commit {d.get('commit','')} · {d.get('buildTimeISO','')}\")" 2>/dev/null || true)"
 fi
 
 echo "==> [4/4] 安装完成：${TARGET_APP}"

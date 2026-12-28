@@ -2296,5 +2296,54 @@ x`,
 			t.Fatalf("expected clean dongboot-zh format 'fix: ...\\n\\n- ...', got %q", draftResp.Message)
 		}
 	})
+
+	t.Run("TC251_DynamicSemVerConsistencyAndPortalCopyGuard", func(t *testing.T) {
+		repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
+		rawVer, err := os.ReadFile(filepath.Join(repoRoot, "VERSION"))
+		if err != nil {
+			t.Fatalf("expected single-source VERSION file at repo root: %v", err)
+		}
+		wantVer := strings.TrimSpace(string(rawVer))
+		if wantVer == "" || wantVer == "2.0.0" {
+			t.Fatalf("expected bumped SemVer in VERSION (> 2.0.0), got %q", wantVer)
+		}
+
+		// desktop/package.json and frontend/package.json must match VERSION 1:1
+		for _, rel := range []string{"desktop/package.json", "frontend/package.json"} {
+			b, err := os.ReadFile(filepath.Join(repoRoot, rel))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			var pkg struct {
+				Version string `json:"version"`
+			}
+			if err := json.Unmarshal(b, &pkg); err != nil || pkg.Version != wantVer {
+				t.Fatalf("expected %s version=%q to match VERSION, got %q (err=%v)", rel, wantVer, pkg.Version, err)
+			}
+		}
+
+		// Portal HTML must never ship outdated M1–M4 labels and must wire dynamic package name IDs
+		portalHTML, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/masterbrain/index.html"))
+		if err != nil {
+			t.Fatalf("read portal index.html: %v", err)
+		}
+		pStr := string(portalHTML)
+		if strings.Contains(pStr, "M1–M4") || strings.Contains(pStr, "M1 / M2 / M3 / M4") {
+			t.Fatalf("portal index.html still contains outdated M1-M4 label")
+		}
+		if !strings.Contains(pStr, "M1–M6+") || !strings.Contains(pStr, `id="name-mac-arm64"`) {
+			t.Fatalf("expected future-proof M1–M6+ copy and dynamic package filename binding in portal index.html")
+		}
+
+		// /api/health must return dynamic non-empty version matching updater LocalVersion (not hardcoded 2.0.0)
+		var health map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/health", nil, tok), &health)
+		var upSt map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/update/status", nil, tok), &upSt)
+		if health["version"] != upSt["localVersion"] || fmt.Sprintf("%v", health["version"]) == "" {
+			t.Fatalf("expected /api/health version (%v) == /api/update/status localVersion (%v)", health["version"], upSt["localVersion"])
+		}
+	})
 }
+
 

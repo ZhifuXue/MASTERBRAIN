@@ -1,8 +1,12 @@
 Unicode true
 !include "MUI2.nsh"
 
-Name "MASTERBRAIN 2.0.0"
-OutFile "../dist/installers/MASTERBRAIN-Setup-2.0.0-win-x64.exe"
+!ifndef APP_VERSION
+  !define APP_VERSION "2.1.0"
+!endif
+
+Name "MASTERBRAIN ${APP_VERSION}"
+OutFile "../dist/installers/MASTERBRAIN-Setup-${APP_VERSION}-win-x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\MASTERBRAIN"
 InstallDirRegKey HKCU "Software\MASTERBRAIN" "InstallDir"
 RequestExecutionLevel user
@@ -40,7 +44,7 @@ Section "MASTERBRAIN" SecMain
 
   WriteRegStr HKCU "Software\MASTERBRAIN" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MASTERBRAIN" "DisplayName" "MASTERBRAIN IDE"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MASTERBRAIN" "DisplayVersion" "2.0.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MASTERBRAIN" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MASTERBRAIN" "Publisher" "MASTERBRAIN Open Source (MIT)"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MASTERBRAIN" "DisplayIcon" "$INSTDIR\MASTERBRAIN.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MASTERBRAIN" "UninstallString" '"$INSTDIR\Uninstall MASTERBRAIN.exe"'

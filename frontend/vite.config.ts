@@ -1,9 +1,26 @@
+import fs from 'fs';
+import path from 'path';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+
+function resolveAppVersion(): string {
+  try {
+    const v = fs.readFileSync(path.resolve(__dirname, '../VERSION'), 'utf8').trim().replace(/^v/i, '');
+    if (v) return v;
+  } catch {}
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, './package.json'), 'utf8'));
+    if (pkg?.version) return String(pkg.version);
+  } catch {}
+  return '2.1.0';
+}
 
 export default defineConfig({
   base: './',
   plugins: [react()],
+  define: {
+    __MASTERBRAIN_VERSION__: JSON.stringify(resolveAppVersion()),
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

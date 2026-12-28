@@ -6826,7 +6826,7 @@ export const App: React.FC = () => {
           >
             {updateStatus?.hasUpdate
               ? '⬆ 发现新版本 · 点击更新'
-              : `v${updateStatus?.localVersion || '2.0.0'}${updateStatus?.localCommit ? ` (${updateStatus.localCommit.slice(0, 7)})` : ''} · 检查更新`}
+              : `v${updateStatus?.localVersion || __MASTERBRAIN_VERSION__}${updateStatus?.localCommit ? ` (${updateStatus.localCommit.slice(0, 7)})` : ''} · 检查更新`}
           </span>
           <span
             className="mem-indicator"
@@ -6987,7 +6987,7 @@ export const App: React.FC = () => {
         {showAboutModal && (
           <AboutMasterbrainModal
             open={showAboutModal}
-            version={updateStatus?.localVersion || '2.0.0'}
+            version={updateStatus?.localVersion || __MASTERBRAIN_VERSION__}
             workspaceRoot={workspaceRoot}
             memoryMB={Math.round((metrics.coreMB + metrics.electronMB) * 10) / 10}
             onCheckUpdates={() => setShowUpdateModal(true)}

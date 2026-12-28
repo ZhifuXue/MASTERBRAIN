@@ -81,7 +81,7 @@ fi
 
 if [ ! -d "$APP_SRC" ]; then
   echo "Error: 'MASTERBRAIN.app' not found next to this script."
-  echo "Please place MASTERBRAIN-2.0.0-mac-arm64.zip (or mac-x64.zip) or extracted MASTERBRAIN.app next to this script."
+  echo "Please place MASTERBRAIN-<version>-mac-arm64.zip (or mac-x64.zip) or extracted MASTERBRAIN.app next to this script."
   if [ "$SILENT" -eq 0 ]; then
     read -p "Press Enter to exit..."
   fi

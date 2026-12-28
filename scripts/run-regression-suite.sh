@@ -46,6 +46,7 @@ echo "  [PASS] TC-002 & TC-003: TypeScript clean & Monaco/XTerm lazy-split verif
 
 echo ""
 echo "[3/5] 4-OS Cross-Platform Compilation Gate (Windows ConPTY, macOS arm64/x64, Linux)..."
+APP_VER="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || echo 2.1.0)"
 (
   cd backend
   GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
@@ -53,9 +54,9 @@ echo "[3/5] 4-OS Cross-Platform Compilation Gate (Windows ConPTY, macOS arm64/x6
   GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go vet ./...
   GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go vet ./...
   mkdir -p "$ROOT/desktop/bin/linux-x64"
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$ROOT/desktop/bin/linux-x64/jetlite-core" .
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X jetlite-core/internal/updater.Version=${APP_VER}" -o "$ROOT/desktop/bin/linux-x64/jetlite-core" .
 )
-echo "  [PASS] TC-004: All 4 OS targets verified and Linux native core compiled."
+echo "  [PASS] TC-004: All 4 OS targets verified and Linux native core compiled (v${APP_VER})."
 
 echo ""
 echo "[4/5] Go Native Core API & Race-Detector Regression Suite..."

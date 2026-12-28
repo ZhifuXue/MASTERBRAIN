@@ -22,7 +22,7 @@ import (
 
 // Compile-time injectable build identity (-ldflags "-X jetlite-core/internal/updater.Version=... -X jetlite-core/internal/updater.BuildTimestampStr=... -X jetlite-core/internal/updater.BuildCommit=...")
 var (
-	Version           = "2.0.0"
+	Version           = ""
 	BuildTimestampStr = "0"
 	BuildCommit       = ""
 	DefaultPortalURL  = "https://evergreen-8b.vercel.app/masterbrain"
@@ -182,9 +182,6 @@ func (m *Manager) CleanupStaleArtifacts() int {
 
 func resolveLocalBuildIdentity() (string, int64, string) {
 	ver := strings.TrimSpace(Version)
-	if ver == "" {
-		ver = "2.0.0"
-	}
 	ts, _ := strconv.ParseInt(strings.TrimSpace(BuildTimestampStr), 10, 64)
 	commit := strings.TrimSpace(BuildCommit)
 
@@ -211,8 +208,8 @@ func resolveLocalBuildIdentity() (string, int64, string) {
 			Commit         string `json:"commit"`
 		}
 		if json.Unmarshal(raw, &meta) == nil {
-			if meta.Version != "" && ver == "2.0.0" {
-				ver = meta.Version
+			if ver == "" && strings.TrimSpace(meta.Version) != "" {
+				ver = strings.TrimSpace(meta.Version)
 			}
 			if ts == 0 && meta.BuildTimestamp > 0 {
 				ts = meta.BuildTimestamp
@@ -222,6 +219,20 @@ func resolveLocalBuildIdentity() (string, int64, string) {
 			}
 			break
 		}
+	}
+
+	if ver == "" {
+		for _, vf := range []string{"VERSION", filepath.Join("..", "VERSION"), filepath.Join("..", "..", "VERSION")} {
+			if raw, err := os.ReadFile(vf); err == nil {
+				if trimmed := strings.TrimPrefix(strings.TrimSpace(string(raw)), "v"); trimmed != "" {
+					ver = trimmed
+					break
+				}
+			}
+		}
+	}
+	if ver == "" {
+		ver = "2.1.0"
 	}
 
 	if ts == 0 {

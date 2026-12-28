@@ -718,7 +718,7 @@ interface AboutMasterbrainModalProps {
 }
 
 export const AboutMasterbrainModal: React.FC<AboutMasterbrainModalProps> = ({
-  open, version = '2.0.0', workspaceRoot, memoryMB, onCheckUpdates, onClose,
+  open, version = __MASTERBRAIN_VERSION__, workspaceRoot, memoryMB, onCheckUpdates, onClose,
 }) => {
   const [copied, setCopied] = useState(false);
 

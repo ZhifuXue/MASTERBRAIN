@@ -228,7 +228,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border)' }}>
               <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>当前版本</div>
               <div className="mono" style={{ fontSize: 15, fontWeight: 600, marginTop: 3 }}>
-                v{status?.localVersion || '2.0.0'}
+                v{status?.localVersion || __MASTERBRAIN_VERSION__}
                 {status?.localCommit ? <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>({status.localCommit.slice(0, 7)})</span> : null}
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -240,7 +240,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border-strong)' }}>
               <div style={{ fontSize: 10.5, color: 'var(--accent-text)' }}>最新版本</div>
               <div className="mono" style={{ fontSize: 15, fontWeight: 600, marginTop: 3, color: status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)' }}>
-                {latest ? `v${latest.version}` : checking ? '同步中...' : `v${status?.localVersion || '2.0.0'}`}
+                {latest ? `v${latest.version}` : checking ? '同步中...' : `v${status?.localVersion || __MASTERBRAIN_VERSION__}`}
                 {latest?.commit ? <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>({latest.commit.slice(0, 7)})</span> : null}
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 5 }}>

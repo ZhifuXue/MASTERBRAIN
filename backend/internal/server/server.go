@@ -385,10 +385,16 @@ func decodeJSON(r *http.Request, dst interface{}) error {
 // ==================== HEALTH & METRICS ====================
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	ver := "2.1.0"
+	if s.Updater != nil {
+		if lv := strings.TrimSpace(s.Updater.Status().LocalVersion); lv != "" {
+			ver = lv
+		}
+	}
 	writeJSON(w, map[string]interface{}{
 		"status":    "ok",
 		"name":      "MASTERBRAIN Core",
-		"version":   "2.0.0",
+		"version":   ver,
 		"os":        runtime.GOOS,
 		"arch":      runtime.GOARCH,
 		"workspace": s.WS.Root(),

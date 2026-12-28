@@ -2536,10 +2536,43 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         fs.writeFileSync(targetJava, origJava);
       }
     });
+
+    // TC-182: Single-Source Dynamic SemVer Consistency & Future-Proof Apple Silicon Portal Copy
+    await step('TC-182', 'Single-Source Dynamic SemVer across Core / Status Bar / About Modal & Future-Proof Apple Silicon Copy', async () => {
+      const repoRoot = path.join(__dirname, '..');
+      const expectedVer = fs.readFileSync(path.join(repoRoot, 'VERSION'), 'utf8').trim();
+      assert(expectedVer && expectedVer !== '2.0.0', `Expected bumped SemVer in VERSION, got ${JSON.stringify(expectedVer)}`);
+
+      const health = await apiCall('/api/health');
+      const updStatus = await apiCall('/api/update/status');
+      assert(
+        health?.version === expectedVer && updStatus?.localVersion === expectedVer,
+        `Expected live Core /api/health (${health?.version}) and /api/update/status (${updStatus?.localVersion}) to equal VERSION (${expectedVer})`,
+      );
+
+      // Verify About modal displays exact live VERSION
+      await openMenuAction('help', 'open-about');
+      await waitForSelector('[data-testid="about-masterbrain-modal"]', 4000);
+      const aboutText = await evalInPage(`document.querySelector('[data-testid="about-masterbrain-modal"]')?.innerText || ''`);
+      assert(
+        aboutText.includes(`MASTERBRAIN ${expectedVer}`),
+        `Expected About modal to display live version "MASTERBRAIN ${expectedVer}", got: ${aboutText}`,
+      );
+      await pressEscape();
+      await sleep(150);
+
+      // Verify portal HTML has no stale M1–M4 labels and includes dynamic package name bindings
+      const portalHtml = fs.readFileSync(path.join(repoRoot, 'portal', 'evergreen-gateway', 'masterbrain', 'index.html'), 'utf8');
+      assert(
+        !portalHtml.includes('M1–M4') && !portalHtml.includes('M1 / M2 / M3 / M4') && portalHtml.includes('M1–M6+'),
+        'Expected portal index.html to replace outdated M1–M4 labels with M1–M6+ / Apple Silicon M 系列',
+      );
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }
 }
 
 module.exports = { runMicroSuite };
+
 

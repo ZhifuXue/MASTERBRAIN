@@ -55,23 +55,23 @@
 
 ### 1. Windows 10 / 11 (64-bit)
 - **方式 A：向导安装版（推荐 · 支持静默无损覆盖升级）**
-  1. 下载 `MASTERBRAIN-Setup-2.0.0-win-x64.exe`。
+  1. 下载最新版 `MASTERBRAIN-Setup-<version>-win-x64.exe`（如 `MASTERBRAIN-Setup-2.1.0-win-x64.exe`）。
   2. 双击运行安装向导，可自由选择安装路径（无需管理员权限，默认安装至 `%LOCALAPPDATA%\Programs\MASTERBRAIN`；升级时直接运行新安装包即可自动平滑替换二进制并保留一切配置与打开的项目）。
   3. 安装完成后会自动创建桌面与开始菜单 `MASTERBRAIN` 快捷方式，双击即可启动。
 - **方式 B：免安装绿色便携版 & ~18MB UltraLite 极速模式**
-  1. 下载并解压 `MASTERBRAIN-2.0.0-win-x64.zip` 到任意目录。
+  1. 下载并解压 `MASTERBRAIN-<version>-win-x64.zip` 到任意目录。
   2. **标准桌面模式**：双击目录内的 `MASTERBRAIN.exe` 直接运行。
   3. **~18MB 极致轻量模式**：双击目录内的 `MASTERBRAIN-UltraLite.cmd`，将仅启动纯 Go 原生内核并复用系统内置 Edge/Chrome App 独立窗口渲染，常驻内存低至 **~18 MB**！
 
-### 2. macOS (Apple Silicon M1/M2/M3/M4 与 Intel)
+### 2. macOS (Apple Silicon M 系列 M1–M6+ 与 Intel)
 - **方式 A（强烈推荐 · 一行命令免隔离直装 / 无损升级，与 Homebrew 同原理）**  
-  无需浏览器手动下载 `.zip`，无 `com.apple.quarantine` 浏览器隔离拦截弹窗、无需输入 `sudo` 密码；自动识别 M 系列 / Intel 芯片、校验 SHA-256、完成本机签名并 100% 保留 `~/.jetlite` 配置与工程状态：
+  无需浏览器手动下载 `.zip`，无 `com.apple.quarantine` 浏览器隔离拦截弹窗、无需输入 `sudo` 密码；自动识别 Apple Silicon M 系列（M1–M6+）与 Intel 芯片、校验 SHA-256、完成本机签名并 100% 保留 `~/.jetlite` 配置与工程状态：
   ```bash
   curl -fsSL https://evergreen-8b.vercel.app/masterbrain/install.sh | bash
   ```
 - **方式 B：手动下载 `.zip` 压缩包安装**
-  - Apple Silicon（M1 / M2 / M3 / M4 芯片）：下载 `MASTERBRAIN-2.0.0-mac-arm64.zip`
-  - Intel 芯片 Mac：下载 `MASTERBRAIN-2.0.0-mac-x64.zip`
+  - Apple Silicon（全系 M 系列芯片 M1–M6+）：下载 `MASTERBRAIN-<version>-mac-arm64.zip`
+  - Intel 芯片 Mac：下载 `MASTERBRAIN-<version>-mac-x64.zip`
   - 同时下载一键安装脚本 `Install-macOS.command`（源码 `scripts/Install-macOS.command` 中亦自带）。
   - *注：通过 Chrome/Safari 浏览器下载的未购买 Apple Developer ID（$99/年公证签名）的应用包会被 macOS Gatekeeper 自动打上隔离标记；如通过浏览器手动下载，可使用下方自动定位命令或双击 `Install-macOS.command` 一次放行。之后在程序内点击 **「检查更新 → 一键无感更新」** 即可自动完成升级，同样零弹窗。*
 - **手动下载后的终端自动定位安装命令**
@@ -98,7 +98,7 @@
     rm -rf /Applications/MASTERBRAIN.app && ditto -x -k "$ZIP" /Applications
   elif [ ! -d /Applications/MASTERBRAIN.app ]; then
     ARCH=$([ "$(uname -m)" = "arm64" ] && echo mac-arm64 || echo mac-x64)
-    ZIP="$H/Downloads/MASTERBRAIN-2.0.0-$ARCH.zip"
+    ZIP="$H/Downloads/MASTERBRAIN-latest-$ARCH.zip"
     curl -fL "https://evergreen-8b.vercel.app/masterbrain/download/$ARCH" -o "$ZIP" && ditto -x -k "$ZIP" /Applications
   fi
   chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true

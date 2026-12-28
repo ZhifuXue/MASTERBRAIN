@@ -493,7 +493,7 @@
     <section class="hero">
       <div class="badge-pill">
         <span class="dot-live"></span>
-        <span id="hero-version-pill">MASTERBRAIN v2.0.0 · PURE GO · MIT FREE</span>
+        <span id="hero-version-pill">MASTERBRAIN v2.1.0 · PURE GO · MIT FREE</span>
       </div>
       <h1>下一代 &lt;100MB 极简高能<br />AI 原生全栈编译器</h1>
       <p>
@@ -511,9 +511,9 @@
       </div>
 
       <div class="build-meta-line">
-        <span>版本: <strong id="meta-version">v2.0.0</strong></span>
+        <span>版本: <strong id="meta-version">v2.1.0</strong></span>
         <span>构建时间: <strong id="meta-build-time">同步加载中...</strong></span>
-        <span>无感升级协议: <strong>版本 + 时间戳双校验</strong></span>
+        <span>无感升级协议: <strong>语义版本 + 时间戳双校验</strong></span>
       </div>
     </section>
 
@@ -542,7 +542,7 @@
         <div class="card-top">
           <div>
             <div class="os-title">macOS · Apple Silicon</div>
-            <div class="os-sub">适用于 M1 / M2 / M3 / M4 芯片 Mac（macOS 12+）</div>
+            <div class="os-sub">适用于全系 Apple Silicon M 系列芯片 Mac（M1–M6+ · macOS 12+）</div>
           </div>
           <span class="rec-tag" id="tag-mac-arm64" style="display:none">当前系统推荐</span>
         </div>
@@ -556,8 +556,8 @@
           </div>
           <a class="dl-row" id="link-mac-arm64" href="https://drive.usercontent.google.com/download?id=1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj&export=download&confirm=t">
             <div>
-              <div class="dl-name">MASTERBRAIN-2.0.0-mac-arm64.zip</div>
-              <div class="dl-desc" id="size-mac-arm64">Apple Silicon 原生应用包 (~100 MB)</div>
+              <div class="dl-name" id="name-mac-arm64">MASTERBRAIN-2.1.0-mac-arm64.zip</div>
+              <div class="dl-desc" id="size-mac-arm64">Apple Silicon M 系列原生应用包 (~101 MB)</div>
             </div>
             <span class="dl-btn-pill">下载 .zip</span>
           </a>
@@ -596,7 +596,7 @@ elif [ -n "$ZIP" ]; then
   rm -rf /Applications/MASTERBRAIN.app &amp;&amp; ditto -x -k "$ZIP" /Applications
 elif [ ! -d /Applications/MASTERBRAIN.app ]; then
   ARCH=$([ "$(uname -m)" = "arm64" ] &amp;&amp; echo mac-arm64 || echo mac-x64)
-  ZIP="$H/Downloads/MASTERBRAIN-2.0.0-$ARCH.zip"
+  ZIP="$H/Downloads/MASTERBRAIN-latest-$ARCH.zip"
   curl -fL "https://evergreen-8b.vercel.app/masterbrain/download/$ARCH" -o "$ZIP" &amp;&amp; ditto -x -k "$ZIP" /Applications
 fi
 chown -R "$U":staff /Applications/MASTERBRAIN.app 2>/dev/null || true
@@ -622,14 +622,14 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
         <div class="dl-actions">
           <a class="dl-row" id="link-win-setup" href="https://drive.usercontent.google.com/download?id=1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2&export=download&confirm=t">
             <div>
-              <div class="dl-name">MASTERBRAIN-Setup-2.0.0-win-x64.exe</div>
-              <div class="dl-desc" id="size-win-setup">向导安装版 · 支持静默无感覆盖更新 (~121 MB)</div>
+              <div class="dl-name" id="name-win-setup">MASTERBRAIN-Setup-2.1.0-win-x64.exe</div>
+              <div class="dl-desc" id="size-win-setup">向导安装版 · 支持静默无感覆盖更新 (~122 MB)</div>
             </div>
             <span class="dl-btn-pill">下载 .exe</span>
           </a>
           <a class="dl-row" id="link-win-zip" href="https://drive.usercontent.google.com/download?id=1Ve9EO_7lAMqDNCjd0clr9bJT7iQRwGY5&export=download&confirm=t">
             <div>
-              <div class="dl-name">MASTERBRAIN-2.0.0-win-x64.zip</div>
+              <div class="dl-name" id="name-win-zip">MASTERBRAIN-2.1.0-win-x64.zip</div>
               <div class="dl-desc" id="size-win-zip">免安装绿色便携包（含 ~18MB UltraLite 极速启动器）</div>
             </div>
             <span class="dl-btn-pill">便携 .zip</span>
@@ -656,8 +656,8 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
           </div>
           <a class="dl-row" id="link-mac-x64" href="https://drive.usercontent.google.com/download?id=10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX&export=download&confirm=t">
             <div>
-              <div class="dl-name">MASTERBRAIN-2.0.0-mac-x64.zip</div>
-              <div class="dl-desc" id="size-mac-x64">macOS Intel 64-bit 应用包 (~105 MB)</div>
+              <div class="dl-name" id="name-mac-x64">MASTERBRAIN-2.1.0-mac-x64.zip</div>
+              <div class="dl-desc" id="size-mac-x64">macOS Intel 64-bit 应用包 (~106 MB)</div>
             </div>
             <span class="dl-btn-pill">下载 .zip</span>
           </a>
@@ -683,8 +683,8 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
         <div class="dl-actions">
           <a class="dl-row" id="link-source" href="https://drive.usercontent.google.com/download?id=1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu&export=download&confirm=t">
             <div>
-              <div class="dl-name">MASTERBRAIN-2.0.0-source.tar.gz</div>
-              <div class="dl-desc" id="size-source">MIT 完整源码归档包 (~1 MB)</div>
+              <div class="dl-name" id="name-source">MASTERBRAIN-2.1.0-source.tar.gz</div>
+              <div class="dl-desc" id="size-source">MIT 完整源码归档包 (~1.5 MB)</div>
             </div>
             <span class="dl-btn-pill">源码 .tar.gz</span>
           </a>
@@ -700,7 +700,7 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
         <span>🛡️ 内置无感热更新引擎（程序内每小时自动巡检 · 覆盖安装零数据丢失）</span>
       </div>
       <div class="seamless-body" id="release-notes">
-        MASTERBRAIN 客户端每 1 小时自动对「版本号 + 构建时间戳」执行双重比对（即使版本号未变、仅重新打包上传也能精准识别新包）。无论在 IDE 内点击「一键无感更新」还是下载新版安装包直接覆盖安装，你的全部 IDE 配置、Maven settings.xml、AI 服务商密钥、数据库连接、已迁移插件，以及当前已打开的项目、编辑标签页与未保存代码草稿均 100% 自动保留并原样恢复。
+        MASTERBRAIN 客户端每 1 小时自动对「语义版本号 + 构建时间戳」执行双重比对，每次发布自动递增版本号并刷新构建清单。无论在 IDE 内点击「一键无感更新」还是下载新版安装包直接覆盖安装，你的全部 IDE 配置、Maven settings.xml、AI 服务商密钥、数据库连接、已迁移插件，以及当前已打开的项目、编辑标签页与未保存代码草稿均 100% 自动保留并原样恢复。
       </div>
     </section>
 
@@ -745,7 +745,7 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
           document.getElementById('card-mac-arm64')?.classList.add('recommended');
           document.getElementById('tag-mac-arm64').style.display = 'inline-block';
           btn.href = pkgs?.['mac-arm64']?.url || document.getElementById('link-mac-arm64').href;
-          lbl.textContent = '⬇ 下载 macOS 版 (Apple Silicon M1–M4)';
+          lbl.textContent = '⬇ 下载 macOS 版 (Apple Silicon M 系列 · arm64)';
         } else if (detected === 'mac-x64') {
           document.getElementById('card-mac-x64')?.classList.add('recommended');
           document.getElementById('tag-mac-x64').style.display = 'inline-block';
@@ -767,10 +767,11 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
       applyOS(null);
 
       const fmtMB = (bytes) => bytes ? (bytes / (1024 * 1024)).toFixed(1) + ' MB' : '';
+      const bust = '?t=' + Date.now();
       const urls = [
-        '/masterbrain/live-manifest.json',
-        'https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json',
-        './manifest.json'
+        './manifest.json' + bust,
+        '/masterbrain/live-manifest.json' + bust,
+        'https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json' + bust
       ];
 
       (async function loadManifest() {
@@ -813,7 +814,13 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
         }
         if (p['source']?.url) document.getElementById('link-source').href = p['source'].url;
 
-        if (p['mac-arm64']?.sizeBytes) document.getElementById('size-mac-arm64').textContent = 'Apple Silicon 原生应用包 (' + fmtMB(p['mac-arm64'].sizeBytes) + ')';
+        if (p['mac-arm64']?.name) document.getElementById('name-mac-arm64').textContent = p['mac-arm64'].name;
+        if (p['mac-x64']?.name) document.getElementById('name-mac-x64').textContent = p['mac-x64'].name;
+        if (p['win-x64-setup']?.name) document.getElementById('name-win-setup').textContent = p['win-x64-setup'].name;
+        if (p['win-x64-portable']?.name) document.getElementById('name-win-zip').textContent = p['win-x64-portable'].name;
+        if (p['source']?.name) document.getElementById('name-source').textContent = p['source'].name;
+
+        if (p['mac-arm64']?.sizeBytes) document.getElementById('size-mac-arm64').textContent = 'Apple Silicon M 系列原生应用包 (' + fmtMB(p['mac-arm64'].sizeBytes) + ')';
         if (p['mac-x64']?.sizeBytes) document.getElementById('size-mac-x64').textContent = 'macOS Intel 64-bit 应用包 (' + fmtMB(p['mac-x64'].sizeBytes) + ')';
         if (p['win-x64-setup']?.sizeBytes) document.getElementById('size-win-setup').textContent = '向导安装版 · 支持静默无感覆盖更新 (' + fmtMB(p['win-x64-setup'].sizeBytes) + ')';
         if (p['win-x64-portable']?.sizeBytes) document.getElementById('size-win-zip').textContent = '免安装绿色便携包 · 含 ~18MB UltraLite (' + fmtMB(p['win-x64-portable'].sizeBytes) + ')';
