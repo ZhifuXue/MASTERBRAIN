@@ -1962,4 +1962,229 @@ x`,
 		// Restore base test workspace
 		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]string{"path": ws}, tok), nil)
 	})
+
+	t.Run("TC249_CmdClickGoToDeclarationCrossLanguageAndUnsavedBuffers", func(t *testing.T) {
+		navWS := t.TempDir()
+		writeWS := func(rel, body string) string {
+			abs := filepath.Join(navWS, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(abs, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return abs
+		}
+
+		// 1. TypeScript/React: return-typed multiline arrow, generic arrow, named/aliased imports, type annotation non-hijack
+		utilsTS := writeWS("web/utils.ts", strings.Join([]string{
+			"export interface OrderModel { id: string; }",
+			"",
+			"export const formatOrderPrice = async (",
+			"  amount: number,",
+			"  currency: string,",
+			"): Promise<string> => {",
+			"  return `${currency} ${amount}`;",
+			"};",
+			"",
+			"export const identityBox = <T,>(x: T): T => x;",
+			"",
+			"export function computeTax(n: number): number {",
+			"  return n * 0.1;",
+			"}",
+		}, "\n")+"\n")
+
+		callerTS := writeWS("web/AppView.tsx", strings.Join([]string{
+			"import { formatOrderPrice, computeTax as calcTax, OrderModel } from './utils';",
+			"",
+			"const localBoost = (",
+			"  v: number,",
+			"): number => v + 1;",
+			"",
+			"export function renderOrder() {",
+			"  const item: OrderModel = { id: 'o1' };",
+			"  const boosted = localBoost(42);",
+			"  const tax = calcTax(boosted);",
+			"  return formatOrderPrice(tax, item.id);",
+			"}",
+		}, "\n")+"\n")
+
+		// 2. Python: multiline def + method + cross-file import
+		servicePy := writeWS("py/service.py", strings.Join([]string{
+			"class OrderRunner:",
+			"    async def execute_batch(",
+			"        self,",
+			"        items: list,",
+			"    ) -> int:",
+			"        return len(items)",
+			"",
+			"def process_order(",
+			"    order_id: str,",
+			"    retry: bool = False,",
+			") -> dict:",
+			"    return {'id': order_id, 'retry': retry}",
+		}, "\n")+"\n")
+
+		callerPy := writeWS("py/caller.py", strings.Join([]string{
+			"from service import process_order",
+			"",
+			"def run_job():",
+			"    return process_order('ORD-7', retry=True)",
+		}, "\n")+"\n")
+
+		// 3. Java: multiline throws + Allman brace, inherited superclass method, static import, column disambiguation
+		baseJava := writeWS("src/main/java/com/demo/BaseRepo.java", strings.Join([]string{
+			"package com.demo;",
+			"public abstract class BaseRepo {",
+			"  public String findBaseById(String id) { return id; }",
+			"}",
+		}, "\n")+"\n")
+		orderRepoJava := writeWS("src/main/java/com/demo/OrderRepo.java", strings.Join([]string{
+			"package com.demo;",
+			"import java.io.IOException;",
+			"public class OrderRepo extends BaseRepo {",
+			"  public String saveOrder(",
+			"      String id,",
+			"      int qty",
+			"  )",
+			"      throws IOException",
+			"  {",
+			"      return id;",
+			"  }",
+			"}",
+		}, "\n")+"\n")
+		mathUtilJava := writeWS("src/main/java/com/demo/MathUtil.java", strings.Join([]string{
+			"package com.demo;",
+			"public class MathUtil {",
+			"  public static int calcFee(int x) { return x + 5; }",
+			"}",
+		}, "\n")+"\n")
+		ctrlJava := writeWS("src/main/java/com/demo/OrderController.java", strings.Join([]string{
+			"package com.demo;",
+			"import static com.demo.MathUtil.calcFee;",
+			"public class OrderController {",
+			"  private OrderRepo repo;",
+			"  public String handle(String id) throws Exception {",
+			"    int fee = calcFee(10);",
+			"    String base = repo.findBaseById(id);",
+			"    return repo.saveOrder(base, fee);",
+			"  }",
+			"}",
+		}, "\n")+"\n")
+
+		// 4. Go: uppercase chained struct field receiver across files in same package (`s.ST.FetchItem`)
+		storeGo := writeWS("pkg/store/store.go", strings.Join([]string{
+			"package store",
+			"type Store struct{}",
+			"func (s *Store) FetchItem(id string) string { return id }",
+		}, "\n")+"\n")
+		_ = writeWS("pkg/api/server.go", strings.Join([]string{
+			"package api",
+			"import \"demo/pkg/store\"",
+			"type AppServer struct { ST *store.Store }",
+		}, "\n")+"\n")
+		handlerGo := writeWS("pkg/api/handler.go", strings.Join([]string{
+			"package api",
+			"func (s *AppServer) Handle(id string) string {",
+			"  return s.ST.FetchItem(id)",
+			"}",
+		}, "\n")+"\n")
+
+		// 5. C++: function declaration & call
+		nativeCpp := writeWS("cpp/native.cpp", strings.Join([]string{
+			"int compute_checksum(int a, int b) {",
+			"  return a + b;",
+			"}",
+			"int main() {",
+			"  return compute_checksum(3, 4);",
+			"}",
+		}, "\n")+"\n")
+
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]string{"path": navWS}, tok), nil)
+		defer func() {
+			mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/workspace/open", map[string]string{"path": ws}, tok), nil)
+		}()
+
+		postDef := func(word, from string, line, col int, content string) []map[string]any {
+			body := map[string]any{"word": word, "from": from, "line": line, "column": col}
+			if content != "" {
+				body["content"] = content
+			}
+			var out []map[string]any
+			mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/symbols/definition", body, tok), &out)
+			return out
+		}
+
+		// TS: clicking type annotation `OrderModel` on `const item: OrderModel = ...` must jump to utils.ts L1 (NOT self-match line 8!)
+		defs := postDef("OrderModel", callerTS, 8, 15, "")
+		if len(defs) == 0 || defs[0]["path"] != utilsTS || defs[0]["line"] != float64(1) {
+			t.Fatalf("expected OrderModel type annotation click -> utils.ts:1, got %#v", defs)
+		}
+
+		// TS: same-file multiline return-typed arrow function `localBoost`
+		defs = postDef("localBoost", callerTS, 9, 19, "")
+		if len(defs) == 0 || defs[0]["path"] != callerTS || defs[0]["line"] != float64(3) {
+			t.Fatalf("expected localBoost -> AppView.tsx:3, got %#v", defs)
+		}
+
+		// TS: aliased named import `calcTax` -> utils.ts `computeTax` L12
+		defs = postDef("calcTax", callerTS, 10, 15, "")
+		if len(defs) == 0 || defs[0]["path"] != utilsTS || defs[0]["line"] != float64(12) {
+			t.Fatalf("expected aliased calcTax -> utils.ts:12, got %#v", defs)
+		}
+
+		// TS: cross-file multiline async arrow `formatOrderPrice` + unsaved live buffer shifted by 3 lines!
+		unsavedTS := "\n\n\n" + strings.Join([]string{
+			"import { formatOrderPrice } from './utils';",
+			"const unsavedFn = async (x: number): Promise<number> => x;",
+			"export const run = () => {",
+			"  unsavedFn(1);",
+			"  return formatOrderPrice(1, 'USD');",
+			"};",
+		}, "\n")
+		defs = postDef("unsavedFn", callerTS, 7, 3, unsavedTS)
+		if len(defs) == 0 || defs[0]["path"] != callerTS || defs[0]["line"] != float64(5) {
+			t.Fatalf("expected unsavedFn in live unsaved buffer -> line 5, got %#v", defs)
+		}
+		defs = postDef("formatOrderPrice", callerTS, 8, 10, unsavedTS)
+		if len(defs) == 0 || defs[0]["path"] != utilsTS || defs[0]["line"] != float64(3) {
+			t.Fatalf("expected formatOrderPrice -> utils.ts:3, got %#v", defs)
+		}
+
+		// Python: cross-file multiline `def process_order`
+		defs = postDef("process_order", callerPy, 4, 12, "")
+		if len(defs) == 0 || defs[0]["path"] != servicePy || defs[0]["line"] != float64(8) {
+			t.Fatalf("expected Python process_order -> service.py:8, got %#v", defs)
+		}
+
+		// Java: multiline throws + Allman `{` method `saveOrder`
+		defs = postDef("saveOrder", ctrlJava, 8, 17, "")
+		if len(defs) == 0 || defs[0]["path"] != orderRepoJava || defs[0]["line"] != float64(4) {
+			t.Fatalf("expected Java multiline throws saveOrder -> OrderRepo.java:4, got %#v", defs)
+		}
+
+		// Java: inherited superclass method `repo.findBaseById`
+		defs = postDef("findBaseById", ctrlJava, 7, 24, "")
+		if len(defs) == 0 || defs[0]["path"] != baseJava || defs[0]["line"] != float64(3) {
+			t.Fatalf("expected Java inherited findBaseById -> BaseRepo.java:3, got %#v", defs)
+		}
+
+		// Java: static import `calcFee`
+		defs = postDef("calcFee", ctrlJava, 6, 15, "")
+		if len(defs) == 0 || defs[0]["path"] != mathUtilJava || defs[0]["line"] != float64(3) {
+			t.Fatalf("expected Java static import calcFee -> MathUtil.java:3, got %#v", defs)
+		}
+
+		// Go: chained uppercase struct field receiver `s.ST.FetchItem`
+		defs = postDef("FetchItem", handlerGo, 3, 15, "")
+		if len(defs) == 0 || defs[0]["path"] != storeGo || defs[0]["line"] != float64(3) {
+			t.Fatalf("expected Go s.ST.FetchItem -> store.go:3, got %#v", defs)
+		}
+
+		// C++: function `compute_checksum`
+		defs = postDef("compute_checksum", nativeCpp, 5, 10, "")
+		if len(defs) == 0 || defs[0]["path"] != nativeCpp || defs[0]["line"] != float64(1) {
+			t.Fatalf("expected C++ compute_checksum -> native.cpp:1, got %#v", defs)
+		}
+	})
 }

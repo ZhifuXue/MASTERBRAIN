@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 )
@@ -22,6 +23,44 @@ type Symbol struct {
 	Container string `json:"container,omitempty"`
 }
 
+// DefinitionQuery carries full editor cursor context (including optional unsaved buffer content)
+// for accurate Go-to-Declaration / Go-to-Implementation across macOS, Windows, and Linux.
+type DefinitionQuery struct {
+	Word     string `json:"word"`
+	FromPath string `json:"from"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	Content  string `json:"content,omitempty"`
+}
+
+// sameAbsPath compares two file paths reliably across macOS (/var vs /private/var symlinks),
+// Windows (case-insensitive & slash differences), and Linux.
+func sameAbsPath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	na := filepath.ToSlash(filepath.Clean(a))
+	nb := filepath.ToSlash(filepath.Clean(b))
+	if runtime.GOOS == "windows" {
+		if strings.EqualFold(na, nb) {
+			return true
+		}
+	} else if na == nb {
+		return true
+	}
+	if ea, err := filepath.EvalSymlinks(a); err == nil {
+		if eb, err2 := filepath.EvalSymlinks(b); err2 == nil {
+			nea := filepath.ToSlash(filepath.Clean(ea))
+			neb := filepath.ToSlash(filepath.Clean(eb))
+			if runtime.GOOS == "windows" {
+				return strings.EqualFold(nea, neb)
+			}
+			return nea == neb
+		}
+	}
+	return false
+}
+
 // GutterNavItem describes an IntelliJ-style clickable gutter navigation icon (↓ implementations / ↑ super).
 type GutterNavItem struct {
 	Line      int      `json:"line"`
@@ -32,31 +71,45 @@ type GutterNavItem struct {
 }
 
 var (
-	reJavaClass    = regexp.MustCompile(`^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp|open|data|internal|value)\s+)*(class|interface|enum|record|@interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-	reKotlinType   = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|inner|enum|annotation|value|final)\s+)*(class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)`)
-	reKotlinFun    = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|open|override|abstract|suspend|inline|operator|infix|tailrec|external|actual|expect|final)\s+)*fun\s+(?:<[^>]*>\s+)?(?:[A-Za-z0-9_$.<>?]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)`)
-	reJavaField    = regexp.MustCompile(`^\s*(?:(?:public|protected|private|static|final|volatile|transient)\s+)*([A-Za-z_$][A-Za-z0-9_$<>\[\],\?\s\.]*?)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:=|;)`)
-	reJavaPkgLine  = regexp.MustCompile(`^\s*package\s+([A-Za-z0-9_.]+)\s*;?`)
-	reJavaImpLine  = regexp.MustCompile(`^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;?`)
-	rePyClass      = regexp.MustCompile(`^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)`)
-	rePyDef        = regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)`)
-	reTSClass      = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(abstract\s+)?(class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-	reTSFunc       = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)`)
-	reTSConstFn    = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>`)
-	reTSMethod     = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|async|readonly|abstract|override|get|set)\s+)*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)\s*(?::\s*[^\{;]+)?\s*[\{;]`)
-	reTSArrowProp  = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|readonly|override)\s+)*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=\s*(?:async\s+)?\(([^)]*)\)\s*(?::\s*[^=]+)?=>`)
-	reGoType       = regexp.MustCompile(`^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s+(struct|interface|\S+)`)
-	reGoFunc       = regexp.MustCompile(`^\s*func\s+(?:\(\s*[A-Za-z0-9_]*\s+\*?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*\(([^)]*)`)
-	reGoIfaceMeth  = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)`)
-	reRustItem     = regexp.MustCompile(`^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(struct|enum|trait|fn|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)`)
-	reRustImpl     = regexp.MustCompile(`^\s*impl(?:\s*<[^>]*>)?\s+(?:([A-Za-z0-9_:]+)(?:<[^>]*>)?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
-	reSQLCreate    = regexp.MustCompile(`(?i)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?([` + "`" + `"\[\]\w\.]+)`)
-	reMDHeading    = regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
-	reXMLArtifact  = regexp.MustCompile(`<artifactId>([^<]+)</artifactId>`)
-	reXMLNamespace = regexp.MustCompile(`\bnamespace\s*=\s*["']([^"']+)["']`)
-	reXMLStmtStart = regexp.MustCompile(`<(?i)(select|insert|update|delete)\b`)
-	reXMLAttrID    = regexp.MustCompile(`\bid\s*=\s*["']([^"']+)["']`)
-	reIdentToken   = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
+	reJavaClass       = regexp.MustCompile(`^\s*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp|open|data|internal|value)\s+)*(class|interface|enum|record|@interface)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reKotlinType      = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|open|abstract|sealed|data|inner|enum|annotation|value|final)\s+)*(class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reKotlinFun       = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|open|override|abstract|suspend|inline|operator|infix|tailrec|external|actual|expect|final)\s+)*fun\s+(?:<[^>]*>\s+)?(?:[A-Za-z0-9_$.<>?]+\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)`)
+	reJavaField       = regexp.MustCompile(`^\s*(?:(?:public|protected|private|static|final|volatile|transient)\s+)*([A-Za-z_$][A-Za-z0-9_$<>\[\],\?\s\.]*?)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:=|;)`)
+	reJavaPkgLine     = regexp.MustCompile(`^\s*package\s+([A-Za-z0-9_.]+)\s*;?`)
+	reJavaImpLine     = regexp.MustCompile(`^\s*import\s+(static\s+)?([A-Za-z0-9_.*]+)\s*;?`)
+	rePyClass         = regexp.MustCompile(`^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	rePyDef           = regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	reTSClass         = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(abstract\s+)?(class|interface|type|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	reTSFunc          = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)`)
+	reTSConstFnStart  = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(.*)$`)
+	reTSConstFn       = regexp.MustCompile(`^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:<[^>]*>\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=]+)?=>`)
+	reTSMethod        = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|async|readonly|abstract|override|get|set)\s+)*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)\s*(?::\s*[^;]+)?\s*[\{;]`)
+	reTSArrowProp     = regexp.MustCompile(`^\s*(?:(?:public|private|protected|static|readonly|override)\s+)*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:<[^>]*>\s*)?\(([^)]*)\)\s*(?::[^=]+)?=>`)
+	reGoType          = regexp.MustCompile(`^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s+(struct|interface|\S+)`)
+	reGoFunc          = regexp.MustCompile(`^\s*func\s+(?:\(\s*[A-Za-z0-9_]*\s+\*?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*\)\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*\(([^)]*)`)
+	reGoIfaceMeth     = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)`)
+	reRustItem        = regexp.MustCompile(`^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(struct|enum|trait|fn|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reRustImpl        = regexp.MustCompile(`^\s*impl(?:\s*<[^>]*>)?\s+(?:([A-Za-z0-9_:]+)(?:<[^>]*>)?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
+	reCFunc           = regexp.MustCompile(`^\s*(?:(?:static|inline|extern|virtual|constexpr|consteval|explicit|friend|unsigned|signed|struct|enum|typename|template\s*<[^>]*>)\s+)*[A-Za-z_][A-Za-z0-9_:<>*&\s]*\b(?:([A-Za-z_][A-Za-z0-9_]*)::)?([A-Za-z_~][A-Za-z0-9_]*)\s*\(([^;{}]*)\)\s*(?:const\s*)?(?:noexcept\s*)?(?:override\s*)?(?:final\s*)?\{`)
+	reCType           = regexp.MustCompile(`^\s*(?:typedef\s+)?(class|struct|enum|union|namespace)\s+(?:class\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
+	reCSharpType      = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|static|abstract|sealed|partial|readonly|ref)\s+)*(class|interface|struct|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reCSharpMethod    = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|async|sealed|extern|unsafe|new|partial)\s+)+[A-Za-z_][A-Za-z0-9_<>\[\],\?\.\s]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)\s*(?:where\b[^{;]*)?(?:\{|=>|;)`)
+	rePHPType         = regexp.MustCompile(`^\s*(?:(?:abstract|final|readonly)\s+)*(class|interface|trait|enum)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	rePHPFunc         = regexp.MustCompile(`^\s*(?:(?:public|protected|private|static|final|abstract)\s+)*function\s+&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)`)
+	reRubyType        = regexp.MustCompile(`^\s*(class|module)\s+([A-Za-z_][A-Za-z0-9_:]*)`)
+	reRubyDef         = regexp.MustCompile(`^\s*def\s+(?:self\.)?([A-Za-z_][A-Za-z0-9_?!]*)`)
+	reSwiftType       = regexp.MustCompile(`^\s*(?:(?:public|private|fileprivate|internal|open|final|indirect)\s+)*(class|struct|protocol|enum|actor)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reSwiftFunc       = regexp.MustCompile(`^\s*(?:(?:public|private|fileprivate|internal|open|static|class|override|mutating|nonmutating|final|@objc)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(([^)]*)`)
+	reScalaType       = regexp.MustCompile(`^\s*(?:(?:sealed|abstract|final|case|private|protected|implicit|lazy)\s+)*(class|trait|object)\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reScalaDef        = regexp.MustCompile(`^\s*(?:(?:override|private|protected|final|implicit|inline|lazy)\s+)*def\s+([A-Za-z_][A-Za-z0-9_]*)`)
+	reShellFunc       = regexp.MustCompile(`^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s*\(\s*\))?|([A-Za-z_][A-Za-z0-9_-]*)\s*\(\s*\))\s*\{?`)
+	reSQLCreate       = regexp.MustCompile(`(?i)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?([` + "`" + `"\[\]\w\.]+)`)
+	reMDHeading       = regexp.MustCompile(`^(#{1,6})\s+(.+)$`)
+	reXMLArtifact     = regexp.MustCompile(`<artifactId>([^<]+)</artifactId>`)
+	reXMLNamespace    = regexp.MustCompile(`\bnamespace\s*=\s*["']([^"']+)["']`)
+	reXMLStmtStart    = regexp.MustCompile(`<(?i)(select|insert|update|delete)\b`)
+	reXMLAttrID       = regexp.MustCompile(`\bid\s*=\s*["']([^"']+)["']`)
+	reIdentToken      = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 )
 
 var javaStatementKeywords = map[string]bool{
@@ -571,7 +624,7 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 			if m := reJavaPkgLine.FindStringSubmatch(codeLine); m != nil {
 				pkg = m[1]
 			} else if m := reJavaImpLine.FindStringSubmatch(codeLine); m != nil {
-				imp := m[1]
+				imp := m[2]
 				if strings.HasSuffix(imp, ".*") {
 					wildImports = append(wildImports, strings.TrimSuffix(imp, ".*"))
 				} else {
@@ -682,32 +735,31 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 							// Directly inside class/interface body -> check for method declaration!
 							joined := noAnn
 							endIdx := i
-							if strings.Contains(joined, "(") && findMatchingParen(joined, strings.IndexByte(joined, '(')) < 0 {
-								for j := i + 1; j < len(cleanLines) && j <= i+10; j++ {
-									part := strings.TrimSpace(cleanLines[j])
-									if part != "" {
-										joined += " " + part
-									}
-									endIdx = j
-									if findMatchingParen(joined, strings.IndexByte(joined, '(')) >= 0 {
-										// Peek one more line if `{` or `;` is on the next line (Allman brace / throws)
-										if !strings.ContainsAny(joined[findMatchingParen(joined, strings.IndexByte(joined, '(')):], "{;") && j+1 < len(cleanLines) {
-											nextPart := strings.TrimSpace(cleanLines[j+1])
-											if strings.HasPrefix(nextPart, "{") || strings.HasPrefix(nextPart, ";") || strings.HasPrefix(nextPart, "throws") {
-												joined += " " + nextPart
-												endIdx = j + 1
-											}
+							if strings.Contains(joined, "(") {
+								if findMatchingParen(joined, strings.IndexByte(joined, '(')) < 0 {
+									for j := i + 1; j < len(cleanLines) && j <= i+12; j++ {
+										part := strings.TrimSpace(cleanLines[j])
+										if part != "" {
+											joined += " " + part
 										}
-										break
+										endIdx = j
+										if findMatchingParen(joined, strings.IndexByte(joined, '(')) >= 0 {
+											break
+										}
 									}
 								}
-							} else if strings.Contains(joined, "(") {
 								if closeIdx := findMatchingParen(joined, strings.IndexByte(joined, '(')); closeIdx >= 0 {
-									if !strings.ContainsAny(joined[closeIdx:], "{;") && i+1 < len(cleanLines) {
-										nextPart := strings.TrimSpace(cleanLines[i+1])
-										if strings.HasPrefix(nextPart, "{") || strings.HasPrefix(nextPart, ";") || strings.HasPrefix(nextPart, "throws") {
+									// Peek up to 4 lines for multi-line throws clauses or Allman `{` / `;`
+									for k := endIdx + 1; k < len(cleanLines) && k <= endIdx+4 && !strings.ContainsAny(joined[closeIdx:], "{;="); k++ {
+										nextPart := strings.TrimSpace(cleanLines[k])
+										if nextPart == "" {
+											continue
+										}
+										if strings.HasPrefix(nextPart, "{") || strings.HasPrefix(nextPart, ";") || strings.HasPrefix(nextPart, "throws") || strings.Contains(joined[closeIdx:], "throws") {
 											joined += " " + nextPart
-											endIdx = i + 1
+											endIdx = k
+										} else {
+											break
 										}
 									}
 								}
@@ -728,7 +780,15 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 									}
 								}
 							} else {
-								if mName, mParams, mAbs, ok := extractJavaMethodSig(joined, top.decl.Name); ok {
+								mName, mParams, mAbs, ok := extractJavaMethodSig(joined, top.decl.Name)
+								if !ok && i > 0 && strings.Contains(joined, "(") {
+									// Handle return type / modifiers on previous line (e.g. `public static List<T>\n  findAll(...) {`)
+									prevClean, _ := stripLeadingAnnotations(strings.TrimSpace(cleanLines[i-1]))
+									if prevClean != "" && !strings.ContainsAny(prevClean, "{};=(") {
+										mName, mParams, mAbs, ok = extractJavaMethodSig(prevClean+" "+joined, top.decl.Name)
+									}
+								}
+								if ok {
 									top.decl.Methods = append(top.decl.Methods, methodDecl{
 										Name:     mName,
 										Line:     lineNum,
@@ -838,11 +898,27 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 					top := stack[len(stack)-1]
 					if braceDepth == top.bodyDepth {
 						joined := trimmed
+						endIdx := i
 						if strings.Contains(joined, "(") && findMatchingParen(joined, strings.IndexByte(joined, '(')) < 0 {
-							for j := i + 1; j < len(cleanLines) && j <= i+6; j++ {
-								joined += " " + strings.TrimSpace(cleanLines[j])
+							for j := i + 1; j < len(cleanLines) && j <= i+12; j++ {
+								part := strings.TrimSpace(cleanLines[j])
+								if part != "" {
+									joined += " " + part
+								}
+								endIdx = j
 								if findMatchingParen(joined, strings.IndexByte(joined, '(')) >= 0 {
 									break
+								}
+							}
+						}
+						if openP := strings.IndexByte(joined, '('); openP >= 0 {
+							if closeP := findMatchingParen(joined, openP); closeP >= 0 {
+								if !strings.ContainsAny(joined[closeP:], "{;") && !strings.Contains(joined[closeP:], "=>") && endIdx+1 < len(cleanLines) {
+									nextPart := strings.TrimSpace(cleanLines[endIdx+1])
+									if strings.HasPrefix(nextPart, "{") || strings.HasPrefix(nextPart, ";") || strings.Contains(nextPart, "=>") {
+										joined += " " + nextPart
+										endIdx++
+									}
 								}
 							}
 						}
@@ -854,6 +930,9 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 								Preview:  trimPreview(rawLine),
 								Abstract: top.decl.Kind == "interface" || strings.Contains(joined, "abstract "),
 							})
+							if endIdx > i {
+								skipUntilLine = endIdx
+							}
 						} else if m := reTSArrowProp.FindStringSubmatch(joined); m != nil && !tsKeywords[m[1]] {
 							top.decl.Methods = append(top.decl.Methods, methodDecl{
 								Name:    m[1],
@@ -861,6 +940,9 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 								Detail:  "(" + strings.TrimSpace(m[2]) + ")",
 								Preview: trimPreview(rawLine),
 							})
+							if endIdx > i {
+								skipUntilLine = endIdx
+							}
 						}
 					}
 				}
@@ -935,11 +1017,11 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 				cur = td
 				curIndent = len(m[1])
 			} else if cur != nil {
-				if dm := rePyDef.FindStringSubmatch(rawLine); dm != nil && len(dm[1]) > curIndent {
+				if pyInd, pyName, pyParams, ok := extractPyDefSignature(lines, i); ok && len(pyInd) > curIndent {
 					cur.Methods = append(cur.Methods, methodDecl{
-						Name:     dm[2],
+						Name:     pyName,
 						Line:     lineNum,
-						Detail:   "(" + strings.TrimSpace(dm[3]) + ")",
+						Detail:   "(" + pyParams + ")",
 						Preview:  trimPreview(rawLine),
 						Abstract: cur.Kind == "abstract_class",
 					})
@@ -1166,19 +1248,297 @@ func parseMyBatisXMLTypes(absPath, relPath string, lines []string) []*typeDecl {
 	return []*typeDecl{mapper}
 }
 
+// extractPyDefSignature parses single- or multi-line Python `def` / `async def` headers.
+func extractPyDefSignature(lines []string, idx int) (indent, name, params string, ok bool) {
+	if idx < 0 || idx >= len(lines) {
+		return "", "", "", false
+	}
+	m := rePyDef.FindStringSubmatch(lines[idx])
+	if m == nil {
+		return "", "", "", false
+	}
+	indent = m[1]
+	name = m[2]
+	joined := lines[idx]
+	openIdx := strings.IndexByte(joined, '(')
+	if openIdx >= 0 {
+		closeIdx := findMatchingParen(joined, openIdx)
+		for j := idx + 1; closeIdx < 0 && j < len(lines) && j <= idx+14; j++ {
+			part := strings.TrimSpace(lines[j])
+			if part != "" && !strings.HasPrefix(part, "#") {
+				joined += " " + part
+			}
+			closeIdx = findMatchingParen(joined, openIdx)
+		}
+		if closeIdx > openIdx {
+			params = strings.Join(strings.Fields(joined[openIdx+1:closeIdx]), " ")
+		}
+	}
+	return indent, name, params, true
+}
+
+var reTSWrapperFn = regexp.MustCompile(`^(?:React\.)?(?:memo|forwardRef|useCallback|lazy)\s*\(`)
+var reTSFuncExpr = regexp.MustCompile(`^(?:async\s+)?function\b`)
+var reTSObjMethod = regexp.MustCompile(`^\s*(?:async\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(([^)]*)\)\s*(?::\s*[^{;]+)?\{\s*$`)
+
+// extractTSConstFunc extracts single- or multi-line JS/TS arrow functions, typed const functions,
+// generic arrow functions, function expressions, and React.memo/useCallback/forwardRef wrappers.
+func extractTSConstFunc(rawLines, cleanLines []string, idx int) (name, params string, ok bool) {
+	if idx < 0 || idx >= len(cleanLines) {
+		return "", "", false
+	}
+	line := cleanLines[idx]
+	m := reTSConstFnStart.FindStringSubmatch(line)
+	if m == nil {
+		return "", "", false
+	}
+	name = m[1]
+	rhs := strings.TrimSpace(m[2])
+	if rhs == "" {
+		if idx+1 < len(cleanLines) {
+			rhs = strings.TrimSpace(cleanLines[idx+1])
+		}
+	}
+	if rhs == "" {
+		return "", "", false
+	}
+
+	// Join continuation lines up to 14 lines when the RHS starts an arrow/function/React wrapper
+	joined := rhs
+	// Strip leading `async ` and optional generic `<T, U>` before checking `(` or identifier
+	check := strings.TrimSpace(strings.TrimPrefix(joined, "async "))
+	if strings.HasPrefix(check, "<") {
+		depth := 0
+		endAngle := -1
+		for k := 0; k < len(check); k++ {
+			if check[k] == '<' {
+				depth++
+			} else if check[k] == '>' {
+				depth--
+				if depth == 0 {
+					endAngle = k
+					break
+				}
+			}
+		}
+		if endAngle >= 0 {
+			check = strings.TrimSpace(check[endAngle+1:])
+		}
+	}
+
+	// Case 1: Function expression (`const foo = async function(...)`)
+	if reTSFuncExpr.MatchString(rhs) {
+		full := rhs
+		if openP := strings.IndexByte(full, '('); openP >= 0 {
+			closeP := findMatchingParen(full, openP)
+			for j := idx + 1; closeP < 0 && j < len(cleanLines) && j <= idx+12; j++ {
+				full += " " + strings.TrimSpace(cleanLines[j])
+				closeP = findMatchingParen(full, openP)
+			}
+			if closeP > openP {
+				params = strings.Join(strings.Fields(full[openP+1:closeP]), " ")
+			}
+		}
+		return name, params, true
+	}
+
+	// Case 2: React.memo / forwardRef / useCallback / lazy wrapper
+	if reTSWrapperFn.MatchString(rhs) {
+		return name, "", true
+	}
+
+	// Case 3: Arrow function (`(args): Ret =>`, `async (\n  a,\n) =>`, `x =>`)
+	if strings.HasPrefix(check, "(") {
+		full := check
+		closeP := findMatchingParen(full, 0)
+		endIdx := idx
+		for j := idx + 1; closeP < 0 && j < len(cleanLines) && j <= idx+14; j++ {
+			part := strings.TrimSpace(cleanLines[j])
+			if part != "" {
+				full += " " + part
+			}
+			endIdx = j
+			closeP = findMatchingParen(full, 0)
+		}
+		if closeP > 0 {
+			after := strings.TrimSpace(full[closeP+1:])
+			for k := endIdx + 1; !strings.Contains(after, "=>") && !strings.ContainsAny(after, ";") && k < len(cleanLines) && k <= endIdx+3; k++ {
+				part := strings.TrimSpace(cleanLines[k])
+				if part != "" {
+					after += " " + part
+				}
+			}
+			// Verify `=>` appears before any top-level `;` (allowing return types like `: Promise<{ ok: boolean }> =>`)
+			if arrowIdx := strings.Index(after, "=>"); arrowIdx >= 0 {
+				semiIdx := strings.IndexByte(after, ';')
+				if semiIdx < 0 || arrowIdx < semiIdx {
+					params = strings.Join(strings.Fields(full[1:closeP]), " ")
+					return name, params, true
+				}
+			}
+		}
+	} else {
+		// Single unparenthesized parameter arrow function: `const fn = async x => ...`
+		parts := strings.Fields(check)
+		if len(parts) >= 2 && reIdentToken.MatchString(parts[0]) && parts[1] == "=>" {
+			return name, parts[0], true
+		}
+	}
+
+	return "", "", false
+}
+
+func extractTSFunctionSymbols(absPath, relPath, lang, content string, lineOffset int) []Symbol {
+	var syms []Symbol
+	types := parseFileTypes(absPath, relPath, lang, content)
+	seenLine := map[int]bool{}
+	lines := strings.Split(content, "\n")
+	cleanLines := make([]string, len(lines))
+	inBlock := false
+	for i, l := range lines {
+		cleanLines[i] = stripCommentsFromLine(l, &inBlock)
+	}
+
+	for _, td := range types {
+		kind := td.Kind
+		detail := ""
+		if kind == "abstract_class" {
+			kind = "class"
+			detail = "abstract"
+		}
+		rawLn := ""
+		if td.Line >= 1 && td.Line <= len(lines) {
+			rawLn = lines[td.Line-1]
+		}
+		syms = append(syms, Symbol{
+			Name: td.Name, Kind: kind, Detail: detail, Preview: td.Preview, Path: absPath, RelPath: relPath,
+			Line: td.Line + lineOffset, Column: findTokenColumn(rawLn, td.Name),
+		})
+		seenLine[td.Line] = true
+		for _, md := range td.Methods {
+			mRaw := ""
+			if md.Line >= 1 && md.Line <= len(lines) {
+				mRaw = lines[md.Line-1]
+			}
+			syms = append(syms, Symbol{
+				Name: md.Name, Kind: "method", Detail: md.Detail, Preview: md.Preview, Container: td.Name,
+				Path: absPath, RelPath: relPath, Line: md.Line + lineOffset, Column: findTokenColumn(mRaw, md.Name),
+			})
+			seenLine[md.Line] = true
+		}
+	}
+
+	tsSkipKeywords := map[string]bool{
+		"if": true, "for": true, "while": true, "switch": true, "catch": true,
+		"return": true, "new": true, "constructor": true, "super": true, "function": true,
+	}
+	for i, line := range lines {
+		lineNum := i + 1
+		if seenLine[lineNum] {
+			continue
+		}
+		codeLine := cleanLines[i]
+		trimmed := strings.TrimSpace(codeLine)
+		if trimmed == "" {
+			continue
+		}
+		prev := trimPreview(line)
+		if m := reTSClass.FindStringSubmatch(codeLine); m != nil && (m[2] == "type" || m[2] == "enum") {
+			syms = append(syms, Symbol{
+				Name: m[3], Kind: m[2], Preview: prev, Path: absPath, RelPath: relPath,
+				Line: lineNum + lineOffset, Column: findTokenColumn(line, m[3]),
+			})
+		} else if m := reTSFunc.FindStringSubmatch(codeLine); m != nil {
+			params := strings.TrimSpace(m[2])
+			if openP := strings.IndexByte(codeLine, '('); openP >= 0 && findMatchingParen(codeLine, openP) < 0 {
+				joined := codeLine
+				for j := i + 1; j < len(cleanLines) && j <= i+10; j++ {
+					joined += " " + strings.TrimSpace(cleanLines[j])
+					if cp := findMatchingParen(joined, openP); cp > openP {
+						params = strings.Join(strings.Fields(joined[openP+1:cp]), " ")
+						break
+					}
+				}
+			}
+			syms = append(syms, Symbol{
+				Name: m[1], Kind: "function", Detail: "(" + params + ")", Preview: prev, Path: absPath, RelPath: relPath,
+				Line: lineNum + lineOffset, Column: findTokenColumn(line, m[1]),
+			})
+		} else if fnName, fnParams, ok := extractTSConstFunc(lines, cleanLines, i); ok {
+			detail := ""
+			if fnParams != "" {
+				detail = "(" + fnParams + ")"
+			}
+			syms = append(syms, Symbol{
+				Name: fnName, Kind: "function", Detail: detail, Preview: prev, Path: absPath, RelPath: relPath,
+				Line: lineNum + lineOffset, Column: findTokenColumn(line, fnName),
+			})
+		} else if m := reTSObjMethod.FindStringSubmatch(codeLine); m != nil && !tsSkipKeywords[m[1]] {
+			// Object literal method shorthand e.g. `fetchUser(id: string) {`
+			if !strings.Contains(trimmed, "=") && !strings.HasPrefix(trimmed, ".") {
+				syms = append(syms, Symbol{
+					Name: m[1], Kind: "method", Detail: "(" + strings.TrimSpace(m[2]) + ")", Preview: prev,
+					Path: absPath, RelPath: relPath, Line: lineNum + lineOffset, Column: findTokenColumn(line, m[1]),
+				})
+			}
+		}
+	}
+	sort.Slice(syms, func(i, j int) bool {
+		return syms[i].Line < syms[j].Line
+	})
+	return syms
+}
+
 func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 	lang := DetectLanguage(absPath)
+	lowerBase := strings.ToLower(absPath)
+	if lang == "html" && (strings.HasSuffix(lowerBase, ".vue") || strings.HasSuffix(lowerBase, ".svelte")) {
+		// Extract symbols from <script> / <script setup> blocks while preserving exact SFC line numbers
+		var sfcSyms []Symbol
+		lines := strings.Split(content, "\n")
+		inScript := false
+		scriptStart := 0
+		var buf strings.Builder
+		for i, l := range lines {
+			low := strings.ToLower(strings.TrimSpace(l))
+			if !inScript && strings.HasPrefix(low, "<script") && strings.Contains(low, ">") {
+				inScript = true
+				scriptStart = i + 1
+				buf.Reset()
+				continue
+			}
+			if inScript {
+				if strings.Contains(low, "</script>") {
+					inScript = false
+					sfcSyms = append(sfcSyms, extractTSFunctionSymbols(absPath, relPath, "typescript", buf.String(), scriptStart)...)
+				} else {
+					buf.WriteString(l)
+					buf.WriteByte('\n')
+				}
+			}
+		}
+		if sfcSyms == nil {
+			sfcSyms = []Symbol{}
+		}
+		return sfcSyms
+	}
+
 	var syms []Symbol
 
 	switch lang {
 	case "java", "kotlin", "groovy":
 		types := parseFileTypes(absPath, relPath, lang, content)
+		lines := strings.Split(content, "\n")
 		for _, td := range types {
 			kind := td.Kind
 			detail := ""
 			if kind == "abstract_class" {
 				kind = "class"
 				detail = "abstract"
+			}
+			rawLn := ""
+			if td.Line >= 1 && td.Line <= len(lines) {
+				rawLn = lines[td.Line-1]
 			}
 			syms = append(syms, Symbol{
 				Name:    td.Name,
@@ -1188,9 +1548,13 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 				Path:    absPath,
 				RelPath: relPath,
 				Line:    td.Line,
-				Column:  1,
+				Column:  findTokenColumn(rawLn, td.Name),
 			})
 			for _, md := range td.Methods {
+				mRaw := ""
+				if md.Line >= 1 && md.Line <= len(lines) {
+					mRaw = lines[md.Line-1]
+				}
 				syms = append(syms, Symbol{
 					Name:      md.Name,
 					Kind:      "method",
@@ -1200,12 +1564,11 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 					Path:      absPath,
 					RelPath:   relPath,
 					Line:      md.Line,
-					Column:    1,
+					Column:    findTokenColumn(mRaw, md.Name),
 				})
 			}
 		}
 		// Also extract fields (public, protected, private, package-private, and @Resource/@Autowired) at class-member depth
-		lines := strings.Split(content, "\n")
 		inBlock := false
 		braceDepth := 0
 		for i, rawLine := range lines {
@@ -1254,73 +1617,41 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 	case "python":
 		lines := strings.Split(content, "\n")
 		currentClass := ""
+		classIndent := -1
 		for i, line := range lines {
 			lineNum := i + 1
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			indent := len(line) - len(strings.TrimLeft(line, " \t"))
+			if currentClass != "" && indent <= classIndent {
+				currentClass = ""
+				classIndent = -1
+			}
 			prev := trimPreview(line)
 			if m := rePyClass.FindStringSubmatch(line); m != nil {
 				currentClass = m[2]
+				classIndent = len(m[1])
 				syms = append(syms, Symbol{
-					Name: m[2], Kind: "class", Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: len(m[1]) + 1,
+					Name: m[2], Kind: "class", Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
 				})
-			} else if m := rePyDef.FindStringSubmatch(line); m != nil {
+			} else if pyInd, pyName, pyParams, ok := extractPyDefSignature(lines, i); ok {
 				kind := "function"
 				container := ""
-				if len(m[1]) > 0 && currentClass != "" {
+				if currentClass != "" && len(pyInd) > classIndent {
 					kind = "method"
 					container = currentClass
-				} else {
-					currentClass = ""
 				}
 				syms = append(syms, Symbol{
-					Name: m[2], Kind: kind, Detail: "(" + strings.TrimSpace(m[3]) + ")", Preview: prev, Container: container, Path: absPath, RelPath: relPath, Line: lineNum, Column: len(m[1]) + 1,
+					Name: pyName, Kind: kind, Detail: "(" + pyParams + ")", Preview: prev, Container: container,
+					Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, pyName),
 				})
 			}
 		}
 	case "typescript", "javascript":
-		types := parseFileTypes(absPath, relPath, lang, content)
-		seenLine := map[int]bool{}
-		for _, td := range types {
-			kind := td.Kind
-			detail := ""
-			if kind == "abstract_class" {
-				kind = "class"
-				detail = "abstract"
-			}
-			syms = append(syms, Symbol{
-				Name: td.Name, Kind: kind, Detail: detail, Preview: td.Preview, Path: absPath, RelPath: relPath, Line: td.Line, Column: 1,
-			})
-			seenLine[td.Line] = true
-			for _, md := range td.Methods {
-				syms = append(syms, Symbol{
-					Name: md.Name, Kind: "method", Detail: md.Detail, Preview: md.Preview, Container: td.Name, Path: absPath, RelPath: relPath, Line: md.Line, Column: 1,
-				})
-				seenLine[md.Line] = true
-			}
-		}
-		lines := strings.Split(content, "\n")
-		for i, line := range lines {
-			lineNum := i + 1
-			if seenLine[lineNum] {
-				continue
-			}
-			prev := trimPreview(line)
-			if m := reTSClass.FindStringSubmatch(line); m != nil && (m[2] == "type" || m[2] == "enum") {
-				syms = append(syms, Symbol{
-					Name: m[3], Kind: m[2], Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
-				})
-			} else if m := reTSFunc.FindStringSubmatch(line); m != nil {
-				syms = append(syms, Symbol{
-					Name: m[1], Kind: "function", Detail: "(" + strings.TrimSpace(m[2]) + ")", Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
-				})
-			} else if m := reTSConstFn.FindStringSubmatch(line); m != nil {
-				syms = append(syms, Symbol{
-					Name: m[1], Kind: "function", Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
-				})
-			}
-		}
-		sort.Slice(syms, func(i, j int) bool {
-			return syms[i].Line < syms[j].Line
-		})
+		syms = extractTSFunctionSymbols(absPath, relPath, lang, content, 0)
 	case "go":
 		lines := strings.Split(content, "\n")
 		inIface := ""
@@ -1336,14 +1667,16 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 					inIface = m[1]
 				}
 				syms = append(syms, Symbol{
-					Name: m[1], Kind: kind, Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
+					Name: m[1], Kind: kind, Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[1]),
 				})
 			} else if inIface != "" {
 				if strings.TrimSpace(line) == "}" {
 					inIface = ""
 				} else if mm := reGoIfaceMeth.FindStringSubmatch(line); mm != nil {
 					syms = append(syms, Symbol{
-						Name: mm[1], Kind: "method", Detail: "(" + strings.TrimSpace(mm[2]) + ")", Preview: prev, Container: inIface, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
+						Name: mm[1], Kind: "method", Detail: "(" + strings.TrimSpace(mm[2]) + ")", Preview: prev,
+						Container: inIface, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, mm[1]),
 					})
 				}
 			} else if m := reGoFunc.FindStringSubmatch(line); m != nil {
@@ -1353,7 +1686,8 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 					kind = "method"
 				}
 				syms = append(syms, Symbol{
-					Name: m[2], Kind: kind, Detail: "(" + strings.TrimSpace(m[3]) + ")", Preview: prev, Container: container, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
+					Name: m[2], Kind: kind, Detail: "(" + strings.TrimSpace(m[3]) + ")", Preview: prev,
+					Container: container, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[2]),
 				})
 			}
 		}
@@ -1368,8 +1702,176 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 					kind = "function"
 				}
 				syms = append(syms, Symbol{
-					Name: m[2], Kind: kind, Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
+					Name: m[2], Kind: kind, Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
 				})
+			}
+		}
+	case "c", "cpp":
+		lines := strings.Split(content, "\n")
+		inBlock := false
+		for i, line := range lines {
+			lineNum := i + 1
+			codeLine := stripCommentsFromLine(line, &inBlock)
+			trimmed := strings.TrimSpace(codeLine)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			prev := trimPreview(line)
+			if m := reCType.FindStringSubmatch(codeLine); m != nil && !strings.HasSuffix(trimmed, ";") {
+				syms = append(syms, Symbol{
+					Name: m[2], Kind: m[1], Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
+				})
+			} else {
+				joined := codeLine
+				if strings.Contains(joined, "(") && !strings.ContainsAny(joined, "{;") && i+1 < len(lines) {
+					nextTr := strings.TrimSpace(lines[i+1])
+					if strings.HasPrefix(nextTr, "{") {
+						joined += " {"
+					}
+				}
+				if m := reCFunc.FindStringSubmatch(joined); m != nil && !javaStatementKeywords[m[2]] {
+					kind := "function"
+					if m[1] != "" {
+						kind = "method"
+					}
+					syms = append(syms, Symbol{
+						Name: m[2], Kind: kind, Detail: "(" + strings.TrimSpace(m[3]) + ")", Preview: prev,
+						Container: m[1], Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[2]),
+					})
+				}
+			}
+		}
+	case "csharp":
+		lines := strings.Split(content, "\n")
+		inBlock := false
+		curType := ""
+		for i, line := range lines {
+			lineNum := i + 1
+			codeLine := stripCommentsFromLine(line, &inBlock)
+			prev := trimPreview(line)
+			if m := reCSharpType.FindStringSubmatch(codeLine); m != nil {
+				curType = m[2]
+				syms = append(syms, Symbol{
+					Name: m[2], Kind: m[1], Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
+				})
+			} else if m := reCSharpMethod.FindStringSubmatch(codeLine); m != nil && !javaStatementKeywords[m[1]] {
+				syms = append(syms, Symbol{
+					Name: m[1], Kind: "method", Detail: "(" + strings.TrimSpace(m[2]) + ")", Preview: prev,
+					Container: curType, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[1]),
+				})
+			}
+		}
+	case "php":
+		lines := strings.Split(content, "\n")
+		curType := ""
+		for i, line := range lines {
+			lineNum := i + 1
+			prev := trimPreview(line)
+			if m := rePHPType.FindStringSubmatch(line); m != nil {
+				curType = m[2]
+				syms = append(syms, Symbol{
+					Name: m[2], Kind: m[1], Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
+				})
+			} else if m := rePHPFunc.FindStringSubmatch(line); m != nil {
+				kind := "function"
+				if curType != "" {
+					kind = "method"
+				}
+				syms = append(syms, Symbol{
+					Name: m[1], Kind: kind, Detail: "(" + strings.TrimSpace(m[2]) + ")", Preview: prev,
+					Container: curType, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[1]),
+				})
+			}
+		}
+	case "ruby":
+		lines := strings.Split(content, "\n")
+		curType := ""
+		for i, line := range lines {
+			lineNum := i + 1
+			prev := trimPreview(line)
+			if m := reRubyType.FindStringSubmatch(line); m != nil {
+				curType = simpleTypeName(m[2])
+				syms = append(syms, Symbol{
+					Name: curType, Kind: m[1], Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, curType),
+				})
+			} else if m := reRubyDef.FindStringSubmatch(line); m != nil {
+				kind := "function"
+				if curType != "" {
+					kind = "method"
+				}
+				syms = append(syms, Symbol{
+					Name: m[1], Kind: kind, Preview: prev, Container: curType,
+					Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[1]),
+				})
+			}
+		}
+	case "swift":
+		lines := strings.Split(content, "\n")
+		curType := ""
+		for i, line := range lines {
+			lineNum := i + 1
+			prev := trimPreview(line)
+			if m := reSwiftType.FindStringSubmatch(line); m != nil {
+				curType = m[2]
+				syms = append(syms, Symbol{
+					Name: m[2], Kind: m[1], Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
+				})
+			} else if m := reSwiftFunc.FindStringSubmatch(line); m != nil {
+				kind := "function"
+				if curType != "" {
+					kind = "method"
+				}
+				syms = append(syms, Symbol{
+					Name: m[1], Kind: kind, Detail: "(" + strings.TrimSpace(m[2]) + ")", Preview: prev,
+					Container: curType, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[1]),
+				})
+			}
+		}
+	case "scala":
+		lines := strings.Split(content, "\n")
+		curType := ""
+		for i, line := range lines {
+			lineNum := i + 1
+			prev := trimPreview(line)
+			if m := reScalaType.FindStringSubmatch(line); m != nil {
+				curType = m[2]
+				syms = append(syms, Symbol{
+					Name: m[2], Kind: m[1], Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
+				})
+			} else if m := reScalaDef.FindStringSubmatch(line); m != nil {
+				kind := "function"
+				if curType != "" {
+					kind = "method"
+				}
+				syms = append(syms, Symbol{
+					Name: m[1], Kind: kind, Preview: prev, Container: curType,
+					Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[1]),
+				})
+			}
+		}
+	case "shell":
+		lines := strings.Split(content, "\n")
+		for i, line := range lines {
+			lineNum := i + 1
+			prev := trimPreview(line)
+			if m := reShellFunc.FindStringSubmatch(line); m != nil {
+				fn := m[1]
+				if fn == "" {
+					fn = m[2]
+				}
+				if fn != "" {
+					syms = append(syms, Symbol{
+						Name: fn, Kind: "function", Preview: prev, Path: absPath, RelPath: relPath,
+						Line: lineNum, Column: findTokenColumn(line, fn),
+					})
+				}
 			}
 		}
 	case "sql":
@@ -1379,7 +1881,8 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 			prev := trimPreview(line)
 			if m := reSQLCreate.FindStringSubmatch(line); m != nil {
 				syms = append(syms, Symbol{
-					Name: m[2], Kind: strings.ToLower(m[1]), Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
+					Name: m[2], Kind: strings.ToLower(m[1]), Preview: prev, Path: absPath, RelPath: relPath,
+					Line: lineNum, Column: findTokenColumn(line, m[2]),
 				})
 			}
 		}
@@ -1390,7 +1893,8 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 			prev := trimPreview(line)
 			if m := reMDHeading.FindStringSubmatch(line); m != nil {
 				syms = append(syms, Symbol{
-					Name: strings.TrimSpace(m[2]), Kind: "heading", Detail: "H" + string(rune('0'+len(m[1]))), Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
+					Name: strings.TrimSpace(m[2]), Kind: "heading", Detail: "H" + string(rune('0'+len(m[1]))), Preview: prev,
+					Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
 				})
 			}
 		}
@@ -1401,7 +1905,8 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 			prev := trimPreview(line)
 			if m := reXMLArtifact.FindStringSubmatch(line); m != nil {
 				syms = append(syms, Symbol{
-					Name: m[1], Kind: "tag", Detail: "artifactId", Preview: prev, Path: absPath, RelPath: relPath, Line: lineNum, Column: 1,
+					Name: m[1], Kind: "tag", Detail: "artifactId", Preview: prev,
+					Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[1]),
 				})
 			}
 		}
@@ -1472,20 +1977,124 @@ func symbolKindRank(kind string) int {
 	}
 }
 
-// inferReceiverTypeInFile inspects `line` for `receiver.word` or `Type::word` and resolves `receiver`'s declared type.
-func inferReceiverTypeInFile(content, lang, word string, line int, fileTypes []*typeDecl) string {
+// locateWordAtColumn finds the byte index [start, end) of `word` on `lineText` nearest to 1-based `col` (or first match if col <= 0).
+func locateWordAtColumn(lineText, word string, col int) (int, int, bool) {
+	if word == "" || lineText == "" {
+		return 0, 0, false
+	}
+	re := regexp.MustCompile(`\b` + regexp.QuoteMeta(word) + `\b`)
+	locs := re.FindAllStringIndex(lineText, -1)
+	if len(locs) == 0 {
+		return 0, 0, false
+	}
+	if col <= 0 {
+		return locs[0][0], locs[0][1], true
+	}
+	col0 := col - 1
+	bestIdx := 0
+	bestDist := 1 << 30
+	for i, loc := range locs {
+		if col0 >= loc[0] && col0 <= loc[1] {
+			return loc[0], loc[1], true
+		}
+		dist := 0
+		if col0 < loc[0] {
+			dist = loc[0] - col0
+		} else {
+			dist = col0 - loc[1]
+		}
+		if dist < bestDist {
+			bestDist = dist
+			bestIdx = i
+		}
+	}
+	return locs[bestIdx][0], locs[bestIdx][1], true
+}
+
+// isCallSiteAt reports whether the occurrence of `word` at (line, col) is directly invoked (`word(` or `word<T>(`).
+func isCallSiteAt(lineText, word string, col int) bool {
+	_, end, ok := locateWordAtColumn(lineText, word, col)
+	if !ok {
+		return false
+	}
+	rest := strings.TrimSpace(lineText[end:])
+	if strings.HasPrefix(rest, "(") {
+		return true
+	}
+	// Generic call: `foo<Bar>(...)`
+	if strings.HasPrefix(rest, "<") {
+		depth := 0
+		for i := 0; i < len(rest); i++ {
+			if rest[i] == '<' {
+				depth++
+			} else if rest[i] == '>' {
+				depth--
+				if depth == 0 {
+					after := strings.TrimSpace(rest[i+1:])
+					return strings.HasPrefix(after, "(")
+				}
+			}
+		}
+	}
+	return false
+}
+
+// extractReceiverAtColumn checks if `word` at (lineText, col) is preceded by `recv.` / `recv::` / `recv->` / `recv?.`.
+// Returns receiver identifier and whether `recv` itself is preceded by a member operator (e.g. `s.WS.Method` -> chained=true).
+func extractReceiverAtColumn(lineText, word string, col int) (recv string, chained bool) {
+	start, _, ok := locateWordAtColumn(lineText, word, col)
+	if !ok || start <= 0 {
+		return "", false
+	}
+	before := strings.TrimRight(lineText[:start], " \t")
+	opLen := 0
+	if strings.HasSuffix(before, "?.") || strings.HasSuffix(before, "::") || strings.HasSuffix(before, "->") {
+		opLen = 2
+	} else if strings.HasSuffix(before, ".") {
+		opLen = 1
+	}
+	if opLen == 0 {
+		return "", false
+	}
+	beforeOp := strings.TrimRight(before[:len(before)-opLen], " \t")
+	// Handle optional `)`? Only identifier receivers for now (e.g., `this.svc.foo` -> recv=`svc`, chained=true)
+	endIdent := len(beforeOp)
+	i := endIdent - 1
+	for i >= 0 {
+		c := beforeOp[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$' {
+			i--
+		} else {
+			break
+		}
+	}
+	startIdent := i + 1
+	if startIdent >= endIdent {
+		return "", false
+	}
+	recv = beforeOp[startIdent:endIdent]
+	if !reIdentToken.MatchString(recv) {
+		return "", false
+	}
+	preRecv := strings.TrimRight(beforeOp[:startIdent], " \t")
+	if strings.HasSuffix(preRecv, ".") || strings.HasSuffix(preRecv, "?.") || strings.HasSuffix(preRecv, "->") || strings.HasSuffix(preRecv, "::") {
+		chained = true
+	}
+	return recv, chained
+}
+
+// inferReceiverTypeInFile inspects `line` (and optional 1-based `col`) for `receiver.word` or `Type::word`
+// and resolves `receiver`'s declared type, handling `this.field.method()`, `self.field.method()`, `s.WS.Method()`, and constructors.
+func inferReceiverTypeInFile(content, lang, word string, line, col int, fileTypes []*typeDecl) string {
 	lines := strings.Split(content, "\n")
 	if line < 1 || line > len(lines) {
 		return ""
 	}
 	targetLine := lines[line-1]
-	qw := regexp.QuoteMeta(word)
-	reCall := regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\.|::)\s*` + qw + `\b`)
-	m := reCall.FindStringSubmatch(targetLine)
-	if m == nil {
+	recv, chained := extractReceiverAtColumn(targetLine, word, col)
+	if recv == "" {
 		return ""
 	}
-	recv := m[1]
 	if recv == "this" || recv == "self" {
 		for _, td := range fileTypes {
 			if line >= td.Line && (td.EndLine == 0 || line <= td.EndLine) {
@@ -1502,17 +2111,15 @@ func inferReceiverTypeInFile(content, lang, word string, line int, fileTypes []*
 		}
 		return ""
 	}
-	// Static / method-reference receiver starting with Uppercase (e.g. StandardTrackMilestoneGateway::getById)
-	if len(recv) > 0 && recv[0] >= 'A' && recv[0] <= 'Z' {
-		return recv
-	}
 
 	qr := regexp.QuoteMeta(recv)
 	// Search declarations in file (preferring declarations before `line`, then anywhere in file for fields).
 	reJavaDecl := regexp.MustCompile(`\b([A-Z][A-Za-z0-9_$.]*)(?:<[^;{}()]*>)?(?:\[\])?\s+` + qr + `\b`)
-	reColonDecl := regexp.MustCompile(`\b` + qr + `\s*:\s*(?:readonly\s+)?([A-Z][A-Za-z0-9_$.]*)`)
+	reColonDecl := regexp.MustCompile(`\b` + qr + `\s*\??\s*:\s*(?:readonly\s+)?([A-Z][A-Za-z0-9_$.]*)`)
+	reNewAssign := regexp.MustCompile(`\b` + qr + `\s*=\s*new\s+([A-Z][A-Za-z0-9_$.]*)\s*(?:<[^>]*>)?\s*\(`)
 	reGoDecl := regexp.MustCompile(`\b` + qr + `\s+\*?([A-Za-z_][A-Za-z0-9_.]*)`)
-	rePyAssign := regexp.MustCompile(`\b` + qr + `\s*=\s*([A-Z][A-Za-z0-9_]*)\s*\(`)
+	reGoCtor := regexp.MustCompile(`\b` + qr + `\s*:?=\s*(?:&([A-Z][A-Za-z0-9_.]*)\s*\{|(?:[a-z0-9_]+\.)?New([A-Z][A-Za-z0-9_]*)\s*\()`)
+	rePyAssign := regexp.MustCompile(`\b(?:self\.)?` + qr + `\s*=\s*([A-Z][A-Za-z0-9_]*)\s*\(`)
 
 	checkLine := func(l string) string {
 		switch lang {
@@ -1520,8 +2127,14 @@ func inferReceiverTypeInFile(content, lang, word string, line int, fileTypes []*
 			if dm := reJavaDecl.FindStringSubmatch(l); dm != nil {
 				return simpleTypeName(dm[1])
 			}
+			if dm := reNewAssign.FindStringSubmatch(l); dm != nil {
+				return simpleTypeName(dm[1])
+			}
 		case "kotlin", "typescript", "javascript":
 			if dm := reColonDecl.FindStringSubmatch(l); dm != nil {
+				return simpleTypeName(dm[1])
+			}
+			if dm := reNewAssign.FindStringSubmatch(l); dm != nil {
 				return simpleTypeName(dm[1])
 			}
 		case "python":
@@ -1532,8 +2145,19 @@ func inferReceiverTypeInFile(content, lang, word string, line int, fileTypes []*
 				return simpleTypeName(dm[1])
 			}
 		case "go":
+			if dm := reGoCtor.FindStringSubmatch(l); dm != nil {
+				if dm[1] != "" {
+					return simpleTypeName(dm[1])
+				}
+				if dm[2] != "" {
+					return simpleTypeName(dm[2])
+				}
+			}
 			if dm := reGoDecl.FindStringSubmatch(l); dm != nil {
-				return simpleTypeName(dm[1])
+				t := simpleTypeName(dm[1])
+				if t != "" && t[0] >= 'A' && t[0] <= 'Z' {
+					return t
+				}
 			}
 		}
 		return ""
@@ -1551,6 +2175,10 @@ func inferReceiverTypeInFile(content, lang, word string, line int, fileTypes []*
 			return t
 		}
 	}
+	// Static / method-reference receiver starting with Uppercase ONLY if NOT a chained field access like `s.WS.Method()`
+	if !chained && len(recv) > 0 && recv[0] >= 'A' && recv[0] <= 'Z' {
+		return recv
+	}
 	return ""
 }
 
@@ -1560,7 +2188,7 @@ func extractFileImports(content string) (pkg string, imports map[string]string, 
 		if m := reJavaPkgLine.FindStringSubmatch(l); m != nil {
 			pkg = m[1]
 		} else if m := reJavaImpLine.FindStringSubmatch(l); m != nil {
-			imp := m[1]
+			imp := m[2]
 			if strings.HasSuffix(imp, ".*") {
 				wild = append(wild, strings.TrimSuffix(imp, ".*"))
 			} else {
@@ -1569,6 +2197,259 @@ func extractFileImports(content string) (pkg string, imports map[string]string, 
 		}
 	}
 	return pkg, imports, wild
+}
+
+type crossLangImportInfo struct {
+	// namedFile maps local identifier (or alias) -> resolved absolute file path (TS/JS/Python)
+	namedFile map[string]string
+	// namedOrig maps local alias -> original exported symbol name
+	namedOrig map[string]string
+	// nsTarget maps namespace/package alias (e.g. `utils`, `ws`) -> file or directory path
+	nsTarget map[string]string
+	// javaStaticMember maps static imported member name -> owner class FQN (e.g. `helper` -> `com.foo.Util`)
+	javaStaticMember map[string]string
+	// javaStaticWild lists owner class FQNs from `import static com.foo.Util.*;`
+	javaStaticWild []string
+}
+
+var (
+	reTSNamedImport   = regexp.MustCompile(`^\s*import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+["']([^"']+)["']`)
+	reTSDefaultImport = regexp.MustCompile(`^\s*import\s+(?:type\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\s*,\s*\{([^}]+)\})?\s+from\s+["']([^"']+)["']`)
+	reTSStarImport    = regexp.MustCompile(`^\s*import\s+\*\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+["']([^"']+)["']`)
+	reTSRequireDestr  = regexp.MustCompile(`^\s*(?:const|let|var)\s+\{([^}]+)\}\s*=\s*require\s*\(\s*["']([^"']+)["']\s*\)`)
+	reTSRequireNs     = regexp.MustCompile(`^\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*require\s*\(\s*["']([^"']+)["']\s*\)`)
+	reGoImportAlias   = regexp.MustCompile(`^\s*(?:import\s+)?(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?"([^"]+)"`)
+)
+
+func resolveTSRelativeFile(fromDir, spec string) string {
+	if !strings.HasPrefix(spec, ".") {
+		return ""
+	}
+	base := filepath.Clean(filepath.Join(fromDir, filepath.FromSlash(spec)))
+	cands := []string{
+		base,
+		base + ".ts", base + ".tsx", base + ".mts", base + ".js", base + ".jsx", base + ".mjs", base + ".vue",
+		filepath.Join(base, "index.ts"), filepath.Join(base, "index.tsx"), filepath.Join(base, "index.js"), filepath.Join(base, "index.jsx"),
+	}
+	for _, c := range cands {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func resolvePyModuleFile(root, fromDir, modSpec string) string {
+	leadingDots := 0
+	for leadingDots < len(modSpec) && modSpec[leadingDots] == '.' {
+		leadingDots++
+	}
+	baseDir := fromDir
+	if leadingDots > 1 {
+		for k := 1; k < leadingDots; k++ {
+			baseDir = filepath.Dir(baseDir)
+		}
+	}
+	modPath := strings.ReplaceAll(modSpec[leadingDots:], ".", "/")
+	var cands []string
+	if modPath != "" {
+		if leadingDots > 0 {
+			cands = append(cands,
+				filepath.Join(baseDir, filepath.FromSlash(modPath)+".py"),
+				filepath.Join(baseDir, filepath.FromSlash(modPath), "__init__.py"),
+			)
+		}
+		cands = append(cands,
+			filepath.Join(fromDir, filepath.FromSlash(modPath)+".py"),
+			filepath.Join(fromDir, filepath.FromSlash(modPath), "__init__.py"),
+			filepath.Join(root, filepath.FromSlash(modPath)+".py"),
+			filepath.Join(root, filepath.FromSlash(modPath), "__init__.py"),
+			filepath.Join(root, "src", filepath.FromSlash(modPath)+".py"),
+			filepath.Join(root, "src", filepath.FromSlash(modPath), "__init__.py"),
+		)
+	} else if leadingDots > 0 {
+		cands = append(cands, filepath.Join(baseDir, "__init__.py"))
+	}
+	for _, c := range cands {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func extractCrossLangImports(root, fromAbs, lang, content string) *crossLangImportInfo {
+	info := &crossLangImportInfo{
+		namedFile:        map[string]string{},
+		namedOrig:        map[string]string{},
+		nsTarget:         map[string]string{},
+		javaStaticMember: map[string]string{},
+	}
+	fromDir := filepath.Dir(fromAbs)
+	lines := strings.Split(content, "\n")
+
+	switch lang {
+	case "java", "kotlin", "groovy":
+		for _, l := range lines {
+			if m := reJavaImpLine.FindStringSubmatch(l); m != nil && strings.TrimSpace(m[1]) == "static" {
+				imp := m[2]
+				if strings.HasSuffix(imp, ".*") {
+					info.javaStaticWild = append(info.javaStaticWild, strings.TrimSuffix(imp, ".*"))
+				} else if dot := strings.LastIndexByte(imp, '.'); dot > 0 {
+					ownerFQN := imp[:dot]
+					member := imp[dot+1:]
+					info.javaStaticMember[member] = ownerFQN
+				}
+			}
+		}
+	case "typescript", "javascript":
+		// Handle both single-line and multi-line `import { ... } from '...'`
+		for i := 0; i < len(lines); i++ {
+			l := lines[i]
+			tr := strings.TrimSpace(l)
+			if !strings.HasPrefix(tr, "import ") && !strings.Contains(tr, "require(") {
+				continue
+			}
+			joined := l
+			if strings.HasPrefix(tr, "import ") && !strings.Contains(joined, " from ") && !strings.Contains(joined, ";") {
+				for j := i + 1; j < len(lines) && j <= i+12; j++ {
+					joined += " " + strings.TrimSpace(lines[j])
+					if strings.Contains(joined, " from ") {
+						i = j
+						break
+					}
+				}
+			}
+			registerNamed := func(listStr, target string) {
+				for _, part := range strings.Split(listStr, ",") {
+					p := strings.TrimSpace(part)
+					p = strings.TrimPrefix(p, "type ")
+					p = strings.TrimSpace(p)
+					if p == "" {
+						continue
+					}
+					orig, local := p, p
+					if idx := strings.Index(p, " as "); idx > 0 {
+						orig = strings.TrimSpace(p[:idx])
+						local = strings.TrimSpace(p[idx+4:])
+					}
+					if reIdentToken.MatchString(local) {
+						info.namedFile[local] = target
+						info.namedOrig[local] = orig
+					}
+				}
+			}
+			if m := reTSNamedImport.FindStringSubmatch(joined); m != nil {
+				if target := resolveTSRelativeFile(fromDir, m[2]); target != "" {
+					registerNamed(m[1], target)
+				}
+			} else if m := reTSStarImport.FindStringSubmatch(joined); m != nil {
+				if target := resolveTSRelativeFile(fromDir, m[2]); target != "" {
+					info.nsTarget[m[1]] = target
+				}
+			} else if m := reTSDefaultImport.FindStringSubmatch(joined); m != nil {
+				if target := resolveTSRelativeFile(fromDir, m[3]); target != "" {
+					info.namedFile[m[1]] = target
+					info.namedOrig[m[1]] = m[1]
+					if m[2] != "" {
+						registerNamed(m[2], target)
+					}
+				}
+			} else if m := reTSRequireDestr.FindStringSubmatch(joined); m != nil {
+				if target := resolveTSRelativeFile(fromDir, m[2]); target != "" {
+					registerNamed(m[1], target)
+				}
+			} else if m := reTSRequireNs.FindStringSubmatch(joined); m != nil {
+				if target := resolveTSRelativeFile(fromDir, m[2]); target != "" {
+					info.nsTarget[m[1]] = target
+				}
+			}
+		}
+	case "python":
+		for i := 0; i < len(lines); i++ {
+			l := lines[i]
+			if mFrom := rePyImportFrom.FindStringSubmatch(l); mFrom != nil {
+				itemsStr := mFrom[2]
+				if strings.Contains(itemsStr, "(") && !strings.Contains(itemsStr, ")") {
+					for j := i + 1; j < len(lines) && j <= i+12; j++ {
+						itemsStr += " " + strings.TrimSpace(lines[j])
+						if strings.Contains(lines[j], ")") {
+							i = j
+							break
+						}
+					}
+				}
+				itemsStr = strings.Trim(strings.TrimSpace(itemsStr), "()")
+				target := resolvePyModuleFile(root, fromDir, mFrom[1])
+				for _, part := range strings.Split(itemsStr, ",") {
+					p := strings.TrimSpace(part)
+					if p == "" || p == "*" {
+						continue
+					}
+					orig, local := p, p
+					if idx := strings.Index(p, " as "); idx > 0 {
+						orig = strings.TrimSpace(p[:idx])
+						local = strings.TrimSpace(p[idx+4:])
+					}
+					if reIdentToken.MatchString(local) {
+						if target != "" {
+							info.namedFile[local] = target
+							info.namedOrig[local] = orig
+						} else if subTarget := resolvePyModuleFile(root, fromDir, mFrom[1]+"."+orig); subTarget != "" {
+							info.nsTarget[local] = subTarget
+						}
+					}
+				}
+			} else if mMod := rePyImportMod.FindStringSubmatch(l); mMod != nil {
+				rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(l), "import "))
+				for _, part := range strings.Split(rest, ",") {
+					p := strings.TrimSpace(part)
+					orig, local := p, simpleTypeName(p)
+					if idx := strings.Index(p, " as "); idx > 0 {
+						orig = strings.TrimSpace(p[:idx])
+						local = strings.TrimSpace(p[idx+4:])
+					}
+					if target := resolvePyModuleFile(root, fromDir, orig); target != "" && reIdentToken.MatchString(local) {
+						info.nsTarget[local] = target
+					}
+				}
+			}
+		}
+	case "go":
+		inImportBlock := false
+		for _, l := range lines {
+			tr := strings.TrimSpace(l)
+			if strings.HasPrefix(tr, "import (") {
+				inImportBlock = true
+				continue
+			}
+			if inImportBlock && tr == ")" {
+				inImportBlock = false
+				continue
+			}
+			if inImportBlock || strings.HasPrefix(tr, "import ") {
+				if m := reGoImportAlias.FindStringSubmatch(l); m != nil {
+					pkgPath := m[2]
+					alias := m[1]
+					if alias == "" {
+						segs := strings.Split(pkgPath, "/")
+						alias = segs[len(segs)-1]
+					}
+					if alias != "" && alias != "_" && alias != "." {
+						segs := strings.Split(pkgPath, "/")
+						for start := 0; start < len(segs); start++ {
+							sub := filepath.Join(root, filepath.Join(segs[start:]...))
+							if st, err := os.Stat(sub); err == nil && st.IsDir() {
+								info.nsTarget[alias] = sub
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return info
 }
 
 func findTokenColumn(line, token string) int {
@@ -1651,31 +2532,30 @@ func (m *Manager) resolveImportTargetAtLine(root, fromAbs, content, lang, word s
 	case "typescript", "javascript":
 		if mImp := reTSImportFrom.FindStringSubmatch(rawLine); mImp != nil {
 			spec := mImp[1]
-			if strings.HasPrefix(spec, ".") {
-				base := filepath.Clean(filepath.Join(fromDir, filepath.FromSlash(spec)))
-				cands := []string{
-					base,
-					base + ".ts", base + ".tsx", base + ".js", base + ".jsx", base + ".mjs", base + ".css",
-					filepath.Join(base, "index.ts"), filepath.Join(base, "index.tsx"), filepath.Join(base, "index.js"),
+			if target := resolveTSRelativeFile(fromDir, spec); target != "" {
+				sym := word
+				if strings.Contains(spec, word) || word == "import" || word == "from" || word == "require" || word == "type" {
+					sym = ""
 				}
-				for _, c := range cands {
-					if st, err := os.Stat(c); err == nil && !st.IsDir() {
-						sym := word
-						if strings.Contains(spec, word) || word == "import" || word == "from" || word == "require" {
-							sym = ""
-						}
-						return jumpToFileOrSymbol(c, sym)
-					}
-				}
+				return jumpToFileOrSymbol(target, sym)
 			}
 		}
 	case "java", "kotlin", "groovy":
 		if mImp := reJavaImpLine.FindStringSubmatch(rawLine); mImp != nil {
-			fqn := strings.TrimSuffix(mImp[1], ".*")
+			isStatic := strings.TrimSpace(mImp[1]) == "static"
+			fqn := strings.TrimSuffix(mImp[2], ".*")
+			targetTypeFQN := fqn
+			staticMember := ""
+			if isStatic && !strings.HasSuffix(mImp[2], ".*") {
+				if dot := strings.LastIndexByte(fqn, '.'); dot > 0 {
+					targetTypeFQN = fqn[:dot]
+					staticMember = fqn[dot+1:]
+				}
+			}
 			suffixes := []string{
-				strings.ReplaceAll(fqn, ".", "/") + ".java",
-				strings.ReplaceAll(fqn, ".", "/") + ".kt",
-				strings.ReplaceAll(fqn, ".", "/") + ".groovy",
+				strings.ReplaceAll(targetTypeFQN, ".", "/") + ".java",
+				strings.ReplaceAll(targetTypeFQN, ".", "/") + ".kt",
+				strings.ReplaceAll(targetTypeFQN, ".", "/") + ".groovy",
 			}
 			var found string
 			_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
@@ -1698,9 +2578,10 @@ func (m *Manager) resolveImportTargetAtLine(root, fromAbs, content, lang, word s
 				return nil
 			})
 			if found != "" {
-				sym := simpleTypeName(fqn)
-				if word != "" && word != "import" && word != "static" && word != sym {
-					// Static member import or package segment
+				sym := simpleTypeName(targetTypeFQN)
+				if staticMember != "" && (word == staticMember || word == "" || word == "import" || word == "static") {
+					sym = staticMember
+				} else if word != "" && word != "import" && word != "static" && word != sym {
 					if strings.HasSuffix(fqn, "."+word) {
 						sym = word
 					}
@@ -1710,33 +2591,16 @@ func (m *Manager) resolveImportTargetAtLine(root, fromAbs, content, lang, word s
 		}
 	case "python":
 		if mFrom := rePyImportFrom.FindStringSubmatch(rawLine); mFrom != nil {
-			modPath := strings.ReplaceAll(strings.TrimLeft(mFrom[1], "."), ".", "/")
-			if modPath != "" {
-				cands := []string{
-					filepath.Join(fromDir, filepath.FromSlash(modPath)+".py"),
-					filepath.Join(fromDir, filepath.FromSlash(modPath), "__init__.py"),
-					filepath.Join(root, filepath.FromSlash(modPath)+".py"),
-					filepath.Join(root, filepath.FromSlash(modPath), "__init__.py"),
+			if target := resolvePyModuleFile(root, fromDir, mFrom[1]); target != "" {
+				sym := word
+				if word == "from" || word == "import" || strings.Contains(mFrom[1], word) {
+					sym = ""
 				}
-				for _, c := range cands {
-					if st, err := os.Stat(c); err == nil && !st.IsDir() {
-						sym := word
-						if word == "from" || word == "import" || strings.Contains(mFrom[1], word) {
-							sym = ""
-						}
-						return jumpToFileOrSymbol(c, sym)
-					}
-				}
+				return jumpToFileOrSymbol(target, sym)
 			}
 		} else if mMod := rePyImportMod.FindStringSubmatch(rawLine); mMod != nil {
-			modPath := strings.ReplaceAll(mMod[1], ".", "/")
-			for _, c := range []string{
-				filepath.Join(root, filepath.FromSlash(modPath)+".py"),
-				filepath.Join(root, filepath.FromSlash(modPath), "__init__.py"),
-			} {
-				if st, err := os.Stat(c); err == nil && !st.IsDir() {
-					return jumpToFileOrSymbol(c, "")
-				}
+			if target := resolvePyModuleFile(root, fromDir, mMod[1]); target != "" {
+				return jumpToFileOrSymbol(target, "")
 			}
 		}
 	case "go":
@@ -1849,7 +2713,103 @@ func (m *Manager) findMyBatisXMLReverseDef(word, fromAbs, content string, line i
 	return nil
 }
 
-func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cursorLine int) *Symbol {
+// extractTSDeclaredIdents parses only the bound variable identifier(s) from a TS/JS `const|let|var` declaration,
+// ignoring type annotations (`const user: UserService = ...`) and RHS expressions.
+func extractTSDeclaredIdents(raw string) ([]string, int) {
+	eqIdx := strings.IndexByte(raw, '=')
+	lhs := raw
+	if eqIdx >= 0 {
+		lhs = raw[:eqIdx]
+	}
+	trimmed := strings.TrimSpace(lhs)
+	for _, pref := range []string{"export ", "declare ", "const ", "let ", "var "} {
+		if strings.HasPrefix(trimmed, pref) {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, pref))
+		}
+	}
+	if trimmed == "" {
+		return nil, eqIdx
+	}
+	var out []string
+	if strings.HasPrefix(trimmed, "{") {
+		// Destructuring: `{ a, b: localB, c = 1 }`
+		inner := trimmed[1:]
+		if closeB := strings.IndexByte(inner, '}'); closeB >= 0 {
+			inner = inner[:closeB]
+		}
+		for _, part := range splitTopLevelComma(inner) {
+			p := strings.TrimSpace(part)
+			if p == "" {
+				continue
+			}
+			p = strings.TrimPrefix(p, "...")
+			if defEq := strings.IndexByte(p, '='); defEq >= 0 {
+				p = strings.TrimSpace(p[:defEq])
+			}
+			if colIdx := strings.IndexByte(p, ':'); colIdx >= 0 {
+				p = strings.TrimSpace(p[colIdx+1:])
+			}
+			if reIdentToken.MatchString(p) {
+				out = append(out, p)
+			}
+		}
+		return out, eqIdx
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		inner := trimmed[1:]
+		if closeB := strings.IndexByte(inner, ']'); closeB >= 0 {
+			inner = inner[:closeB]
+		}
+		for _, part := range splitTopLevelComma(inner) {
+			p := strings.TrimSpace(part)
+			p = strings.TrimPrefix(p, "...")
+			if defEq := strings.IndexByte(p, '='); defEq >= 0 {
+				p = strings.TrimSpace(p[:defEq])
+			}
+			if reIdentToken.MatchString(p) {
+				out = append(out, p)
+			}
+		}
+		return out, eqIdx
+	}
+	// Simple binding: `name: Type` or `name` -> strip `: Type`
+	if colIdx := strings.IndexByte(trimmed, ':'); colIdx >= 0 {
+		trimmed = strings.TrimSpace(trimmed[:colIdx])
+	}
+	if reIdentToken.MatchString(trimmed) {
+		out = append(out, trimmed)
+	}
+	return out, eqIdx
+}
+
+func isCallableLocalLine(lines []string, idx int, lang string) bool {
+	if idx < 0 || idx >= len(lines) {
+		return false
+	}
+	raw := lines[idx]
+	switch lang {
+	case "typescript", "javascript":
+		if strings.Contains(raw, "=>") || strings.Contains(raw, "function") || reTSWrapperFn.MatchString(strings.TrimSpace(raw[strings.IndexByte(raw, '=')+1:])) {
+			return true
+		}
+		// Check multiline arrow function starting on this line
+		end := idx + 8
+		if end > len(lines) {
+			end = len(lines)
+		}
+		joined := strings.Join(lines[idx:end], " ")
+		return strings.Contains(joined, "=>") || strings.Contains(joined, "function(") || strings.Contains(joined, "function ")
+	case "go":
+		return strings.Contains(raw, "func(") || strings.Contains(raw, "func (")
+	case "python":
+		return strings.Contains(raw, "lambda ") || rePyDef.MatchString(raw)
+	case "java", "kotlin", "groovy":
+		return strings.Contains(raw, "->") || strings.Contains(raw, "Function<") || strings.Contains(raw, "Runnable") || strings.Contains(raw, "Consumer<") || strings.Contains(raw, "Supplier<")
+	}
+	return false
+}
+
+func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cursorLine, cursorCol int, isCallSite bool) *Symbol {
 	if cursorLine <= 0 || !reIdentToken.MatchString(word) {
 		return nil
 	}
@@ -1880,6 +2840,12 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 				if ind < targetIndent || i == cursorLine-1 {
 					funcStartLine = i + 1
 					funcEndSigLine = i + 1
+					for j := i; j < len(lines) && j <= i+12; j++ {
+						funcEndSigLine = j + 1
+						if strings.Contains(lines[j], ")") {
+							break
+						}
+					}
 					break
 				}
 			}
@@ -1894,18 +2860,17 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 			}
 			opens, closes := countOpenCloseBraces(lines[i])
 			if i == cursorLine-1 {
-				// Ignore braces on cursor line unless it's opening line itself
 				if opens > 0 && (reGoFunc.MatchString(lines[i]) || reTSFunc.MatchString(lines[i]) || reTSMethod.MatchString(lines[i]) || strings.Contains(lines[i], "(")) {
 					if closes == 0 {
 						funcStartLine = i + 1
+						funcEndSigLine = i + 1
 						break
 					}
 				}
 			} else {
 				depth += closes - opens
 				if depth < 0 {
-					// We found an opening brace enclosing cursorLine; check if this line or few lines above is a method header
-					for j := i; j >= 0 && j >= i-4; j-- {
+					for j := i; j >= 0 && j >= i-6; j-- {
 						cand := strings.TrimSpace(lines[j])
 						if cand == "" || strings.HasPrefix(cand, "@") {
 							continue
@@ -1937,13 +2902,13 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 	}
 
 	// 1. Check enclosing function/method parameters (supports multi-line signatures)
-	if funcStartLine > 1 {
+	if funcStartLine >= 1 && (funcStartLine > 1 || rePyDef.MatchString(lines[0]) || reTSFunc.MatchString(lines[0]) || reGoFunc.MatchString(lines[0])) {
 		sigEnd := funcEndSigLine
 		if sigEnd < funcStartLine {
 			sigEnd = funcStartLine
 		}
-		if sigEnd > funcStartLine+6 {
-			sigEnd = funcStartLine + 6
+		if sigEnd > funcStartLine+10 {
+			sigEnd = funcStartLine + 10
 		}
 		var sigBuf strings.Builder
 		for i := funcStartLine - 1; i < sigEnd && i < len(lines); i++ {
@@ -1954,13 +2919,11 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 		if openP := strings.IndexByte(sigText, '('); openP >= 0 {
 			if closeP := findMatchingParen(sigText, openP); closeP > openP {
 				paramsBlock := sigText[openP+1 : closeP]
-				// Match parameter name cleanly in each comma-separated param (last identifier before optional = or :)
 				for _, part := range splitTopLevelComma(paramsBlock) {
 					p := strings.TrimSpace(part)
 					if eqIdx := strings.IndexByte(p, '='); eqIdx >= 0 {
 						p = strings.TrimSpace(p[:eqIdx])
 					}
-					// Python / TS / Kotlin: `name: Type` -> name is before ':'
 					if colIdx := strings.IndexByte(p, ':'); colIdx >= 0 && (lang == "python" || lang == "typescript" || lang == "javascript" || lang == "kotlin") {
 						nameCand := strings.TrimSpace(strings.TrimLeft(strings.TrimPrefix(strings.TrimSpace(p[:colIdx]), "val "), "var "))
 						nameCand = strings.TrimSuffix(nameCand, "?")
@@ -1968,13 +2931,17 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 						if nameCand == word {
 							for ln := funcStartLine; ln <= sigEnd && ln <= len(lines); ln++ {
 								if wordRe.MatchString(lines[ln-1]) {
-									return &Symbol{Name: word, Kind: "parameter", Path: absPath, RelPath: relPath, Line: ln, Column: findTokenColumn(lines[ln-1], word), Preview: trimPreview(lines[ln-1])}
+									// Guard against clicking a type annotation with same name on cursor line
+									colPos := findTokenColumn(lines[ln-1], word)
+									if ln == cursorLine && cursorCol > 0 && cursorCol > colPos+len(word)+1 {
+										continue
+									}
+									return &Symbol{Name: word, Kind: "parameter", Path: absPath, RelPath: relPath, Line: ln, Column: colPos, Preview: trimPreview(lines[ln-1])}
 								}
 							}
 						}
 						continue
 					}
-					// Java / Go / JS: last identifier token in parameter declaration (`final OrderReq req` or `ctx context.Context`)
 					toks := strings.Fields(p)
 					if len(toks) == 0 {
 						continue
@@ -2017,32 +2984,68 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 			continue
 		}
 		lineNum := i + 1
-		if mc := reCatchParam.FindStringSubmatch(trimmed); mc != nil && mc[1] == word {
-			return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+		// If we're on the cursor line and the click is in the RHS (after `=`), never treat this line as declaring the RHS symbol!
+		if lineNum == cursorLine && cursorCol > 0 {
+			if eqIdx := strings.IndexByte(raw, '='); eqIdx >= 0 && cursorCol-1 > eqIdx {
+				continue
+			}
+		}
+		if !isCallSite {
+			if mc := reCatchParam.FindStringSubmatch(trimmed); mc != nil && mc[1] == word {
+				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+			}
 		}
 		switch lang {
 		case "go":
+			if isCallSite && !isCallableLocalLine(lines, i, lang) {
+				continue
+			}
 			if mg := reLocalGoRange.FindStringSubmatch(raw); mg != nil && mg[1] == word {
 				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
 			}
 			if mg := reLocalGoShort.FindStringSubmatch(raw); mg != nil && mg[1] == word {
-				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+				kind := "variable"
+				if isCallableLocalLine(lines, i, lang) {
+					kind = "function"
+				}
+				return &Symbol{Name: word, Kind: kind, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
 			}
 			if mg := reLocalGoVar.FindStringSubmatch(raw); mg != nil && mg[1] == word {
 				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
 			}
 		case "typescript", "javascript":
 			if reLocalTSDecl.MatchString(raw) {
-				// Avoid matching right-hand side usage: check word appears before '=' (or inside destructuring before '=')
-				lhs := raw
-				if eqIdx := strings.IndexByte(raw, '='); eqIdx >= 0 {
-					lhs = raw[:eqIdx]
+				boundIdents, eqIdx := extractTSDeclaredIdents(raw)
+				matchedBound := false
+				for _, bi := range boundIdents {
+					if bi == word {
+						matchedBound = true
+						break
+					}
 				}
-				if wordRe.MatchString(lhs) && !strings.Contains(lhs, "function ") {
-					return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+				if !matchedBound {
+					continue
 				}
+				// On cursor line, verify click is actually on the LHS binding, not on a type annotation after `:` or RHS after `=`
+				if lineNum == cursorLine && cursorCol > 0 {
+					if eqIdx >= 0 && cursorCol-1 >= eqIdx {
+						continue
+					}
+				}
+				callable := isCallableLocalLine(lines, i, lang)
+				if isCallSite && !callable {
+					continue
+				}
+				kind := "variable"
+				if callable {
+					kind = "function"
+				}
+				return &Symbol{Name: word, Kind: kind, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
 			}
 		case "python":
+			if isCallSite && !isCallableLocalLine(lines, i, lang) {
+				continue
+			}
 			if mp := reLocalPyFor.FindStringSubmatch(raw); mp != nil && mp[1] == word {
 				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
 			}
@@ -2050,10 +3053,16 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
 			}
 			if mp := reLocalPyAsgn.FindStringSubmatch(raw); mp != nil && mp[1] == word && !strings.Contains(raw, "==") {
-				return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+				kind := "variable"
+				if isCallableLocalLine(lines, i, lang) {
+					kind = "function"
+				}
+				return &Symbol{Name: word, Kind: kind, Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
 			}
 		case "java", "kotlin", "groovy":
-			// Enhanced for-loop: `for (OrderItem item : items)`
+			if isCallSite && !isCallableLocalLine(lines, i, lang) {
+				continue
+			}
 			if strings.HasPrefix(trimmed, "for") && strings.Contains(trimmed, ":") {
 				if mFor := regexp.MustCompile(`for\s*\(\s*(?:final\s+)?[A-Za-z0-9_<>\[\],\?\s\.]+\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*:`).FindStringSubmatch(trimmed); mFor != nil && mFor[1] == word {
 					return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
@@ -2063,7 +3072,12 @@ func findLocalDeclarationInFile(absPath, relPath, content, lang, word string, cu
 				if mj := reLocalJavaVar.FindStringSubmatch(trimmed); mj != nil && mj[1] == word {
 					firstTok := strings.Fields(trimmed)[0]
 					if !javaStatementKeywords[firstTok] && !javaStatementKeywords[word] {
-						return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(raw, word), Preview: trimPreview(raw)}
+						// Guard against clicking the type token on the same line (e.g. `UserService svc = ...`)
+						varCol := findTokenColumn(raw, word)
+						if lineNum == cursorLine && cursorCol > 0 && cursorCol < varCol {
+							continue
+						}
+						return &Symbol{Name: word, Kind: "variable", Path: absPath, RelPath: relPath, Line: lineNum, Column: varCol, Preview: trimPreview(raw)}
 					}
 				}
 			}
@@ -2116,6 +3130,66 @@ func splitTopLevelComma(s string) []string {
 	return parts
 }
 
+func langFamily(lang string) string {
+	switch lang {
+	case "typescript", "javascript":
+		return "js"
+	case "java", "kotlin", "groovy", "scala":
+		return "jvm"
+	case "c", "cpp":
+		return "c"
+	default:
+		return lang
+	}
+}
+
+func isCodeSearchableFile(p, fromLang string) bool {
+	low := strings.ToLower(filepath.Base(p))
+	if strings.HasSuffix(low, ".min.js") || strings.HasSuffix(low, ".min.css") || strings.HasSuffix(low, ".d.ts.map") {
+		return false
+	}
+	ext := strings.ToLower(strings.TrimPrefix(filepath.Ext(low), "."))
+	switch ext {
+	case "lock", "map", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico", "pdf",
+		"zip", "tar", "gz", "jar", "war", "class", "exe", "dll", "so", "dylib", "wasm",
+		"ttf", "otf", "woff", "woff2", "eot", "mp4", "mp3", "wav", "mov",
+		"json", "jsonc", "txt", "csv", "tsv", "log", "yml", "yaml", "toml", "ini", "cfg", "conf", "properties", "env", "iml", "icls":
+		return false
+	case "md", "markdown":
+		return fromLang == "markdown"
+	case "xml":
+		return fromLang == "xml"
+	}
+	return true
+}
+
+func resolveGoPackageFieldType(pkgDir, fieldName string) string {
+	if pkgDir == "" || fieldName == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(pkgDir)
+	if err != nil {
+		return ""
+	}
+	reField := regexp.MustCompile(`^\s*` + regexp.QuoteMeta(fieldName) + `\s+\*?([A-Za-z_][A-Za-z0-9_.]*)`)
+	for _, en := range entries {
+		if en.IsDir() || !strings.HasSuffix(en.Name(), ".go") || strings.HasSuffix(en.Name(), "_test.go") {
+			continue
+		}
+		if c, ok := readFastSmallFile(filepath.Join(pkgDir, en.Name()), 1024*1024); ok {
+			for _, l := range strings.Split(c, "\n") {
+				if m := reField.FindStringSubmatch(l); m != nil {
+					t := simpleTypeName(m[1])
+					if t != "" && t[0] >= 'A' && t[0] <= 'Z' {
+						return t
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (m *Manager) FindDefinition(word string, fromPath ...string) ([]Symbol, error) {
 	from := ""
 	if len(fromPath) > 0 {
@@ -2125,26 +3199,55 @@ func (m *Manager) FindDefinition(word string, fromPath ...string) ([]Symbol, err
 }
 
 func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, error) {
+	return m.FindDefinitionWithContext(DefinitionQuery{
+		Word:     word,
+		FromPath: fromPath,
+		Line:     line,
+	})
+}
+
+func (m *Manager) FindDefinitionWithContext(req DefinitionQuery) ([]Symbol, error) {
 	root := m.Root()
-	word = strings.TrimSpace(word)
+	word := strings.TrimSpace(req.Word)
 	if root == "" || word == "" {
 		return []Symbol{}, nil
 	}
+	line := req.Line
+	col := req.Column
+
 	fromAbs := ""
 	fromDir := ""
 	fromPkg := ""
+	fromContent := ""
 	var fromImports map[string]string
 	var fromWild []string
+	var xImports *crossLangImportInfo
+	recvName := ""
+	recvChained := false
 	recvType := ""
 	enclosingType := ""
 	fromLang := ""
+	effectiveLang := ""
+	isCall := false
+	lookupWord := word
 
-	if strings.TrimSpace(fromPath) != "" {
-		if resolved, err := m.ResolvePath(fromPath); err == nil {
+	if strings.TrimSpace(req.FromPath) != "" {
+		if resolved, err := m.ResolvePath(req.FromPath); err == nil {
 			fromAbs = resolved
 			fromDir = filepath.Dir(resolved)
-			if content, ok := readFastSmallFile(fromAbs, 2*1024*1024); ok {
-				fromLang = DetectLanguage(fromAbs)
+			fromLang = DetectLanguage(fromAbs)
+			effectiveLang = fromLang
+			lowAbs := strings.ToLower(fromAbs)
+			if fromLang == "html" && (strings.HasSuffix(lowAbs, ".vue") || strings.HasSuffix(lowAbs, ".svelte")) {
+				effectiveLang = "typescript"
+			}
+			content := req.Content
+			ok := content != ""
+			if !ok {
+				content, ok = readFastSmallFile(fromAbs, 2*1024*1024)
+			}
+			if ok {
+				fromContent = content
 				// 1. Reverse MyBatis XML -> Java Mapper interface / method jump
 				if fromLang == "xml" {
 					if xmlDefs := m.findMyBatisXMLReverseDef(word, fromAbs, content, line); len(xmlDefs) > 0 {
@@ -2152,21 +3255,67 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 					}
 				}
 				// 2. Direct Import Statement Click Navigation (Java/Kotlin/TS/JS/Python/Go)
-				if impDefs := m.resolveImportTargetAtLine(root, fromAbs, content, fromLang, word, line); len(impDefs) > 0 {
+				if impDefs := m.resolveImportTargetAtLine(root, fromAbs, content, effectiveLang, word, line); len(impDefs) > 0 {
 					return impDefs, nil
 				}
 				fromPkg, fromImports, fromWild = extractFileImports(content)
+				xImports = extractCrossLangImports(root, fromAbs, effectiveLang, content)
+
 				if line > 0 {
-					ftypes := parseFileTypes(fromAbs, m.RelPath(fromAbs), fromLang, content)
+					lines := strings.Split(content, "\n")
+					if line <= len(lines) {
+						isCall = isCallSiteAt(lines[line-1], word, col)
+						recvName, recvChained = extractReceiverAtColumn(lines[line-1], word, col)
+					}
+					ftypes := parseFileTypes(fromAbs, m.RelPath(fromAbs), effectiveLang, content)
 					for _, td := range ftypes {
 						if line >= td.Line && (td.EndLine == 0 || line <= td.EndLine) {
 							enclosingType = td.Name
 						}
 					}
-					recvType = inferReceiverTypeInFile(content, fromLang, word, line, ftypes)
-					// 3. Same-file parameter / local variable declaration priority (skip if clicking `obj.method` call)
-					if recvType == "" {
-						if localSym := findLocalDeclarationInFile(fromAbs, m.RelPath(fromAbs), content, fromLang, word, line); localSym != nil {
+					recvType = inferReceiverTypeInFile(content, effectiveLang, word, line, col, ftypes)
+					if recvType == "" && recvChained && recvName != "" && effectiveLang == "go" {
+						recvType = resolveGoPackageFieldType(fromDir, recvName)
+					}
+
+					// 3. Namespace / module-qualified call (`utils.foo()`, `ws.FindDefinitionAt()`, `mod.helper()`)
+					if recvName != "" && xImports != nil {
+						if nsPath, okNs := xImports.nsTarget[recvName]; okNs {
+							if st, sErr := os.Stat(nsPath); sErr == nil {
+								var nsHits []Symbol
+								if !st.IsDir() {
+									if nc, nok := readFastSmallFile(nsPath, 2*1024*1024); nok {
+										for _, s := range ExtractSymbolsFromContent(nsPath, m.RelPath(nsPath), nc) {
+											if s.Name == word {
+												nsHits = append(nsHits, s)
+											}
+										}
+									}
+								} else if entries, rErr := os.ReadDir(nsPath); rErr == nil {
+									for _, en := range entries {
+										if en.IsDir() || !strings.HasSuffix(en.Name(), ".go") || strings.HasSuffix(en.Name(), "_test.go") {
+											continue
+										}
+										fp := filepath.Join(nsPath, en.Name())
+										if nc, nok := readFastSmallFile(fp, 2*1024*1024); nok {
+											for _, s := range ExtractSymbolsFromContent(fp, m.RelPath(fp), nc) {
+												if s.Name == word && s.Container == "" {
+													nsHits = append(nsHits, s)
+												}
+											}
+										}
+									}
+								}
+								if len(nsHits) > 0 {
+									return dedupSymbols(nsHits), nil
+								}
+							}
+						}
+					}
+
+					// 4. Same-file parameter / local variable / local closure declaration (skip if clicking `obj.method` call)
+					if recvName == "" {
+						if localSym := findLocalDeclarationInFile(fromAbs, m.RelPath(fromAbs), content, effectiveLang, word, line, col, isCall); localSym != nil {
 							return []Symbol{*localSym}, nil
 						}
 					}
@@ -2175,12 +3324,47 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 		}
 	}
 
+	// 5. Direct named import resolution (TS/JS `import { foo as bar } from './mod'`, Python `from mod import foo`)
+	preferredImportFile := ""
+	if recvName == "" && xImports != nil {
+		if targetFile, okImp := xImports.namedFile[word]; okImp {
+			preferredImportFile = targetFile
+			if orig := xImports.namedOrig[word]; orig != "" {
+				lookupWord = orig
+			}
+			if ic, iok := readFastSmallFile(targetFile, 2*1024*1024); iok {
+				var impHits []Symbol
+				for _, s := range ExtractSymbolsFromContent(targetFile, m.RelPath(targetFile), ic) {
+					if s.Name == lookupWord {
+						impHits = append(impHits, s)
+					}
+				}
+				if len(impHits) > 0 {
+					return dedupSymbols(impHits), nil
+				}
+			}
+		}
+	}
+
 	importedFQN := ""
 	if fromImports != nil {
-		importedFQN = fromImports[word]
+		importedFQN = fromImports[lookupWord]
+	}
+	staticOwnerFQN := ""
+	if xImports != nil {
+		staticOwnerFQN = xImports.javaStaticMember[lookupWord]
 	}
 
 	var matches []Symbol
+	// Always scan live unsaved content of `fromAbs` first so newly typed / shifted functions resolve accurately!
+	if fromAbs != "" && fromContent != "" && strings.Contains(fromContent, lookupWord) {
+		for _, s := range ExtractSymbolsFromContent(fromAbs, m.RelPath(fromAbs), fromContent) {
+			if s.Name == lookupWord {
+				matches = append(matches, s)
+			}
+		}
+	}
+
 	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -2191,16 +3375,22 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 			}
 			return nil
 		}
-		if len(matches) >= 120 {
+		if len(matches) >= 600 {
 			return filepath.SkipAll
 		}
+		if fromAbs != "" && fromContent != "" && sameAbsPath(p, fromAbs) {
+			return nil // already scanned live buffer above
+		}
+		if !isCodeSearchableFile(p, effectiveLang) {
+			return nil
+		}
 		content, ok := readSmallTextFile(p, 2*1024*1024)
-		if !ok || !strings.Contains(content, word) {
+		if !ok || !strings.Contains(content, lookupWord) {
 			return nil
 		}
 		syms := ExtractSymbolsFromContent(p, m.RelPath(p), content)
 		for _, s := range syms {
-			if s.Name == word {
+			if s.Name == lookupWord {
 				matches = append(matches, s)
 			}
 		}
@@ -2211,9 +3401,31 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 	if importedFQN != "" {
 		importPathSuffix = strings.ReplaceAll(importedFQN, ".", "/")
 	}
+	staticOwnerSuffix := ""
+	staticOwnerSimple := ""
+	if staticOwnerFQN != "" {
+		staticOwnerSuffix = strings.ReplaceAll(staticOwnerFQN, ".", "/")
+		staticOwnerSimple = simpleTypeName(staticOwnerFQN)
+	}
+	fromFamily := langFamily(effectiveLang)
 
 	score := func(s Symbol) int {
 		sc := symbolKindRank(s.Kind)
+		if isCall && (s.Kind == "function" || s.Kind == "method") {
+			sc += 140
+		}
+		if fromFamily != "" {
+			sLang := DetectLanguage(s.Path)
+			if sLang == "html" && (strings.HasSuffix(strings.ToLower(s.Path), ".vue") || strings.HasSuffix(strings.ToLower(s.Path), ".svelte")) {
+				sLang = "typescript"
+			}
+			if langFamily(sLang) == fromFamily {
+				sc += 300
+			}
+		}
+		if preferredImportFile != "" && sameAbsPath(s.Path, preferredImportFile) {
+			sc += 900
+		}
 		if recvType != "" && s.Container == recvType {
 			if recvType != enclosingType {
 				sc += 650
@@ -2221,14 +3433,20 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 				sc += 450
 			}
 		}
+		if staticOwnerSimple != "" && s.Container == staticOwnerSimple {
+			sc += 700
+		}
 		if fromAbs != "" {
-			if s.Path == fromAbs {
+			if sameAbsPath(s.Path, fromAbs) {
 				sc += 500
-			} else if filepath.Dir(s.Path) == fromDir {
+			} else if sameAbsPath(filepath.Dir(s.Path), fromDir) {
 				sc += 200
 			}
 		}
 		normRel := filepath.ToSlash(s.RelPath)
+		if staticOwnerSuffix != "" && strings.Contains(normRel, staticOwnerSuffix) {
+			sc += 450
+		}
 		if importPathSuffix != "" && strings.Contains(normRel, importPathSuffix) {
 			sc += 450
 		} else if fromPkg != "" {
@@ -2243,8 +3461,18 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 				break
 			}
 		}
+		if xImports != nil {
+			for _, sw := range xImports.javaStaticWild {
+				if strings.Contains(normRel, strings.ReplaceAll(sw, ".", "/")) {
+					sc += 320
+					break
+				}
+			}
+		}
 		return sc
 	}
+
+	matches = dedupSymbols(matches)
 	sort.Slice(matches, func(i, j int) bool {
 		si, sj := score(matches[i]), score(matches[j])
 		if si != sj {
@@ -2255,6 +3483,7 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 		}
 		return matches[i].Line < matches[j].Line
 	})
+
 	if recvType != "" {
 		var recvMatches []Symbol
 		for _, s := range matches {
@@ -2262,8 +3491,36 @@ func (m *Manager) FindDefinitionAt(word, fromPath string, line int) ([]Symbol, e
 				recvMatches = append(recvMatches, s)
 			}
 		}
+		if len(recvMatches) == 0 && len(matches) > 0 {
+			// Check inherited methods declared on supertypes of `recvType` (e.g. `orderService.findById()` on `BaseService`)
+			idx := m.buildWorkspaceTypeIndex()
+			targets := idx.matchTypesByName(recvType, fromPkg, fromImports)
+			superNames := map[string]bool{}
+			for _, td := range targets {
+				for _, sup := range idx.findSupertypes(td) {
+					superNames[sup.Name] = true
+				}
+			}
+			if len(superNames) > 0 {
+				for _, s := range matches {
+					if superNames[s.Container] {
+						recvMatches = append(recvMatches, s)
+					}
+				}
+			}
+		}
 		if len(recvMatches) > 0 {
 			matches = recvMatches
+		}
+	} else if recvName == "" && preferredImportFile == "" && importedFQN == "" && staticOwnerFQN == "" && fromAbs != "" && len(matches) > 1 {
+		var sameFile []Symbol
+		for _, s := range matches {
+			if sameAbsPath(s.Path, fromAbs) && (!isCall || s.Kind == "function" || s.Kind == "method") {
+				sameFile = append(sameFile, s)
+			}
+		}
+		if len(sameFile) > 0 {
+			matches = sameFile
 		}
 	}
 	if matches == nil {
@@ -2637,16 +3894,38 @@ func (m *Manager) FindImplementations(word string) ([]Symbol, error) {
 	return m.FindImplementationsAt(word, "", 0)
 }
 
+func (idx *workspaceTypeIndex) lookupByPath(abs string) []*typeDecl {
+	if types, ok := idx.byPath[abs]; ok && len(types) > 0 {
+		return types
+	}
+	for p, types := range idx.byPath {
+		if sameAbsPath(p, abs) {
+			return types
+		}
+	}
+	return nil
+}
+
 // FindImplementationsAt resolves implementations with optional file+line context so:
 // 1. Interface / abstract class / trait names jump to all direct & transitive implementations + MyBatis XML mappers
 // 2. Interface / abstract methods jump directly to the exact implementing method lines
 // 3. Call sites (`gateway.getById(id)`) resolve receiver type and jump directly to `GatewayImpl.getById`
 func (m *Manager) FindImplementationsAt(word, fromPath string, line int) ([]Symbol, error) {
+	return m.FindImplementationsWithContext(DefinitionQuery{
+		Word:     word,
+		FromPath: fromPath,
+		Line:     line,
+	})
+}
+
+func (m *Manager) FindImplementationsWithContext(req DefinitionQuery) ([]Symbol, error) {
 	root := m.Root()
-	word = strings.TrimSpace(word)
+	word := strings.TrimSpace(req.Word)
 	if root == "" || word == "" {
 		return []Symbol{}, nil
 	}
+	line := req.Line
+	col := req.Column
 
 	idx := m.buildWorkspaceTypeIndex()
 
@@ -2654,15 +3933,21 @@ func (m *Manager) FindImplementationsAt(word, fromPath string, line int) ([]Symb
 	var fromImports map[string]string
 	var fromTypes []*typeDecl
 
-	if strings.TrimSpace(fromPath) != "" {
-		if resolved, err := m.ResolvePath(fromPath); err == nil {
+	if strings.TrimSpace(req.FromPath) != "" {
+		if resolved, err := m.ResolvePath(req.FromPath); err == nil {
 			fromAbs = resolved
 			fromLang = DetectLanguage(fromAbs)
-			if c, ok := readFastSmallFile(fromAbs, 2*1024*1024); ok {
-				fromContent = c
-				fromPkg, fromImports, _ = extractFileImports(c)
+			if req.Content != "" {
+				fromContent = req.Content
+				fromPkg, fromImports, _ = extractFileImports(req.Content)
+				fromTypes = parseFileTypes(fromAbs, m.RelPath(fromAbs), fromLang, req.Content)
+			} else {
+				if c, ok := readFastSmallFile(fromAbs, 2*1024*1024); ok {
+					fromContent = c
+					fromPkg, fromImports, _ = extractFileImports(c)
+				}
+				fromTypes = idx.lookupByPath(fromAbs)
 			}
-			fromTypes = idx.byPath[fromAbs]
 		}
 	}
 
@@ -2694,9 +3979,6 @@ func (m *Manager) FindImplementationsAt(word, fromPath string, line int) ([]Symb
 					if len(impls) > 0 {
 						return impls, nil
 					}
-					// If cursor is on an overriding method of a concrete class, maybe check sibling impls?
-					// No, IntelliJ returns empty if concrete leaf has no subclasses overriding it.
-					// Still fall through only if `td` is NOT concrete leaf? Return empty cleanly for concrete leaf.
 					if td.Kind == "interface" || td.Kind == "abstract_class" || td.Kind == "trait" {
 						return []Symbol{}, nil
 					}
@@ -2706,7 +3988,7 @@ func (m *Manager) FindImplementationsAt(word, fromPath string, line int) ([]Symb
 
 		// 3. Call-site resolution: `standardTrackMilestoneGateway.getById(id)`
 		if fromContent != "" {
-			if recvType := inferReceiverTypeInFile(fromContent, fromLang, word, line, fromTypes); recvType != "" {
+			if recvType := inferReceiverTypeInFile(fromContent, fromLang, word, line, col, fromTypes); recvType != "" {
 				targets := idx.matchTypesByName(recvType, fromPkg, fromImports)
 				for _, td := range targets {
 					impls := idx.findMethodImplementations(td, word)
@@ -2803,7 +4085,7 @@ func (m *Manager) FindFileGutterNav(filePath string) ([]GutterNavItem, error) {
 	}
 
 	idx := m.buildWorkspaceTypeIndex()
-	fileTypes := idx.byPath[abs]
+	fileTypes := idx.lookupByPath(abs)
 	if len(fileTypes) == 0 {
 		return []GutterNavItem{}, nil
 	}

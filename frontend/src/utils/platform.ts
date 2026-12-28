@@ -30,6 +30,31 @@ export function defaultKeymapForPlatform(): string {
 }
 
 /**
+ * Cross-platform file path equality helper: normalizes backslashes to forward slashes,
+ * trims trailing slashes, and compares case-insensitively on Windows or drive-letter paths.
+ */
+export function sameFilePath(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  const na = a.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  const nb = b.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  if (isWindowsPlatform() || /^[a-zA-Z]:\//.test(na) || /^[a-zA-Z]:\//.test(nb)) {
+    return na.toLowerCase() === nb.toLowerCase();
+  }
+  return false;
+}
+
+/**
+ * Authentic platform modifier check for Go-to-Declaration click:
+ * - macOS: Command (metaKey) without Control (preserving macOS Ctrl+Click right-click)
+ * - Windows / Linux: Control (ctrlKey) without Meta
+ */
+export function isJumpModifierEvent(ev: { metaKey: boolean; ctrlKey: boolean }): boolean {
+  return isMacPlatform() ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+}
+
+/**
  * Formats macOS-notation shortcut glyphs (⌘, ⌥, ⇧, ⌃, ⌫, ⏎) into crisp
  * native Windows/Linux keycap labels ("Ctrl+Shift+F", "Alt+Enter") on non-macOS systems.
  */

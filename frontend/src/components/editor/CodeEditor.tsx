@@ -3,7 +3,7 @@ import { initMonaco, monaco, monacoThemeForApp } from '../../editor/monacoSetup'
 import { setSemanticHighlighterOptions } from '../../editor/semanticHighlighter';
 import { analyzeCodeRoleBlocks, hexToRgba, resolveRoleRules } from '../../editor/roleColorizer';
 import { DiagnosticItem, GitBlameLine, GutterNavItem, GutterRunItem, RoleColorRule, SymbolItem } from '../../types';
-import { fmtShortcut, isMacPlatform } from '../../utils/platform';
+import { fmtShortcut, isJumpModifierEvent, isMacPlatform } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
 import { InlineAiOverlay, InlineEditRange } from './InlineAiOverlay';
 
@@ -11,6 +11,30 @@ const MODEL_CACHE_MAX = 40;
 const modelLruOrder: string[] = [];
 let nextEditorInstanceId = 1;
 let activeEditorInstanceId = 0;
+
+function getWordAtOrBefore(
+  model: monaco.editor.ITextModel,
+  pos: monaco.IPosition,
+): monaco.editor.IWordAtPosition | null {
+  const direct = model.getWordAtPosition(pos);
+  if (direct?.word) return direct;
+  if (pos.column > 1) {
+    const prev = model.getWordAtPosition({ lineNumber: pos.lineNumber, column: pos.column - 1 });
+    if (prev?.word && prev.endColumn === pos.column) return prev;
+  }
+  return null;
+}
+
+function isInsideHttpUrl(lineText: string, startCol: number, endCol: number): boolean {
+  const re = /https?:\/\/[^\s"'`<>)}\]]+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(lineText)) !== null) {
+    const uStart = m.index + 1;
+    const uEnd = m.index + m[0].length + 1;
+    if (startCol >= uStart && endCol <= uEnd) return true;
+  }
+  return false;
+}
 
 function toFileUri(cleanPath: string): monaco.Uri {
   const normalized = (cleanPath || '/untitled').replace(/\\/g, '/');
@@ -164,8 +188,8 @@ interface CodeEditorProps {
   onSave: () => void;
   onCursorChange?: (line: number, col: number, selectedText: string) => void;
   onAIAction?: (action: string, selectedText: string) => void;
-  onGoToDefinition?: (word: string, line?: number) => void;
-  onGoToImplementation?: (word: string, line?: number) => void;
+  onGoToDefinition?: (word: string, line?: number, column?: number, content?: string) => void;
+  onGoToImplementation?: (word: string, line?: number, column?: number, content?: string) => void;
   onJumpToSymbols?: (targets: SymbolItem[], title: string) => void;
   onFileStructure?: () => void;
   onNavigateBack?: () => void;
@@ -980,6 +1004,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       cursorBlinking: 'smooth',
       folding: true,
       glyphMargin: true,
+      multiCursorModifier: 'alt',
+      gotoLocation: { multipleDefinitions: 'goto', multipleImplementations: 'goto' },
       padding: { top: 8, bottom: 16 },
     });
     editorRef.current = ed;
@@ -1009,6 +1035,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // Ctrl/Cmd+S save
     ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       callbacksRef.current.onSave();
+    });
+
+    // IntelliJ macOS Cmd+R / Windows Ctrl+R Replace in File (never reload the IDE window!)
+    ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyR, () => {
+      ed.trigger('keyboard', 'editor.action.startFindReplaceAction', null);
     });
 
     // IntelliJ Cmd+D / Ctrl+D Duplicate Line or Selection
@@ -1090,8 +1121,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         const pos = editor.getPosition();
         const model = editor.getModel();
         if (!pos || !model) return;
-        const w = model.getWordAtPosition(pos);
-        if (w?.word) callbacksRef.current.onGoToDefinition?.(w.word, pos.lineNumber);
+        const w = getWordAtOrBefore(model, pos);
+        if (w?.word) callbacksRef.current.onGoToDefinition?.(w.word, pos.lineNumber, w.startColumn, model.getValue());
       },
     });
 
@@ -1106,8 +1137,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         const pos = editor.getPosition();
         const model = editor.getModel();
         if (!pos || !model) return;
-        const w = model.getWordAtPosition(pos);
-        if (w?.word) callbacksRef.current.onGoToImplementation?.(w.word, pos.lineNumber);
+        const w = getWordAtOrBefore(model, pos);
+        if (w?.word) callbacksRef.current.onGoToImplementation?.(w.word, pos.lineNumber, w.startColumn, model.getValue());
       },
     });
 
@@ -1450,6 +1481,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         return;
       }
 
+      if (Date.now() < suppressJumpMouseUpUntil) {
+        return;
+      }
+
       setBlamePopover(null);
       setGutterCtxMenu(null);
       setEditorCtxMenu(null);
@@ -1457,16 +1492,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       setGeneratePopup(null);
       setSurroundPopup(null);
 
-      if ((e.event.metaKey || e.event.ctrlKey) && e.event.leftButton && e.target.position) {
-        const model = ed.getModel();
-        if (!model) return;
-        const w = model.getWordAtPosition(e.target.position);
-        if (w?.word) {
-          if (e.event.altKey) {
-            callbacksRef.current.onGoToImplementation?.(w.word, e.target.position.lineNumber);
-          } else {
-            callbacksRef.current.onGoToDefinition?.(w.word, e.target.position.lineNumber);
-          }
+      if (isJumpModifierEvent(e.event) && e.event.leftButton && e.target.position) {
+        if (triggerJumpAtPosition(e.target.position, e.event.altKey)) {
+          suppressJumpMouseUpUntil = Date.now() + 750;
+          e.event.preventDefault();
+          e.event.stopPropagation();
         }
       }
     });
@@ -1489,38 +1519,111 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         const model = ed.getModel();
         const sel = ed.getSelection();
         const selectedText = sel && model && !sel.isEmpty() ? model.getValueInRange(sel) : '';
-        const w = model ? model.getWordAtPosition(pos) : null;
-        callbacksRef.current.openEditorCodeMenuAt(pos.lineNumber, pos.column, w?.word || '', selectedText, e.event.posx, e.event.posy);
+        const w = model ? getWordAtOrBefore(model, pos) : null;
+        callbacksRef.current.openEditorCodeMenuAt(pos.lineNumber, w?.startColumn || pos.column, w?.word || '', selectedText, e.event.posx, e.event.posy);
       }
     });
 
+    const hostEl = containerRef.current;
+    let lastCmdHoverKey = '';
+    let suppressJumpMouseUpUntil = 0;
+
     const clearCmdHover = () => {
+      lastCmdHoverKey = '';
       if (cmdHoverDecRef.current.length > 0) {
         cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, []);
       }
     };
+
+    const triggerJumpAtPosition = (pos: monaco.IPosition, altKey: boolean): boolean => {
+      const model = ed.getModel();
+      if (!model) return false;
+      const w = getWordAtOrBefore(model, pos);
+      if (!w?.word) return false;
+      const lineText = model.getLineContent(pos.lineNumber);
+      if (isInsideHttpUrl(lineText, w.startColumn, w.endColumn)) return false;
+      setBlamePopover(null);
+      setGutterCtxMenu(null);
+      setEditorCtxMenu(null);
+      setQuickFixPopup(null);
+      setGeneratePopup(null);
+      setSurroundPopup(null);
+      clearCmdHover();
+      if (altKey) {
+        callbacksRef.current.onGoToImplementation?.(w.word, pos.lineNumber, w.startColumn, model.getValue());
+      } else {
+        callbacksRef.current.onGoToDefinition?.(w.word, pos.lineNumber, w.startColumn, model.getValue());
+      }
+      return true;
+    };
+
+    // Capture-phase Cmd+Click (macOS) / Ctrl+Click (Windows/Linux) interceptor:
+    // Runs BEFORE Monaco's internal MouseHandler & built-in tsWorker ClickLink so cursor never snaps back on mouseup!
+    const onCaptureMouseDown = (ev: MouseEvent) => {
+      if (ev.button !== 0 || !isJumpModifierEvent(ev)) return;
+      const targetEl = ev.target as HTMLElement | null;
+      if (
+        targetEl?.closest?.(
+          '.find-widget, .suggest-widget, .parameter-hints-widget, .margin, .line-numbers, .glyph-margin, .scrollbar, .minimap, .monaco-hover'
+        )
+      ) {
+        return;
+      }
+      const target = ed.getTargetAtClientPoint(ev.clientX, ev.clientY);
+      if (
+        !target?.position ||
+        (target.type !== monaco.editor.MouseTargetType.CONTENT_TEXT &&
+          target.type !== monaco.editor.MouseTargetType.CONTENT_EMPTY)
+      ) {
+        return;
+      }
+      if (triggerJumpAtPosition(target.position, ev.altKey)) {
+        suppressJumpMouseUpUntil = Date.now() + 750;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+    const onCaptureMouseUpOrClick = (ev: MouseEvent) => {
+      if (ev.button === 0 && Date.now() < suppressJumpMouseUpUntil) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.type === 'click') {
+          suppressJumpMouseUpUntil = 0;
+        }
+      }
+    };
+    hostEl.addEventListener('mousedown', onCaptureMouseDown, { capture: true });
+    hostEl.addEventListener('mouseup', onCaptureMouseUpOrClick, { capture: true });
+    hostEl.addEventListener('click', onCaptureMouseUpOrClick, { capture: true });
+
     const dMove = ed.onMouseMove((e) => {
       if (
-        (e.event.metaKey || e.event.ctrlKey) &&
-        e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT &&
+        isJumpModifierEvent(e.event) &&
+        (e.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT ||
+          e.target.type === monaco.editor.MouseTargetType.CONTENT_EMPTY) &&
         e.target.position
       ) {
         const model = ed.getModel();
-        const w = model?.getWordAtPosition(e.target.position);
-        if (w?.word) {
+        const w = model ? getWordAtOrBefore(model, e.target.position) : null;
+        if (w?.word && model) {
           const ln = e.target.position.lineNumber;
-          cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, [
-            {
-              range: new monaco.Range(ln, w.startColumn, ln, w.endColumn),
-              options: {
-                inlineClassName: 'mb-cmd-hover-link',
-                hoverMessage: {
-                  value: `\`${w.word}\` — **${fmtShortcut('⌘+Click')}** 跳转定义 · **${fmtShortcut('⌘⌥+Click')}** 跳转实现`,
+          if (!isInsideHttpUrl(model.getLineContent(ln), w.startColumn, w.endColumn)) {
+            const hoverKey = `${ln}:${w.startColumn}:${w.endColumn}`;
+            if (hoverKey === lastCmdHoverKey) return;
+            lastCmdHoverKey = hoverKey;
+            cmdHoverDecRef.current = ed.deltaDecorations(cmdHoverDecRef.current, [
+              {
+                range: new monaco.Range(ln, w.startColumn, ln, w.endColumn),
+                options: {
+                  inlineClassName: 'mb-cmd-hover-link',
+                  hoverMessage: {
+                    value: `\`${w.word}\` — **${fmtShortcut('⌘+Click')}** 跳转定义 · **${fmtShortcut('⌘⌥+Click')}** 跳转实现`,
+                  },
                 },
               },
-            },
-          ]);
-          return;
+            ]);
+            return;
+          }
         }
       }
       clearCmdHover();
@@ -1554,6 +1657,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
     return () => {
       if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+      hostEl.removeEventListener('mousedown', onCaptureMouseDown, { capture: true });
+      hostEl.removeEventListener('mouseup', onCaptureMouseUpOrClick, { capture: true });
+      hostEl.removeEventListener('click', onCaptureMouseUpOrClick, { capture: true });
       window.removeEventListener('keyup', onModKeyUp);
       window.removeEventListener('blur', clearCmdHover);
       if (jumpFlashTimerRef.current) {
@@ -1798,6 +1904,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const smartCol = model ? (model.getLineFirstNonWhitespaceColumn(safeLine) || 1) : 1;
       const targetCol = jumpCol && jumpCol > 0 ? Math.min(Math.max(1, jumpCol), maxCol) : smartCol;
       ed.revealLineInCenter(safeLine, monaco.editor.ScrollType.Smooth);
+      ed.setSelection(new monaco.Selection(safeLine, targetCol, safeLine, targetCol));
       ed.setPosition({ lineNumber: safeLine, column: targetCol });
       ed.focus();
       if (jumpFlashTimerRef.current) {
@@ -2542,10 +2649,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 <span style={{ opacity: 0.65 }}>▸</span>
               </div>
               <div className={subCls}>
-                <div className={`ctx-item${!hasWord ? ' disabled' : ''}`} onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); onGoToDefinition?.(w, ln); }}>
+                <div className={`ctx-item${!hasWord ? ' disabled' : ''}`} onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; const ln = editorCtxMenu.line; const col = editorCtxMenu.col; const live = editorRef.current?.getModel()?.getValue(); setEditorCtxMenu(null); onGoToDefinition?.(w, ln, col, live); }}>
                   <span>Declaration or Usages</span><span className="kbd">{fmtShortcut('⌘B')}</span>
                 </div>
-                <div className={`ctx-item${!hasWord ? ' disabled' : ''}`} onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; const ln = editorCtxMenu.line; setEditorCtxMenu(null); onGoToImplementation?.(w, ln); }}>
+                <div className={`ctx-item${!hasWord ? ' disabled' : ''}`} onClick={() => { if (!hasWord) return; const w = editorCtxMenu.word; const ln = editorCtxMenu.line; const col = editorCtxMenu.col; const live = editorRef.current?.getModel()?.getValue(); setEditorCtxMenu(null); onGoToImplementation?.(w, ln, col, live); }}>
                   <span>Implementation(s)</span><span className="kbd">{fmtShortcut('⌘⌥B')}</span>
                 </div>
                 <div className="ctx-item" onClick={() => { setEditorCtxMenu(null); onFileStructure?.(); }}>

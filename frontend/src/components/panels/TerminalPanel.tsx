@@ -62,13 +62,54 @@ const SingleTerminal: React.FC<SingleTerminalProps> = ({ tab, workspaceRoot, act
     term.loadAddon(fit);
     term.open(hostEl);
 
-    // Ensure Backspace, Delete, Ctrl+C/V/W/U/H are handled directly by XTerm and never swallowed by global shortcuts!
+    // Cross-platform terminal clipboard & shortcut ergonomics:
+    // - macOS: Cmd+C copies selection, Cmd+V pastes, Cmd+K clears terminal
+    // - Windows/Linux: Ctrl+Shift+C / Ctrl+C (when text selected) copies, Ctrl+Shift+V / Ctrl+V pastes
+    // - Ctrl+C with NO selection always sends SIGINT (\x03) to the shell!
     term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== 'keydown') return true;
+      const k = ev.key.toLowerCase();
       if ((ev.ctrlKey || ev.metaKey) && ev.key === '`') {
-        return false; // allow Ctrl+` toggle panel
+        return false; // allow Ctrl/Cmd+` toggle panel
       }
       if (ev.altKey && ev.key === 'F12') {
         return false; // allow Alt+F12 toggle terminal
+      }
+      const isMac = /mac/i.test(navigator.platform || navigator.userAgent) || window.jetlite?.platform === 'darwin';
+      if (isMac && ev.metaKey && !ev.ctrlKey && !ev.altKey) {
+        if (k === 'c' && term.hasSelection()) {
+          navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+          return false;
+        }
+        if (k === 'v') {
+          navigator.clipboard?.readText().then((txt) => {
+            if (txt && wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(JSON.stringify({ type: 'input', data: txt }));
+            }
+          }).catch(() => {});
+          return false;
+        }
+        if (k === 'k') {
+          term.clear();
+          return false;
+        }
+      } else if (!isMac && ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+        if (k === 'c' && (ev.shiftKey || term.hasSelection())) {
+          const sel = term.getSelection();
+          if (sel) {
+            navigator.clipboard?.writeText(sel).catch(() => {});
+            term.clearSelection();
+            return false;
+          }
+        }
+        if (k === 'v') {
+          navigator.clipboard?.readText().then((txt) => {
+            if (txt && wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(JSON.stringify({ type: 'input', data: txt }));
+            }
+          }).catch(() => {});
+          return false;
+        }
       }
       return true;
     });

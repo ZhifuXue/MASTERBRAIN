@@ -15,7 +15,7 @@ import { MenuBar } from './components/MenuBar';
 import { ProjectTreePanel } from './components/panels/ProjectTreePanel';
 import type { SearchEverywhereScope } from './components/modals/SearchModals';
 import { useDialog } from './components/modals/DialogContext';
-import { fmtShortcut, defaultKeymapForPlatform } from './utils/platform';
+import { fmtShortcut, defaultKeymapForPlatform, isMacPlatform, sameFilePath } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
   AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, GutterRunItem, ImportedTheme,
@@ -1109,6 +1109,8 @@ export const App: React.FC = () => {
   };
 
   const [editorScrollFrac, setEditorScrollFrac] = useState(0);
+  const jumpSeqRef = useRef(1);
+  const nextJumpNonce = () => ++jumpSeqRef.current;
 
   const activateExistingTab = (
     existing: OpenTab,
@@ -1121,7 +1123,7 @@ export const App: React.FC = () => {
     if (inSplit) setSplitTabId(existing.id);
     else setActiveTabId(existing.id);
     if (jumpLine || forcePreviewMode || jumpCol) {
-      const nonce = Date.now();
+      const nonce = nextJumpNonce();
       setTabs((prev) =>
         prev.map((t) =>
           t.id === existing.id
@@ -1137,7 +1139,7 @@ export const App: React.FC = () => {
     if (!skipNav && existing.path) pushNavEntry(existing.path, jumpLine, jumpCol);
     setRecentFiles((prev) => [
       { path: existing.path!, relPath: existing.relPath || existing.title, title: existing.title },
-      ...prev.filter((x) => x.path !== existing.path),
+      ...prev.filter((x) => !sameFilePath(x.path, existing.path)),
     ].slice(0, 25));
   };
 
@@ -1156,15 +1158,17 @@ export const App: React.FC = () => {
       const sep = workspaceRoot.includes('\\') ? '\\' : '/';
       candidate = `${workspaceRoot.replace(/[\\/]+$/, '')}${sep}${raw.replace(/^\.[\\/]/, '').replace(/[\\/]+/g, sep)}`;
     }
-    const existingDirect = tabsRef.current.find((t) => t.kind === 'file' && (t.path === candidate || t.path === raw));
+    const existingDirect = tabsRef.current.find(
+      (t) => t.kind === 'file' && (sameFilePath(t.path, candidate) || sameFilePath(t.path, raw)),
+    );
     if (existingDirect) {
       activateExistingTab(existingDirect, inSplit, skipNav, jumpLine, jumpCol, forcePreviewMode);
       return;
     }
     try {
       const fc = await api<any>(`/api/fs/read?path=${encodeURIComponent(candidate)}`);
-      // Secondary deduplication by canonical fc.path (handles relative stack traces, symlinks, & race opens!)
-      const existingCanon = tabsRef.current.find((t) => t.kind === 'file' && t.path === fc.path);
+      // Secondary deduplication by canonical fc.path (handles relative stack traces, symlinks, Windows case & race opens!)
+      const existingCanon = tabsRef.current.find((t) => t.kind === 'file' && sameFilePath(t.path, fc.path));
       if (existingCanon) {
         activateExistingTab(existingCanon, inSplit, skipNav, jumpLine, jumpCol, forcePreviewMode);
         return;
@@ -1186,32 +1190,37 @@ export const App: React.FC = () => {
         lineCount: fc.lineCount || 1,
         jumpLine,
         jumpCol: jumpCol || 0,
-        jumpNonce: jumpLine ? Date.now() : undefined,
+        jumpNonce: jumpLine ? nextJumpNonce() : undefined,
         previewMode: forcePreviewMode || prevCap?.defaultMode || 'editor',
       };
-      setTabs((prev) => (prev.some((x) => x.id === tab.id) ? prev : [...prev, tab]));
+      setTabs((prev) => (prev.some((x) => x.id === tab.id || sameFilePath(x.path, tab.path)) ? prev : [...prev, tab]));
       if (inSplit) setSplitTabId(tab.id);
       else setActiveTabId(tab.id);
       if (!skipNav) pushNavEntry(fc.path, jumpLine, jumpCol);
-      setRecentFiles((prev) => [{ path: fc.path, relPath: fc.relPath || fc.name, title: fc.name }, ...prev.filter((x) => x.path !== fc.path)].slice(0, 25));
+      setRecentFiles((prev) => [{ path: fc.path, relPath: fc.relPath || fc.name, title: fc.name }, ...prev.filter((x) => !sameFilePath(x.path, fc.path))].slice(0, 25));
     } catch (e: any) {
       showToast(`Cannot open file: ${e.message}`);
     }
   };
 
   const handleTreePathRenamed = (oldPath: string, newPath: string, isDir: boolean) => {
-    if (!oldPath || !newPath || oldPath === newPath) return;
+    if (!oldPath || !newPath || sameFilePath(oldPath, newPath)) return;
     const sep = oldPath.includes('\\') ? '\\' : '/';
-    const prefix = oldPath.replace(/[\\/]+$/, '') + sep;
+    const normOldSlash = oldPath.replace(/\\/g, '/').replace(/\/+$/, '');
     const evicted: string[] = [];
     const idMap = new Map<string, string>();
     setTabs((prev) =>
       prev.map((t) => {
         if (t.kind !== 'file' || !t.path) return t;
         let nextPath = '';
-        if (!isDir && t.path === oldPath) {
+        const normTabSlash = t.path.replace(/\\/g, '/');
+        if (!isDir && sameFilePath(t.path, oldPath)) {
           nextPath = newPath;
-        } else if (isDir && (t.path === oldPath || t.path.startsWith(prefix))) {
+        } else if (
+          isDir &&
+          (sameFilePath(t.path, oldPath) ||
+            normTabSlash.toLowerCase().startsWith(`${normOldSlash.toLowerCase()}/`))
+        ) {
           nextPath = newPath.replace(/[\\/]+$/, '') + t.path.slice(oldPath.replace(/[\\/]+$/, '').length);
         }
         if (!nextPath) return t;
@@ -1220,7 +1229,7 @@ export const App: React.FC = () => {
         idMap.set(t.id, nextId);
         const nextTitle = nextPath.split(/[\\/]/).pop() || t.title;
         const wsPrefix = workspaceRoot ? workspaceRoot.replace(/[\\/]+$/, '') + sep : '';
-        const nextRel = wsPrefix && nextPath.startsWith(wsPrefix)
+        const nextRel = wsPrefix && nextPath.toLowerCase().startsWith(wsPrefix.toLowerCase())
           ? nextPath.slice(wsPrefix.length).replace(/\\/g, '/')
           : t.relPath;
         return { ...t, id: nextId, path: nextPath, title: nextTitle, relPath: nextRel };
@@ -1235,9 +1244,13 @@ export const App: React.FC = () => {
 
   const handleTreePathDeleted = (deletedPath: string, isDir: boolean) => {
     if (!deletedPath) return;
-    const sep = deletedPath.includes('\\') ? '\\' : '/';
-    const prefix = deletedPath.replace(/[\\/]+$/, '') + sep;
-    const matches = (p?: string) => Boolean(p && (p === deletedPath || (isDir && p.startsWith(prefix))));
+    const normDelSlash = deletedPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const matches = (p?: string) =>
+      Boolean(
+        p &&
+          (sameFilePath(p, deletedPath) ||
+            (isDir && p.replace(/\\/g, '/').toLowerCase().startsWith(`${normDelSlash}/`))),
+      );
     const removedTabs = tabsRef.current.filter((t) => t.kind === 'file' && matches(t.path));
     if (removedTabs.length === 0) return;
     removedTabs.forEach((t) => {
@@ -1331,21 +1344,46 @@ export const App: React.FC = () => {
   // - If cursor is ON a concrete declaration with no subtypes -> auto-opens Find Usages!
   // - If 1 definition -> jumps directly
   // - If multiple definitions -> opens floating Symbol Picker!
-  const handleGoToDefinition = async (word: string, currentLine?: number, fromOverride?: string) => {
+  const handleGoToDefinition = async (
+    word: string,
+    currentLine?: number,
+    column?: number,
+    contentOverride?: string,
+    fromOverride?: string,
+  ) => {
     if (!word.trim()) return;
     try {
       const from = fromOverride || (activeTab?.kind === 'file' && activeTab.path ? activeTab.path : '');
       const lineParam = currentLine || 0;
-      const defs = await api<SymbolItem[]>(
-        `/api/symbols/definition?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
-      );
+      const colParam = column || 0;
+      const sourceTab = from
+        ? tabsRef.current.find((t) => t.kind === 'file' && sameFilePath(t.path, from))
+        : activeTab;
+      const liveContent = contentOverride !== undefined ? contentOverride : sourceTab?.content;
+      const payload = {
+        word,
+        from,
+        line: lineParam,
+        column: colParam,
+        ...(liveContent !== undefined ? { content: liveContent } : {}),
+      };
+      const defs = await api<SymbolItem[]>('/api/symbols/definition', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
       const isStandingOnDecl = Boolean(
-        from && lineParam > 0 && defs?.some((d) => d.path === from && Math.abs(d.line - lineParam) <= 1),
+        from &&
+          lineParam > 0 &&
+          defs &&
+          defs.length > 0 &&
+          sameFilePath(defs[0].path, from) &&
+          defs[0].line === lineParam,
       );
       if (isStandingOnDecl) {
-        const impls = await api<SymbolItem[]>(
-          `/api/symbols/implementations?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
-        );
+        const impls = await api<SymbolItem[]>('/api/symbols/implementations', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
         if (impls && impls.length === 1) {
           const target = impls[0];
           openFile(target.path, target.line, false, false, undefined, target.column);
@@ -1376,10 +1414,11 @@ export const App: React.FC = () => {
         });
         return;
       }
-      // Fallback: check implementations first, then usages so Cmd+B never dead-ends!
-      const fallbackImpls = await api<SymbolItem[]>(
-        `/api/symbols/implementations?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
-      );
+      // Fallback: check implementations first, then usages so Cmd+Click / Cmd+B never dead-ends!
+      const fallbackImpls = await api<SymbolItem[]>('/api/symbols/implementations', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
       if (fallbackImpls && fallbackImpls.length > 0) {
         handleJumpToSymbols(fallbackImpls, `Choose Implementation of "${word}" (${fallbackImpls.length})`);
         return;
@@ -1397,14 +1436,32 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleGoToImplementation = async (word: string, currentLine?: number, fromOverride?: string) => {
+  const handleGoToImplementation = async (
+    word: string,
+    currentLine?: number,
+    column?: number,
+    contentOverride?: string,
+    fromOverride?: string,
+  ) => {
     if (!word.trim()) return;
     try {
       const from = fromOverride || (activeTab?.kind === 'file' && activeTab.path ? activeTab.path : '');
       const lineParam = currentLine || cursor.line || 0;
-      const impls = await api<SymbolItem[]>(
-        `/api/symbols/implementations?word=${encodeURIComponent(word)}&from=${encodeURIComponent(from)}&line=${lineParam}`,
-      );
+      const colParam = column || 0;
+      const sourceTab = from
+        ? tabsRef.current.find((t) => t.kind === 'file' && sameFilePath(t.path, from))
+        : activeTab;
+      const liveContent = contentOverride !== undefined ? contentOverride : sourceTab?.content;
+      const impls = await api<SymbolItem[]>('/api/symbols/implementations', {
+        method: 'POST',
+        body: JSON.stringify({
+          word,
+          from,
+          line: lineParam,
+          column: colParam,
+          ...(liveContent !== undefined ? { content: liveContent } : {}),
+        }),
+      });
       if (impls && impls.length === 1) {
         const target = impls[0];
         openFile(target.path, target.line, false, false, undefined, target.column);
@@ -1437,7 +1494,7 @@ export const App: React.FC = () => {
       target = sorted.find((d) => d.line > cursor.line) || sorted[0];
     }
     if (target) {
-      const nonce = Date.now();
+      const nonce = nextJumpNonce();
       setTabs((prev) => prev.map((t) => (t.id === activeTab.id ? { ...t, jumpLine: target!.line, jumpNonce: nonce } : t)));
       showToast(`${target.severity.toUpperCase()} L${target.line}: ${target.message}`);
     }
@@ -2870,13 +2927,13 @@ export const App: React.FC = () => {
       case 'nav-forward': navigateForward(); break;
       case 'goto-declaration': {
         const w = wordAtCursor();
-        if (w) handleGoToDefinition(w, cursor.line);
+        if (w) handleGoToDefinition(w, cursor.line, cursor.col, activeTab?.content);
         else showToast('请先将光标置于符号上');
         break;
       }
       case 'goto-implementation': {
         const w = wordAtCursor();
-        if (w) handleGoToImplementation(w, cursor.line);
+        if (w) handleGoToImplementation(w, cursor.line, cursor.col, activeTab?.content);
         else showToast('请先将光标置于接口或类名上');
         break;
       }
@@ -3109,7 +3166,14 @@ export const App: React.FC = () => {
 
   const globalKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
   globalKeyDownRef.current = (e: KeyboardEvent) => {
-    const isMac = /mac/i.test(navigator.platform || navigator.userAgent);
+    const isMac = isMacPlatform();
+    const targetEl = e.target as HTMLElement | null;
+    const inTerminal = Boolean(targetEl?.closest?.('.xterm, [data-testid="terminal-xterm-host"]'));
+    const inPlainInput = Boolean(
+      targetEl &&
+        !targetEl.closest?.('.monaco-editor') &&
+        (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.isContentEditable)
+    );
     if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (tabCtxMenu) { e.preventDefault(); setTabCtxMenu(null); return; }
       if (breadcrumbCtxMenu) { e.preventDefault(); setBreadcrumbCtxMenu(null); return; }
@@ -3157,13 +3221,14 @@ export const App: React.FC = () => {
     }
 
     // JetBrains Switcher: Ctrl+Tab (when Switcher isn't already open — Switcher handles cycling internally when open)
-    if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab' && !showSwitcher) {
+    if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab' && !showSwitcher && !inTerminal) {
       e.preventDefault();
       setShowSwitcher(true);
       return;
     }
 
-    const mod = e.metaKey || e.ctrlKey;
+    // Authentic platform primary modifier: Cmd on macOS (never hijacking Ctrl+E/K/W/T/L!), Ctrl on Windows/Linux
+    const mod = isMac ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey || e.metaKey);
     const k = e.key.toLowerCase();
 
     // IntelliJ Hide All Tool Windows: Shift+Cmd+F12 / Ctrl+Shift+F12
@@ -3174,28 +3239,28 @@ export const App: React.FC = () => {
     }
 
     // IntelliJ Quick Definition: Alt+Space (macOS Option+Space)
-    if (!mod && e.altKey && !e.shiftKey && e.code === 'Space') {
+    if (!mod && e.altKey && !e.shiftKey && e.code === 'Space' && !inTerminal && !inPlainInput) {
       e.preventDefault();
       openQuickDefinition();
       return;
     }
 
-    // IntelliJ Refactor This: Ctrl+T (macOS) or Ctrl+Alt+Shift+T (Windows/Linux)
-    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 't') || (e.ctrlKey && e.altKey && e.shiftKey && k === 't')) {
+    // IntelliJ Refactor This: Ctrl+T (macOS, outside terminal/inputs) or Ctrl+Alt+Shift+T (Windows/Linux)
+    if (((!inTerminal && !inPlainInput) && isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 't') || (e.ctrlKey && e.altKey && e.shiftKey && k === 't')) {
       e.preventDefault();
       setShowRefactorThis(true);
       return;
     }
 
-    // IntelliJ Run Selected: Ctrl+R (macOS) or Shift+F10 (Windows/Linux)
-    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'r') || (!mod && !e.altKey && e.shiftKey && e.key === 'F10')) {
+    // IntelliJ Run Selected: Ctrl+R (macOS, outside terminal/inputs so bash/zsh reverse-i-search works!) or Shift+F10 (Windows/Linux)
+    if (((!inTerminal && !inPlainInput) && isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'r') || (!mod && !e.altKey && e.shiftKey && e.key === 'F10')) {
       e.preventDefault();
       handleAction('run-selected');
       return;
     }
 
-    // IntelliJ Run Current File: Ctrl+Shift+R (macOS) or Ctrl+Shift+F10 (Windows/Linux)
-    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && k === 'r') || (mod && !e.altKey && e.shiftKey && e.key === 'F10')) {
+    // IntelliJ Run Current File: Ctrl+Shift+R (macOS, outside terminal/inputs) or Ctrl+Shift+F10 (Windows/Linux)
+    if (((!inTerminal && !inPlainInput) && isMac && e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && k === 'r') || (mod && !e.altKey && e.shiftKey && e.key === 'F10')) {
       e.preventDefault();
       runCurrentActiveFile();
       return;
@@ -3259,8 +3324,8 @@ export const App: React.FC = () => {
       return;
     }
 
-    // IntelliJ VCS Operations Quick Popup: Ctrl+V (on macOS, where Cmd+V is paste) or Alt+` (all OS)
-    if ((isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'v') || (!mod && e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote'))) {
+    // IntelliJ VCS Operations Quick Popup: Ctrl+V (on macOS outside terminal/inputs) or Alt+` (all OS)
+    if (((!inTerminal && !inPlainInput) && isMac && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && k === 'v') || (!mod && e.altKey && !e.shiftKey && (e.key === '`' || e.code === 'Backquote'))) {
       e.preventDefault();
       setShowVcsPopup(true);
       return;
@@ -5746,8 +5811,8 @@ export const App: React.FC = () => {
                                 });
                               }
                             }}
-                            onGoToDefinition={(w, ln) => handleGoToDefinition(w, ln, splitTab.path)}
-                            onGoToImplementation={(w, ln) => handleGoToImplementation(w, ln, splitTab.path)}
+                            onGoToDefinition={(w, ln, col, content) => handleGoToDefinition(w, ln, col, content, splitTab.path)}
+                            onGoToImplementation={(w, ln, col, content) => handleGoToImplementation(w, ln, col, content, splitTab.path)}
                             onJumpToSymbols={handleJumpToSymbols}
                             onFileStructure={() => setShowFileStructure(true)}
                             onNavigateBack={navigateBack}

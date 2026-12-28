@@ -482,7 +482,11 @@ func (m *Manager) saveState() {
 	if prev, perr := os.ReadFile(primary); perr == nil && len(prev) > 2 {
 		_ = os.WriteFile(backup, prev, 0644)
 	}
-	_ = os.Rename(tmp, primary)
+	if err := os.Rename(tmp, primary); err != nil {
+		_ = os.Remove(tmp)
+		// Windows Defender / concurrent reader lock fallback so settings & session always persist
+		_ = os.WriteFile(primary, data, 0644)
+	}
 }
 
 func DefaultProjectsDir() string {
@@ -880,7 +884,7 @@ func DetectLanguage(path string) string {
 		return "kotlin"
 	case "py", "pyi", "pyw":
 		return "python"
-	case "ts", "tsx":
+	case "ts", "tsx", "mts", "cts":
 		return "typescript"
 	case "js", "jsx", "mjs", "cjs":
 		return "javascript"
@@ -890,15 +894,17 @@ func DetectLanguage(path string) string {
 		return "rust"
 	case "c", "h":
 		return "c"
-	case "cpp", "cc", "cxx", "hpp":
+	case "cpp", "cc", "cxx", "hpp", "hh", "hxx":
 		return "cpp"
 	case "cs":
 		return "csharp"
+	case "scala", "sc":
+		return "scala"
 	case "sql":
 		return "sql"
 	case "xml", "iml", "icls", "svg", "xsd", "wsdl", "launch", "project", "classpath":
 		return "xml"
-	case "html", "htm":
+	case "html", "htm", "vue", "svelte":
 		return "html"
 	case "css":
 		return "css"
@@ -1323,7 +1329,8 @@ func ListSystemDrivesOrHome() []map[string]string {
 	}
 	res = append(res, map[string]string{"name": "Root", "path": string(filepath.Separator)})
 	if fmt.Sprintf("%c", filepath.Separator) == `\` {
-		for _, drv := range []string{"C:\\", "D:\\", "E:\\", "F:\\"} {
+		for ch := 'C'; ch <= 'Z'; ch++ {
+			drv := fmt.Sprintf("%c:\\", ch)
 			if _, err := os.Stat(drv); err == nil {
 				res = append(res, map[string]string{"name": drv, "path": drv})
 			}

@@ -1032,7 +1032,7 @@ func (s *Server) handleFSReveal(w http.ResponseWriter, r *http.Request) {
 		case "darwin":
 			_ = exec.Command("open", "-R", abs).Start()
 		case "windows":
-			_ = exec.Command("explorer", "/select,"+abs).Start()
+			_ = exec.Command("explorer.exe", "/select,", abs).Start()
 		default:
 			target := abs
 			if st, sErr := os.Stat(abs); sErr == nil && !st.IsDir() {
@@ -1137,11 +1137,39 @@ func (s *Server) handleSymbolsOutline(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, syms)
 }
 
+func parseDefinitionQuery(r *http.Request) workspace.DefinitionQuery {
+	q := workspace.DefinitionQuery{
+		Word:     r.URL.Query().Get("word"),
+		FromPath: r.URL.Query().Get("from"),
+	}
+	q.Line, _ = strconv.Atoi(r.URL.Query().Get("line"))
+	q.Column, _ = strconv.Atoi(r.URL.Query().Get("column"))
+	if r.Method == http.MethodPost && r.Body != nil {
+		var body workspace.DefinitionQuery
+		if err := decodeJSON(r, &body); err == nil {
+			if body.Word != "" {
+				q.Word = body.Word
+			}
+			if body.FromPath != "" {
+				q.FromPath = body.FromPath
+			}
+			if body.Line > 0 {
+				q.Line = body.Line
+			}
+			if body.Column > 0 {
+				q.Column = body.Column
+			}
+			if body.Content != "" {
+				q.Content = body.Content
+			}
+		}
+	}
+	return q
+}
+
 func (s *Server) handleSymbolsDefinition(w http.ResponseWriter, r *http.Request) {
-	word := r.URL.Query().Get("word")
-	from := r.URL.Query().Get("from")
-	line, _ := strconv.Atoi(r.URL.Query().Get("line"))
-	syms, err := s.WS.FindDefinitionAt(word, from, line)
+	q := parseDefinitionQuery(r)
+	syms, err := s.WS.FindDefinitionWithContext(q)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return
@@ -1150,10 +1178,8 @@ func (s *Server) handleSymbolsDefinition(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleSymbolsImplementations(w http.ResponseWriter, r *http.Request) {
-	word := r.URL.Query().Get("word")
-	from := r.URL.Query().Get("from")
-	line, _ := strconv.Atoi(r.URL.Query().Get("line"))
-	syms, err := s.WS.FindImplementationsAt(word, from, line)
+	q := parseDefinitionQuery(r)
+	syms, err := s.WS.FindImplementationsWithContext(q)
 	if err != nil {
 		writeError(w, 400, err.Error())
 		return

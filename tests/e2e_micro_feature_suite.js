@@ -2240,6 +2240,155 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
       await pressEscape();
       await sleep(120);
     });
+
+    await step('TC-180', 'macOS Command+Click (metaKey) & Windows/Linux Ctrl+Click Go-to-Declaration on Live Monaco Editor + Cross-Platform Menu Safety', async () => {
+      // 1. Static guard: verify macOS native menu does NOT hijack Cmd+R (role:reload) or Terminal Ctrl+R
+      const mainJsSrc = fs.readFileSync(path.join(__dirname, '..', 'desktop', 'main.js'), 'utf8');
+      assert(
+        !mainJsSrc.includes("{ role: 'reload' }") && !mainJsSrc.includes("accelerator: 'Ctrl+R'"),
+        'Expected desktop/main.js macOS menu to never bind { role: "reload" } (Cmd+R) or accelerator: "Ctrl+R"',
+      );
+
+      // 2. Scaffold TS cross-file + same-file multiline arrow functions AND Python multiline def
+      await apiCall('/api/fs/write', 'POST', {
+        path: path.join(microWS, 'NavTarget.ts'),
+        content: [
+          '// Target module for Cmd+Click Go-to-Declaration',
+          'export const computeInvoiceTotal = async (',
+          '  qty: number,',
+          '  unitPrice: number,',
+          '): Promise<number> => {',
+          '  return qty * unitPrice;',
+          '};',
+          '',
+        ].join('\n'),
+      });
+      await apiCall('/api/fs/write', 'POST', {
+        path: path.join(microWS, 'NavCaller.ts'),
+        content: [
+          "import { computeInvoiceTotal } from './NavTarget';",
+          '',
+          'const localBoost = (',
+          '  base: number,',
+          '): number => {',
+          '  return base + 10;',
+          '};',
+          '',
+          'export async function runBilling() {',
+          '  const a = localBoost(5);',
+          '  return computeInvoiceTotal(a, 100);',
+          '}',
+          '',
+        ].join('\n'),
+      });
+      await apiCall('/api/fs/write', 'POST', {
+        path: path.join(microWS, 'nav_py.py'),
+        content: [
+          'def compute_py_score(',
+          '    base: int,',
+          '    bonus: int = 2,',
+          ') -> int:',
+          '    return base + bonus',
+          '',
+          'def main():',
+          '    return compute_py_score(10)',
+          '',
+        ].join('\n'),
+      });
+
+      await evalInPage(`document.querySelector('[data-testid="project-refresh-btn"]')?.click()`);
+      await waitForSelector('[data-tree-rel="NavCaller.ts"]', 5000);
+      await evalInPage(`document.querySelector('[data-tree-rel="NavCaller.ts"]').click()`);
+      await waitForSelector('[data-testid="editor-tab-item"][data-tab-title="NavCaller.ts"]', 5000);
+      await sleep(300);
+
+      // Helper to dispatch authentic pointer events onto a specific token text rendered inside Monaco .view-lines
+      const dispatchModClickOnToken = async (tokenText, occurrenceIndex, modInit) => {
+        return evalInPage(`(async () => {
+          const lines = Array.from(document.querySelectorAll('.monaco-editor .view-lines .view-line'));
+          const hits = [];
+          for (const ln of lines) {
+            const spans = Array.from(ln.querySelectorAll('span'));
+            for (const sp of spans) {
+              if (sp.children.length === 0 && (sp.textContent || '').includes(${JSON.stringify(tokenText)})) {
+                const txt = sp.textContent || '';
+                const idx = txt.indexOf(${JSON.stringify(tokenText)});
+                if (idx >= 0) {
+                  const range = document.createRange();
+                  const tn = sp.firstChild;
+                  if (tn && tn.nodeType === 3) {
+                    range.setStart(tn, idx);
+                    range.setEnd(tn, idx + ${JSON.stringify(tokenText)}.length);
+                    const rect = range.getBoundingClientRect();
+                    if (rect.width > 0 && rect.height > 0) {
+                      hits.push({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, el: sp });
+                    }
+                  }
+                }
+              }
+            }
+          }
+          hits.sort((a, b) => a.y - b.y || a.x - b.x);
+          const pick = hits[${occurrenceIndex}] || hits[hits.length - 1];
+          if (!pick) return { ok: false, count: hits.length };
+          const opts = Object.assign({ bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: pick.x, clientY: pick.y }, ${JSON.stringify(modInit)});
+          pick.el.dispatchEvent(new MouseEvent('mousemove', opts));
+          await new Promise((r) => setTimeout(r, 30));
+          const hadHoverLink = Boolean(document.querySelector('.mb-cmd-hover-link'));
+          // Re-hit-test live element at (x, y) exactly like an OS mouse click (since adding .mb-cmd-hover-link re-renders the line span!)
+          const liveTarget = document.elementFromPoint(pick.x, pick.y) || pick.el;
+          liveTarget.dispatchEvent(new MouseEvent('mousedown', opts));
+          // Simulate real human hold duration (~60ms) before releasing mouse button to catch any mouseup cursor snap-back!
+          await new Promise((r) => setTimeout(r, 60));
+          const upTarget = document.elementFromPoint(pick.x, pick.y) || liveTarget;
+          upTarget.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, opts, { buttons: 0 })));
+          upTarget.dispatchEvent(new MouseEvent('click', Object.assign({}, opts, { buttons: 0 })));
+          return { ok: true, count: hits.length, hadHoverLink };
+        })()`);
+      };
+
+      try {
+        // 3. Simulate macOS Command+Click (metaKey: true, ctrlKey: false) on SAME-FILE call `localBoost` (2nd occurrence on line 10 -> must jump to line 3 and STAY there!)
+        await evalInPage(`window.__MB_PLATFORM_OVERRIDE__ = 'darwin'; true;`);
+        const sameFileClick = await dispatchModClickOnToken('localBoost', 1, { metaKey: true, ctrlKey: false, altKey: false });
+        assert(sameFileClick.ok && sameFileClick.count >= 2, `Expected to locate localBoost call site in Monaco, got: ${JSON.stringify(sameFileClick)}`);
+        assert(sameFileClick.hadHoverLink, 'Expected macOS Command+Hover to render .mb-cmd-hover-link underline');
+        await sleep(320);
+        const lineAfterSame = await evalInPage(`document.querySelector('[data-testid="status-line-col-pill"]')?.innerText.trim() || ''`);
+        assert(
+          lineAfterSame.startsWith('3:'),
+          `Expected macOS Cmd+Click on same-file localBoost() to jump to declaration L3 and stay after mouseup, got "${lineAfterSame}"`,
+        );
+
+        // 4. Simulate macOS Command+Click (metaKey: true) on CROSS-FILE imported call `computeInvoiceTotal` (2nd occurrence on line 11 -> must open NavTarget.ts L2!)
+        const crossFileClick = await dispatchModClickOnToken('computeInvoiceTotal', 1, { metaKey: true, ctrlKey: false, altKey: false });
+        assert(crossFileClick.ok && crossFileClick.count >= 2, `Expected to locate computeInvoiceTotal call site in Monaco, got: ${JSON.stringify(crossFileClick)}`);
+        await waitForSelector('[data-testid="editor-tab-item"].active[data-tab-title="NavTarget.ts"]', 5000);
+        await sleep(250);
+        const lineAfterCross = await evalInPage(`document.querySelector('[data-testid="status-line-col-pill"]')?.innerText.trim() || ''`);
+        assert(
+          lineAfterCross.startsWith('2:'),
+          `Expected macOS Cmd+Click on cross-file computeInvoiceTotal() to open NavTarget.ts at L2, got "${lineAfterCross}"`,
+        );
+
+        // 5. Simulate Windows/Linux Ctrl+Click (ctrlKey: true, metaKey: false) on Python multiline `def compute_py_score` (line 8 -> line 1!)
+        await evalInPage(`window.__MB_PLATFORM_OVERRIDE__ = 'win32'; true;`);
+        await waitForSelector('[data-tree-rel="nav_py.py"]', 5000);
+        await evalInPage(`document.querySelector('[data-tree-rel="nav_py.py"]').click()`);
+        await waitForSelector('[data-testid="editor-tab-item"].active[data-tab-title="nav_py.py"]', 5000);
+        await sleep(250);
+        const pyClick = await dispatchModClickOnToken('compute_py_score', 1, { metaKey: false, ctrlKey: true, altKey: false });
+        assert(pyClick.ok && pyClick.count >= 2, `Expected to locate Python compute_py_score call site in Monaco, got: ${JSON.stringify(pyClick)}`);
+        await sleep(300);
+        const lineAfterPy = await evalInPage(`document.querySelector('[data-testid="status-line-col-pill"]')?.innerText.trim() || ''`);
+        assert(
+          lineAfterPy.startsWith('1:'),
+          `Expected Windows Ctrl+Click on multiline Python compute_py_score() to jump to L1, got "${lineAfterPy}"`,
+        );
+      } finally {
+        await evalInPage(`delete window.__MB_PLATFORM_OVERRIDE__; true;`);
+      }
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }
