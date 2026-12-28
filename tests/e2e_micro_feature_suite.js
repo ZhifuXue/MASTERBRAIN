@@ -2568,11 +2568,174 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         'Expected portal index.html to replace outdated M1–M4 labels with M1–M6+ / Apple Silicon M 系列',
       );
     });
+
+    // TC-183: IntelliJ 1:1 Every-Line Left Git Blame Annotate Gutter, Subpixel Alignment Across Wrapped Lines & Clean Active-Line Inline Blame
+    await step('TC-183', 'Every-Line Left Git Blame Annotate Gutter, Subpixel Word-Wrap Alignment & Same-Commit Hover', async () => {
+      const blameFile = path.join(microWS, 'BlameAnnotateDemo.java');
+      const runGitMicro = (args, extraEnv = {}) =>
+        execFileSync('git', args, { cwd: microWS, stdio: 'pipe', env: { ...process.env, ...extraEnv } }).toString('utf8');
+
+      // Commit 1 (Alice Dev): long wrapped line 1 + 5 consecutive lines from SAME commit
+      const commit1Lines = [
+        'package com.jd.intl.core.track.infra.aftersale.dataobject.very.long.wrapped.namespace.for.subpixel.alignment.verification.demo;',
+        '',
+        'import java.util.List;',
+        'public class BlameAnnotateDemo {',
+        '    private String customerOrderNo;',
+        '    private String jdOrderNo;',
+      ];
+      fs.writeFileSync(blameFile, commit1Lines.join('\n') + '\n');
+      runGitMicro(['add', 'BlameAnnotateDemo.java']);
+      runGitMicro(
+        ['commit', '-m', 'feat: add BlameAnnotateDemo base fields'],
+        {
+          GIT_AUTHOR_NAME: 'Alice Dev',
+          GIT_AUTHOR_EMAIL: 'alice@mb.dev',
+          GIT_COMMITTER_NAME: 'Alice Dev',
+          GIT_COMMITTER_EMAIL: 'alice@mb.dev',
+          GIT_AUTHOR_DATE: '2025-06-10T10:00:00+08:00',
+          GIT_COMMITTER_DATE: '2025-06-10T10:00:00+08:00',
+        },
+      );
+
+      // Commit 2 (Bob Reviewer): append 4 consecutive lines from a second commit
+      const commit2Lines = [
+        ...commit1Lines,
+        '    private String carrierCode;',
+        '    private String carrierName;',
+        '    private List<String> trackNodes;',
+        '}',
+      ];
+      fs.writeFileSync(blameFile, commit2Lines.join('\n') + '\n');
+      runGitMicro(['add', 'BlameAnnotateDemo.java']);
+      runGitMicro(
+        ['commit', '-m', 'feat: add carrier fields and track nodes'],
+        {
+          GIT_AUTHOR_NAME: 'Bob Reviewer',
+          GIT_AUTHOR_EMAIL: 'bob@mb.dev',
+          GIT_COMMITTER_NAME: 'Bob Reviewer',
+          GIT_COMMITTER_EMAIL: 'bob@mb.dev',
+          GIT_AUTHOR_DATE: '2025-06-12T15:30:00+08:00',
+          GIT_COMMITTER_DATE: '2025-06-12T15:30:00+08:00',
+        },
+      );
+
+      // Open Project tree, refresh, and open BlameAnnotateDemo.java in Monaco
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await waitForSelector('[data-testid="project-refresh-btn"]', 5000);
+      await evalInPage(`document.querySelector('[data-testid="project-refresh-btn"]').click()`);
+      await waitForSelector('[data-tree-rel="BlameAnnotateDemo.java"]', 6000);
+      await evalInPage(`document.querySelector('[data-tree-rel="BlameAnnotateDemo.java"]').click()`);
+      await waitForSelector('[data-testid="editor-tab-item"].active[data-tab-title="BlameAnnotateDemo.java"]', 5000);
+      await sleep(300);
+
+      // Enable full-file Git Blame Annotate
+      const blameAlreadyOn = await evalInPage(`Boolean(document.querySelector('[data-testid="editor-blame-toggle-btn"]')?.classList.contains('active'))`);
+      if (!blameAlreadyOn) {
+        await evalInPage(`document.querySelector('[data-testid="editor-blame-toggle-btn"]')?.click()`);
+      }
+      await waitForSelector('[data-testid="git-blame-gutter-column"]', 6000);
+      await waitForSelector('[data-testid="git-blame-gutter-row"][data-blame-line="10"]', 6000);
+      await sleep(350);
+
+      // 1. Verify EVERY SINGLE LINE 1..10 is annotated with full date + author (NO hidden consecutive rows / NO · dots!)
+      // 2. Verify subpixel alignment (<= 2px) between each left blame row and Monaco's actual line-number element (even after wrapped line 1!)
+      // 3. Verify clean active-line-only inline blame (<= 1 inline blame decoration, zero all-line code spam!)
+      const check = await evalInPage(`(() => {
+        const rows = Array.from(document.querySelectorAll('[data-testid="git-blame-gutter-row"]'));
+        const byLine = {};
+        for (const r of rows) {
+          const ln = Number(r.getAttribute('data-blame-line'));
+          const rect = r.getBoundingClientRect();
+          byLine[ln] = {
+            text: r.innerText.replace(/\\s+/g, ' ').trim(),
+            hash: r.getAttribute('data-blame-hash') || '',
+            top: rect.top,
+            height: rect.height,
+            isCommitStart: r.classList.contains('is-commit-start'),
+          };
+        }
+        const monacoLineTops = {};
+        for (const el of document.querySelectorAll('.monaco-editor .margin-view-overlays .line-numbers')) {
+          const n = parseInt((el.textContent || '').trim(), 10);
+          if (!isNaN(n) && n >= 1) {
+            monacoLineTops[n] = el.getBoundingClientRect().top;
+          }
+        }
+        const drifts = {};
+        for (const ln of [1, 2, 5, 7, 10]) {
+          if (byLine[ln] && typeof monacoLineTops[ln] === 'number') {
+            drifts[ln] = Math.abs(byLine[ln].top - monacoLineTops[ln]);
+          }
+        }
+        const inlineEls = Array.from(document.querySelectorAll('.monaco-editor .git-blame-inline'));
+        return {
+          rowCount: rows.length,
+          byLine,
+          drifts,
+          inlineCount: inlineEls.length,
+          inlineText: inlineEls.map((e) => e.textContent || '').join(' '),
+        };
+      })()`);
+
+      for (let ln = 1; ln <= 6; ln++) {
+        const row = check.byLine[ln];
+        assert(
+          row && row.text.includes('2025-06-10') && row.text.includes('Alice Dev'),
+          `Expected line ${ln} left gutter to show "2025-06-10 Alice Dev" (every line annotated, no hidden repeats), got: ${JSON.stringify(row)}`,
+        );
+      }
+      for (let ln = 7; ln <= 10; ln++) {
+        const row = check.byLine[ln];
+        assert(
+          row && row.text.includes('2025-06-12') && row.text.includes('Bob Reviewer'),
+          `Expected line ${ln} left gutter to show "2025-06-12 Bob Reviewer" (every line annotated), got: ${JSON.stringify(row)}`,
+        );
+      }
+      assert(
+        check.byLine[7]?.isCommitStart === true,
+        `Expected commit boundary separator on line 7, got: ${JSON.stringify(check.byLine[7])}`,
+      );
+      for (const ln of [1, 2, 5, 7, 10]) {
+        assert(
+          typeof check.drifts[ln] === 'number' && check.drifts[ln] <= 2.5,
+          `Expected subpixel alignment (<= 2.5px) for line ${ln} even after wrapped line 1, got drifts=${JSON.stringify(check.drifts)}`,
+        );
+      }
+      assert(
+        check.inlineCount >= 1 && check.inlineCount <= 2 && !check.inlineText.includes('Bob Reviewer'),
+        `Expected clean active-cursor-line-only inline blame (never spamming non-active lines), got count=${check.inlineCount} text=${JSON.stringify(check.inlineText)}`,
+      );
+
+      // 4. Verify hovering line 2 highlights all Commit 1 lines (1..6) via .is-commit-hover and NOT Commit 2 lines (7..10)
+      await evalInPage(`(() => {
+        const r = document.querySelector('[data-testid="git-blame-gutter-row"][data-blame-line="2"]');
+        if (r) r.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      })()`);
+      await sleep(120);
+      const hoverCheck = await evalInPage(`({
+        l1: Boolean(document.querySelector('[data-blame-line="1"]')?.classList.contains('is-commit-hover')),
+        l5: Boolean(document.querySelector('[data-blame-line="5"]')?.classList.contains('is-commit-hover')),
+        l8: Boolean(document.querySelector('[data-blame-line="8"]')?.classList.contains('is-commit-hover')),
+      })`);
+      assert(
+        hoverCheck.l1 && hoverCheck.l5 && !hoverCheck.l8,
+        `Expected hovering Commit 1 row to highlight all Commit 1 lines (1,5) and not Commit 2 (8), got ${JSON.stringify(hoverCheck)}`,
+      );
+
+      // Toggle blame off cleanly
+      await evalInPage(`document.querySelector('[data-testid="editor-blame-toggle-btn"]')?.click()`);
+      await sleep(200);
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }
 }
 
 module.exports = { runMicroSuite };
+
 
 

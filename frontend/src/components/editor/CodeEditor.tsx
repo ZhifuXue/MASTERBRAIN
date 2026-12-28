@@ -372,6 +372,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const [surroundPopup, setSurroundPopup] = useState<{ x: number; y: number } | null>(null);
   const [blameScrollTop, setBlameScrollTop] = useState(0);
   const [blameLineHeight, setBlameLineHeight] = useState(20);
+  const [blameLayoutTick, setBlameLayoutTick] = useState(0);
+  const [activeCursorLine, setActiveCursorLine] = useState(1);
+  const [hoveredBlameHash, setHoveredBlameHash] = useState<string>('');
 
   const toggleLineBreakpoint = (ln: number) => {
     if (!cleanPath || ln < 1) return;
@@ -1428,6 +1431,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     const d1 = ed.onDidChangeModelContent(() => {
       if (isSwitchingModelRef.current) return;
       callbacksRef.current.onChange(ed.getValue());
+      setBlameLayoutTick((n) => n + 1);
     });
 
     const d2 = ed.onDidChangeCursorSelection(() => {
@@ -1436,7 +1440,10 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       const sel = ed.getSelection();
       const model = ed.getModel();
       const txt = sel && model && !sel.isEmpty() ? model.getValueInRange(sel) : '';
-      if (pos) callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, txt);
+      if (pos) {
+        setActiveCursorLine(pos.lineNumber);
+        callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, txt);
+      }
     });
 
     // 1. Clicking ▶ or ↓/↑ glyph icon in Gutter Glyph Margin -> Run Target OR Go to Implementation / Super!
@@ -1637,6 +1644,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
     setBlameLineHeight(ed.getOption(monaco.editor.EditorOption.lineHeight) || 20);
     setBlameScrollTop(ed.getScrollTop());
+    setActiveCursorLine(ed.getPosition()?.lineNumber || 1);
 
     const d4 = ed.onDidScrollChange((ev) => {
       if (ev.scrollTopChanged) {
@@ -1651,6 +1659,17 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
     const dConf = ed.onDidChangeConfiguration(() => {
       setBlameLineHeight(ed.getOption(monaco.editor.EditorOption.lineHeight) || 20);
+      setBlameLayoutTick((n) => n + 1);
+    });
+
+    const dLayout = ed.onDidLayoutChange(() => {
+      setBlameLineHeight(ed.getOption(monaco.editor.EditorOption.lineHeight) || 20);
+      setBlameScrollTop(ed.getScrollTop());
+      setBlameLayoutTick((n) => n + 1);
+    });
+
+    const dHidden = (ed as any).onDidChangeHiddenAreas?.(() => {
+      setBlameLayoutTick((n) => n + 1);
     });
 
     setBlameReady(true);
@@ -1688,6 +1707,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       dLeave.dispose();
       d4.dispose();
       dConf.dispose();
+      dLayout.dispose();
+      dHidden?.dispose?.();
       ed.setModel(null);
       ed.dispose();
       editorRef.current = null;
@@ -1726,8 +1747,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       }
       prevPathRef.current = path;
       setBlameScrollTop(ed.getScrollTop());
+      setBlameLayoutTick((n) => n + 1);
       const pos = ed.getPosition();
-      if (pos) callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, '');
+      if (pos) {
+        setActiveCursorLine(pos.lineNumber);
+        callbacksRef.current.onCursorChange?.(pos.lineNumber, pos.column, '');
+      }
     } finally {
       isSwitchingModelRef.current = false;
     }
@@ -1929,45 +1954,84 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [jumpLine, jumpCol, jumpNonce, path, cleanPath, blameReady]);
 
-  // Inline Git Blame (Annotate) gutter/end-of-line decorations
+  // Authentic IntelliJ Git Blame (Annotate): full every-line left gutter + subtle active-cursor-line inline summary
   const activeBlameRows = blameLines && blameLines.length > 0 ? blameLines : cachedBlame;
+
+  const blameByLine = useMemo(() => {
+    const map = new Map<number, GitBlameLine>();
+    for (const b of activeBlameRows) {
+      map.set(b.line, b);
+    }
+    return map;
+  }, [activeBlameRows]);
+
+  const blameTimeBounds = useMemo(() => {
+    let min = Number.POSITIVE_INFINITY;
+    let max = 0;
+    for (const b of activeBlameRows) {
+      if (!b.uncommitted && b.time > 0) {
+        if (b.time < min) min = b.time;
+        if (b.time > max) max = b.time;
+      }
+    }
+    if (!Number.isFinite(min)) min = max;
+    return { min, max };
+  }, [activeBlameRows]);
 
   useEffect(() => {
     if (showBlame && activeBlameRows.length === 0) {
       loadFullFileBlame();
+    }
+    if (showBlame) {
+      const raf = window.requestAnimationFrame(() => {
+        editorRef.current?.layout();
+        setBlameLayoutTick((n) => n + 1);
+      });
+      return () => window.cancelAnimationFrame(raf);
+    } else {
+      setHoveredBlameHash('');
+      const raf = window.requestAnimationFrame(() => {
+        editorRef.current?.layout();
+      });
+      return () => window.cancelAnimationFrame(raf);
     }
   }, [showBlame, cleanPath]);
 
   useEffect(() => {
     const ed = editorRef.current;
     if (!ed || !blameReady) return;
-    if (!showBlame || !activeBlameRows || activeBlameRows.length === 0) {
+    if (!showBlame || activeBlameRows.length === 0) {
       decorationsRef.current = ed.deltaDecorations(decorationsRef.current, []);
       return;
     }
     const model = ed.getModel();
-    const maxLines = model ? model.getLineCount() : 0;
-    const decs: monaco.editor.IModelDeltaDecoration[] = activeBlameRows
-      .filter((b) => b.line >= 1 && (maxLines === 0 || b.line <= maxLines))
-      .map((b) => {
-        const d = new Date(b.time * 1000);
-        const dateStr = b.dateStr ? b.dateStr.slice(0, 10) : (isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10));
-        const endCol = model ? model.getLineMaxColumn(b.line) : 1;
-        return {
-          range: new monaco.Range(b.line, endCol, b.line, endCol),
-          options: {
-            isWholeLine: false,
-            showIfCollapsed: true,
-            after: {
-              content: `   ${b.hash} · ${b.author} (${dateStr}) · ${b.summary.slice(0, 48)}`,
-              inlineClassName: 'git-blame-inline',
-              cursorStops: monaco.editor.InjectedTextCursorStops.None,
-            },
+    const maxLines = model ? model.getLineCount() : activeBlameRows.length;
+    const targetLine = Math.max(1, Math.min(activeCursorLine || 1, Math.max(1, maxLines)));
+    const b = blameByLine.get(targetLine) || activeBlameRows[0];
+    if (!b || b.line < 1 || (maxLines > 0 && b.line > maxLines)) {
+      decorationsRef.current = ed.deltaDecorations(decorationsRef.current, []);
+      return;
+    }
+    const d = new Date(b.time * 1000);
+    const dateStr = b.dateStr ? b.dateStr.slice(0, 10) : (isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10));
+    const endCol = model ? model.getLineMaxColumn(b.line) : 1;
+    const summaryText = b.summary ? ` · ${b.summary.slice(0, 48)}` : '';
+    const decs: monaco.editor.IModelDeltaDecoration[] = [
+      {
+        range: new monaco.Range(b.line, endCol, b.line, endCol),
+        options: {
+          isWholeLine: false,
+          showIfCollapsed: true,
+          after: {
+            content: `   ${b.author}, ${dateStr || 'local'}${summaryText}`,
+            inlineClassName: 'git-blame-inline',
+            cursorStops: monaco.editor.InjectedTextCursorStops.None,
           },
-        };
-      });
+        },
+      },
+    ];
     decorationsRef.current = ed.deltaDecorations(decorationsRef.current, decs);
-  }, [activeBlameRows, showBlame, blameReady, path]);
+  }, [activeBlameRows, blameByLine, showBlame, blameReady, path, activeCursorLine]);
 
   // IntelliJ-style ↓ (Implementations) & ↑ (Super) clickable glyph-margin icons
   useEffect(() => {
@@ -2133,18 +2197,100 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const gutterMenuRun = gutterCtxMenu ? gutterRunRef.current.get(gutterCtxMenu.line) || null : null;
 
   const blameStripeColor = (hash: string, uncommitted?: boolean) => {
-    if (uncommitted || !hash || hash === 'local') return 'rgba(221, 176, 86, 0.55)';
+    if (uncommitted || !hash || hash === 'local') return 'rgba(221, 176, 86, 0.72)';
     const palette = [
-      'rgba(53, 116, 240, 0.55)',
-      'rgba(88, 201, 138, 0.5)',
-      'rgba(167, 139, 250, 0.5)',
-      'rgba(86, 168, 245, 0.5)',
-      'rgba(217, 141, 78, 0.5)',
+      'rgba(53, 116, 240, 0.78)',
+      'rgba(68, 196, 132, 0.72)',
+      'rgba(167, 139, 250, 0.72)',
+      'rgba(56, 189, 248, 0.72)',
+      'rgba(224, 146, 78, 0.72)',
     ];
     let sum = 0;
     for (let i = 0; i < hash.length; i++) sum = (sum * 31 + hash.charCodeAt(i)) >>> 0;
     return palette[sum % palette.length];
   };
+
+  const blameHeatBg = (b: GitBlameLine) => {
+    if (b.uncommitted || !b.hash || b.hash === 'local') return 'rgba(221, 176, 86, 0.11)';
+    const { min, max } = blameTimeBounds;
+    let ratio = 0.5;
+    if (max > min && b.time > 0) {
+      ratio = Math.max(0, Math.min(1, (b.time - min) / (max - min)));
+    } else {
+      let sum = 0;
+      for (let i = 0; i < b.hash.length; i++) sum = (sum * 31 + b.hash.charCodeAt(i)) >>> 0;
+      ratio = (sum % 4) / 3;
+    }
+    // Authentic IntelliJ Annotate age shading: newer commits richer cool-blue tint, older commits softer subtle tint
+    const alpha = (0.035 + ratio * 0.105).toFixed(3);
+    return `rgba(62, 128, 244, ${alpha})`;
+  };
+
+  // Compute subpixel-exact visible rows for left Annotate gutter using Monaco's live layout engine (handles word-wrap & folding!)
+  const visibleBlameGutterRows = useMemo(() => {
+    if (!showBlame) return [];
+    const ed = editorRef.current;
+    const model = ed?.getModel();
+    const totalLines = model ? model.getLineCount() : activeBlameRows.length;
+    if (totalLines <= 0) return [];
+    const lh = Math.max(14, blameLineHeight || 20);
+    const viewportH = ed?.getLayoutInfo()?.height || containerRef.current?.clientHeight || 900;
+
+    // Collect currently visible (non-folded) model line numbers from Monaco
+    const lineNums: number[] = [];
+    const seen = new Set<number>();
+    const visibleRanges = ed ? ed.getVisibleRanges() : [];
+    if (visibleRanges.length > 0) {
+      for (const rng of visibleRanges) {
+        const s = Math.max(1, rng.startLineNumber - 1);
+        const e = Math.min(totalLines, rng.endLineNumber + 1);
+        for (let ln = s; ln <= e; ln++) {
+          if (!seen.has(ln)) {
+            seen.add(ln);
+            lineNums.push(ln);
+          }
+        }
+      }
+    } else {
+      const limit = Math.min(totalLines, Math.ceil((blameScrollTop + viewportH + 200) / lh));
+      for (let ln = 1; ln <= limit; ln++) lineNums.push(ln);
+    }
+
+    const out: Array<{
+      line: number;
+      blame: GitBlameLine;
+      topPx: number;
+      heightPx: number;
+      isCommitStart: boolean;
+    }> = [];
+
+    for (const ln of lineNums) {
+      const topAbs = ed ? ed.getTopForLineNumber(ln) : 8 + (ln - 1) * lh;
+      if (topAbs < 0) continue;
+      const topPx = topAbs - blameScrollTop;
+      const bottomAbs = ed && typeof (ed as any).getBottomForLineNumber === 'function'
+        ? (ed as any).getBottomForLineNumber(ln)
+        : (ln < totalLines && ed ? ed.getTopForLineNumber(ln + 1) : topAbs + lh);
+      const heightPx = Math.max(lh, bottomAbs > topAbs ? bottomAbs - topAbs : lh);
+      if (topPx + heightPx < -lh || topPx > viewportH + lh) continue;
+
+      const b: GitBlameLine = blameByLine.get(ln) || {
+        line: ln,
+        hash: 'local',
+        fullHash: '',
+        author: '未提交',
+        email: '',
+        time: 0,
+        dateStr: '',
+        summary: '当前编辑尚未提交',
+        uncommitted: true,
+      };
+      const prevBlame = ln > 1 ? blameByLine.get(ln - 1) : undefined;
+      const isCommitStart = ln > 1 && Boolean(prevBlame && prevBlame.hash !== b.hash);
+      out.push({ line: ln, blame: b, topPx, heightPx, isCommitStart });
+    }
+    return out;
+  }, [showBlame, blameReady, blameByLine, activeBlameRows.length, blameScrollTop, blameLineHeight, blameLayoutTick, path]);
 
   const handleContainerContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = e.target as HTMLElement | null;
@@ -2172,11 +2318,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     <div data-role-blocks-count={roleBlocks.length} style={{ width: '100%', height: '100%', position: 'relative', display: 'flex', overflow: 'hidden' }}>
       <style>{`
         ${roleCss}
-        .git-blame-inline { color: var(--text-muted) !important; font-style: italic; opacity: 0.78; font-size: 11px; }
+        .git-blame-inline { color: var(--text-muted) !important; font-style: italic; opacity: 0.72; font-size: 11px; }
         .git-blame-selected-line { background: rgba(53, 116, 240, 0.12) !important; }
         .git-blame-selected-gutter { border-left: 3px solid #3574f0; margin-left: 2px; }
         .git-blame-gutter-col {
-          width: 176px;
+          width: 192px;
           flex-shrink: 0;
           height: 100%;
           overflow: hidden;
@@ -2192,19 +2338,44 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           position: absolute;
           left: 0;
           right: 0;
+          box-sizing: border-box;
           display: flex;
-          align-items: center;
-          gap: 6px;
-          padding: 0 7px 0 8px;
+          align-items: flex-start;
+          gap: 7px;
+          padding: 0 7px 0 7px;
           cursor: pointer;
           white-space: nowrap;
           overflow: hidden;
           border-left: 3px solid transparent;
-          transition: background 0.08s;
+          font-variant-numeric: tabular-nums;
+          transition: background 0.08s ease;
         }
+        .git-blame-gutter-row.is-commit-start {
+          border-top: 1px solid rgba(128, 144, 172, 0.16);
+        }
+        .git-blame-gutter-row.is-commit-hover,
         .git-blame-gutter-row:hover {
-          background: var(--bg-hover);
+          background: rgba(53, 116, 240, 0.22) !important;
           color: var(--text-bright);
+        }
+        .git-blame-gutter-row.is-active-line {
+          color: var(--text-bright);
+        }
+        .git-blame-gutter-date {
+          color: var(--text-muted);
+          flex-shrink: 0;
+          font-size: 10px;
+          letter-spacing: -0.01em;
+        }
+        .git-blame-gutter-row:hover .git-blame-gutter-date,
+        .git-blame-gutter-row.is-commit-hover .git-blame-gutter-date {
+          color: var(--text-secondary);
+        }
+        .git-blame-gutter-author {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          flex: 1;
+          min-width: 0;
         }
         .monaco-editor .margin-view-overlays .line-numbers { cursor: pointer !important; }
         .monaco-editor .margin-view-overlays .line-numbers:hover { color: var(--accent-text) !important; font-weight: 600; }
@@ -2303,11 +2474,18 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         }
       `}</style>
 
-      {/* Authentic IntelliJ Left-Side Git Blame Annotation Gutter Column */}
+      {/* Authentic IntelliJ Left-Side Every-Line Git Blame Annotation Gutter Column */}
       {showBlame && (
         <div
           className="git-blame-gutter-col"
           data-testid="git-blame-gutter-column"
+          onMouseLeave={() => setHoveredBlameHash('')}
+          onWheel={(e) => {
+            const ed = editorRef.current;
+            if (ed && e.deltaY !== 0) {
+              ed.setScrollTop(ed.getScrollTop() + e.deltaY);
+            }
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -2316,49 +2494,52 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             openGutterMenuAt(ln, e.clientX, e.clientY);
           }}
         >
-          {activeBlameRows.map((b, idx) => {
-            const topPx = 8 + (b.line - 1) * blameLineHeight - blameScrollTop;
-            if (topPx < -blameLineHeight || topPx > 1400) return null;
-            const prev = idx > 0 ? activeBlameRows[idx - 1] : null;
-            const sameCommitAsPrev = Boolean(prev && prev.hash === b.hash && prev.line === b.line - 1);
-            const dateShort = b.dateStr
-              ? b.dateStr.slice(2, 10)
-              : (b.time > 0 ? new Date(b.time * 1000).toISOString().slice(2, 10) : 'local');
+          {visibleBlameGutterRows.map(({ line, blame: b, topPx, heightPx, isCommitStart }) => {
+            const dateLabel = b.uncommitted
+              ? '未提交'
+              : (b.dateStr
+                ? b.dateStr.slice(0, 10)
+                : (b.time > 0 ? new Date(b.time * 1000).toISOString().slice(0, 10) : 'local'));
+            const authorLabel = b.uncommitted ? '本地改动' : (b.author || 'unknown');
+            const isCommitHover = Boolean(hoveredBlameHash && b.hash && hoveredBlameHash === b.hash);
+            const isActiveLine = line === activeCursorLine;
             return (
               <div
-                key={`bg-${b.line}`}
-                className="git-blame-gutter-row"
+                key={`bg-${line}`}
+                className={`git-blame-gutter-row${isCommitStart ? ' is-commit-start' : ''}${isCommitHover ? ' is-commit-hover' : ''}${isActiveLine ? ' is-active-line' : ''}`}
                 data-testid="git-blame-gutter-row"
+                data-blame-line={line}
+                data-blame-hash={b.hash || 'local'}
                 style={{
                   top: topPx,
-                  height: blameLineHeight,
+                  height: heightPx,
+                  lineHeight: `${Math.max(14, blameLineHeight)}px`,
                   borderLeftColor: blameStripeColor(b.hash, b.uncommitted),
+                  background: blameHeatBg(b),
                 }}
-                title={`${b.hash} · ${b.author} (${b.dateStr || dateShort})\n${b.summary}`}
+                title={`${b.hash} · ${b.author} (${b.dateStr || dateLabel})\n${b.summary}`}
+                onMouseEnter={() => setHoveredBlameHash(b.hash || '')}
                 onClick={(e) => {
                   e.stopPropagation();
                   const hostH = containerRef.current?.clientHeight || 500;
                   const totalW = (containerRef.current?.parentElement?.clientWidth || 600);
                   const clampedTop = Math.max(8, Math.min(hostH - 165, topPx - 6));
-                  const clampedLeft = Math.max(12, Math.min(184, totalW - 350));
-                  fetchBlameForLine(b.line, clampedTop, clampedLeft);
+                  const clampedLeft = Math.max(12, Math.min(198, totalW - 350));
+                  fetchBlameForLine(line, clampedTop, clampedLeft);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  openGutterMenuAt(b.line, e.clientX, e.clientY);
+                  openGutterMenuAt(line, e.clientX, e.clientY);
                 }}
               >
-                {!sameCommitAsPrev ? (
-                  <>
-                    <span style={{ color: 'var(--text-muted)', flexShrink: 0, fontSize: 10 }}>{dateShort}</span>
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', color: b.uncommitted ? 'var(--yellow)' : 'var(--text-secondary)' }}>
-                      {b.author}
-                    </span>
-                  </>
-                ) : (
-                  <span style={{ color: 'var(--text-muted)', opacity: 0.35 }}>·</span>
-                )}
+                <span className="git-blame-gutter-date">{dateLabel}</span>
+                <span
+                  className="git-blame-gutter-author"
+                  style={{ color: b.uncommitted ? 'var(--yellow)' : undefined }}
+                >
+                  {authorLabel}
+                </span>
               </div>
             );
           })}
@@ -2406,7 +2587,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
                 const totalW = containerRef.current?.parentElement?.clientWidth || 600;
                 const rawTop = ed ? ed.getTopForLineNumber(ln) - ed.getScrollTop() : 40;
                 const clampedTop = Math.max(8, Math.min(hostH - 165, rawTop - 6));
-                const preferredLeft = (showBlame ? 176 : 0) + Math.max(54, (layout?.contentLeft || 60) + 6);
+                const preferredLeft = (showBlame ? 192 : 0) + Math.max(54, (layout?.contentLeft || 60) + 6);
                 const leftPx = Math.max(12, Math.min(preferredLeft, totalW - 350));
                 fetchBlameForLine(ln, clampedTop, leftPx);
               }}
