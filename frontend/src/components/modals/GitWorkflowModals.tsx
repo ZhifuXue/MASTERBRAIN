@@ -1,10 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Copy, Download, FileCode2, FileDiff, GitBranch, GitMerge, Globe,
-  Plus, RefreshCw, Save, Trash2, Upload, X,
+  Plus, RefreshCw, Save, Terminal, Trash2, Upload, X,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import { GitCommitFile, GitCommitInfo, GitOpResult } from '../../types';
+import { GitCommitFile, GitCommitInfo, GitOpResult, GitRepoSummary } from '../../types';
 import { MonacoDiffView } from '../editor/CodeEditor';
 
 interface RemoteInfo {
@@ -806,6 +806,761 @@ export const GitBranchOpModal: React.FC<GitBranchOpModalProps> = ({
               <Download size={12} style={{ display: 'none' }} />
               {op === 'merge' ? 'Merge' : 'Rebase'}
             </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ==================== 5. INTELLIJ PULL CHANGES MODAL (BRANCH + STRATEGY + MODIFY OPTIONS) ==================== */
+interface GitPullBranchItem {
+  name: string;
+  fullName?: string;
+  remote?: boolean;
+  isRemote?: boolean;
+  current?: boolean;
+  upstream?: string;
+  subject?: string;
+  relDate?: string;
+  date?: string;
+}
+
+const isRemoteBranchItem = (b: GitPullBranchItem): boolean =>
+  Boolean(b.remote || b.isRemote || b.fullName?.startsWith('refs/remotes/'));
+
+export interface GitPullCompleteMeta {
+  repoRoot: string;
+  repoName: string;
+  currentBranch: string;
+  remote: string;
+  branch: string;
+  strategy: 'merge' | 'rebase' | 'ff-only';
+}
+
+interface GitPullModalProps {
+  open: boolean;
+  repoRoot?: string;
+  repos?: GitRepoSummary[];
+  currentBranch?: string;
+  currentUpstream?: string;
+  onClose: () => void;
+  onBeforeGitMutate?: () => Promise<void>;
+  onAfterWorkingTreeChanged?: () => Promise<void>;
+  onRefreshGit: () => Promise<void> | void;
+  onOpenConflictResolver: (relPath?: string) => void;
+  onCommandLogged?: (entry: { repoRoot: string; command: string; output: string; ok: boolean }) => void;
+  onPullComplete?: (res: GitOpResult, meta: GitPullCompleteMeta) => void;
+  onOpenGitConsole?: () => void;
+}
+
+export const GitPullModal: React.FC<GitPullModalProps> = ({
+  open,
+  repoRoot = '',
+  repos = [],
+  currentBranch = '',
+  currentUpstream = '',
+  onClose,
+  onBeforeGitMutate,
+  onAfterWorkingTreeChanged,
+  onRefreshGit,
+  onOpenConflictResolver,
+  onCommandLogged,
+  onPullComplete,
+  onOpenGitConsole,
+}) => {
+  const [selectedRepo, setSelectedRepo] = useState(repoRoot || repos[0]?.root || '');
+  const [remotes, setRemotes] = useState<RemoteInfo[]>([]);
+  const [allBranches, setAllBranches] = useState<GitPullBranchItem[]>([]);
+  const [remote, setRemote] = useState('');
+  const [branch, setBranch] = useState('');
+  const [customBranchMode, setCustomBranchMode] = useState(false);
+  const [strategy, setStrategy] = useState<'merge' | 'rebase' | 'ff-only'>('merge');
+
+  // IntelliJ "Modify options" flags
+  const [autostash, setAutostash] = useState(false);
+  const [prune, setPrune] = useState(false);
+  const [noCommit, setNoCommit] = useState(false);
+  const [noFF, setNoFF] = useState(false);
+  const [squash, setSquash] = useState(false);
+  const [tags, setTags] = useState(false);
+  const [allowUnrelated, setAllowUnrelated] = useState(false);
+  const [noVerify, setNoVerify] = useState(false);
+  const [strategyOption, setStrategyOption] = useState<'' | 'ours' | 'theirs'>('');
+
+  const [loading, setLoading] = useState(false);
+  const [fetching, setFetching] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setSelectedRepo(repoRoot || repos[0]?.root || '');
+    setErrMsg('');
+    setCustomBranchMode(false);
+  }, [open, repoRoot]);
+
+  const activeRepoMeta = useMemo(() => {
+    return repos.find((r) => r.root === selectedRepo) || null;
+  }, [repos, selectedRepo]);
+
+  const effectiveLocalBranch = useMemo(() => {
+    const cur = allBranches.find((b) => b.current && !isRemoteBranchItem(b));
+    return cur?.name || activeRepoMeta?.branch || currentBranch || 'HEAD';
+  }, [allBranches, activeRepoMeta, currentBranch]);
+
+  const effectiveUpstream = useMemo(() => {
+    const cur = allBranches.find((b) => b.current && !isRemoteBranchItem(b));
+    return cur?.upstream || currentUpstream || '';
+  }, [allBranches, currentUpstream]);
+
+  const loadRepoRefs = async (targetRepo: string, preserveSelection = false) => {
+    setLoading(true);
+    setErrMsg('');
+    try {
+      const qs = targetRepo ? `?repo=${encodeURIComponent(targetRepo)}` : '';
+      const [remList, brList] = await Promise.all([
+        api<RemoteInfo[]>(`/api/git/remotes${qs}`).catch(() => []),
+        api<GitPullBranchItem[]>(`/api/git/branches${qs}`).catch(() => []),
+      ]);
+      const rems = remList || [];
+      const brs = brList || [];
+      setRemotes(rems);
+      setAllBranches(brs);
+
+      const curLocal = brs.find((b) => b.current && !isRemoteBranchItem(b));
+      const up = curLocal?.upstream || currentUpstream || '';
+      const upParts = up.includes('/') ? [up.slice(0, up.indexOf('/')), up.slice(up.indexOf('/') + 1)] : ['', ''];
+
+      let nextRemote = preserveSelection && remote && rems.some((r) => r.name === remote) ? remote : '';
+      if (!nextRemote) {
+        if (upParts[0] && rems.some((r) => r.name === upParts[0])) nextRemote = upParts[0];
+        else if (rems.some((r) => r.name === 'origin')) nextRemote = 'origin';
+        else if (rems.length > 0) nextRemote = rems[0].name;
+      }
+      setRemote(nextRemote);
+
+      const matchingRemBranches = brs
+        .filter((b) => isRemoteBranchItem(b) && (!nextRemote || b.name.startsWith(`${nextRemote}/`)))
+        .map((b) => ({
+          ...b,
+          shortName: nextRemote && b.name.startsWith(`${nextRemote}/`) ? b.name.slice(nextRemote.length + 1) : b.name,
+        }))
+        .filter((b) => b.shortName && b.shortName !== 'HEAD' && !b.shortName.includes(' -> '));
+
+      if (!preserveSelection || !branch || !matchingRemBranches.some((b) => b.shortName === branch)) {
+        if (upParts[1] && matchingRemBranches.some((b) => b.shortName === upParts[1])) {
+          setBranch(upParts[1]);
+        } else if (curLocal?.name && matchingRemBranches.some((b) => b.shortName === curLocal.name)) {
+          setBranch(curLocal.name);
+        } else if (matchingRemBranches.length > 0) {
+          setBranch(matchingRemBranches[0].shortName);
+        } else {
+          setBranch(upParts[1] || curLocal?.name || '');
+        }
+      }
+    } catch (e: any) {
+      setErrMsg(e?.message || String(e));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    loadRepoRefs(selectedRepo, false);
+  }, [open, selectedRepo]);
+
+  const remoteBranches = useMemo(() => {
+    return allBranches
+      .filter((b) => {
+        if (!isRemoteBranchItem(b)) return false;
+        if (remote) return b.name.startsWith(`${remote}/`);
+        return true;
+      })
+      .map((b) => {
+        const shortName = remote && b.name.startsWith(`${remote}/`) ? b.name.slice(remote.length + 1) : b.name;
+        return { ...b, shortName };
+      })
+      .filter((b) => b.shortName && b.shortName !== 'HEAD' && !b.shortName.includes(' -> '));
+  }, [allBranches, remote]);
+
+  const handleRemoteChange = (nextRem: string) => {
+    setRemote(nextRem);
+    const list = allBranches
+      .filter((b) => isRemoteBranchItem(b) && b.name.startsWith(`${nextRem}/`))
+      .map((b) => b.name.slice(nextRem.length + 1))
+      .filter((n) => n && n !== 'HEAD' && !n.includes(' -> '));
+    if (list.length > 0 && !list.includes(branch)) {
+      const preferred = list.includes(effectiveLocalBranch) ? effectiveLocalBranch : list[0];
+      setBranch(preferred);
+    }
+  };
+
+  const handleQuickFetch = async () => {
+    setFetching(true);
+    setErrMsg('');
+    try {
+      const res = await api<GitOpResult>('/api/git/smart-op', {
+        method: 'POST',
+        body: JSON.stringify({ op: 'fetch', repo: selectedRepo }),
+      });
+      onCommandLogged?.({
+        repoRoot: selectedRepo,
+        command: res.command || 'git fetch --all --prune',
+        output: res.output || res.summary || '',
+        ok: Boolean(res.ok),
+      });
+      if (!res.ok) {
+        setErrMsg(res.summary || res.errorMessage || 'Fetch failed');
+      }
+      await loadRepoRefs(selectedRepo, true);
+    } catch (e: any) {
+      setErrMsg(e?.message || String(e));
+    } finally {
+      setFetching(false);
+    }
+  };
+
+  const effectiveNoCommit = strategy !== 'rebase' && noCommit;
+  const effectiveNoFF = strategy === 'merge' && noFF && !squash;
+  const effectiveSquash = strategy === 'merge' && squash;
+  const effectiveAllowUnrelated = strategy !== 'rebase' && allowUnrelated;
+  const effectiveNoVerify = strategy !== 'rebase' && noVerify;
+  const effectiveStrategyOpt = strategy === 'merge' ? strategyOption : '';
+
+  const cmdPreview = useMemo(() => {
+    const parts: string[] = ['git', 'pull'];
+    if (strategy === 'rebase') parts.push('--rebase');
+    else if (strategy === 'ff-only') parts.push('--ff-only');
+    else parts.push('--no-rebase');
+    if (autostash) parts.push('--autostash');
+    if (prune) parts.push('--prune');
+    if (tags) parts.push('--tags');
+    if (effectiveNoCommit) parts.push('--no-commit');
+    if (effectiveNoFF) parts.push('--no-ff');
+    if (effectiveSquash) parts.push('--squash');
+    if (effectiveAllowUnrelated) parts.push('--allow-unrelated-histories');
+    if (effectiveNoVerify) parts.push('--no-verify');
+    if (effectiveStrategyOpt) parts.push('-X', effectiveStrategyOpt);
+    const cleanRem = remote.trim();
+    const cleanBr = branch.trim();
+    if (cleanRem) {
+      parts.push(cleanRem);
+      if (cleanBr) parts.push(cleanBr);
+    } else if (cleanBr) {
+      parts.push('origin', cleanBr);
+    }
+    return parts.join(' ');
+  }, [
+    strategy, autostash, prune, tags, effectiveNoCommit, effectiveNoFF,
+    effectiveSquash, effectiveAllowUnrelated, effectiveNoVerify, effectiveStrategyOpt,
+    remote, branch,
+  ]);
+
+  const activeFlagCount = [
+    autostash, prune, tags, effectiveNoCommit, effectiveNoFF,
+    effectiveSquash, effectiveAllowUnrelated, effectiveNoVerify, Boolean(effectiveStrategyOpt),
+  ].filter(Boolean).length;
+
+  const resetOptions = () => {
+    setAutostash(false);
+    setPrune(false);
+    setNoCommit(false);
+    setNoFF(false);
+    setSquash(false);
+    setTags(false);
+    setAllowUnrelated(false);
+    setNoVerify(false);
+    setStrategyOption('');
+  };
+
+  const handleSubmit = async () => {
+    if (busy) return;
+    setBusy(true);
+    setErrMsg('');
+    try {
+      await onBeforeGitMutate?.();
+      const res = await api<GitOpResult>('/api/git/pull', {
+        method: 'POST',
+        body: JSON.stringify({
+          repo: selectedRepo,
+          remote: remote.trim(),
+          branch: branch.trim(),
+          strategy,
+          autostash,
+          prune,
+          tags,
+          noCommit: effectiveNoCommit,
+          noFF: effectiveNoFF,
+          squash: effectiveSquash,
+          allowUnrelatedHistories: effectiveAllowUnrelated,
+          noVerify: effectiveNoVerify,
+          strategyOption: effectiveStrategyOpt,
+        }),
+      });
+      await onAfterWorkingTreeChanged?.();
+      await onRefreshGit();
+
+      const repoName = activeRepoMeta?.name || (selectedRepo ? selectedRepo.split(/[\\/]/).pop() || 'repo' : 'repo');
+      onCommandLogged?.({
+        repoRoot: selectedRepo,
+        command: res.command || cmdPreview,
+        output: res.output || res.errorMessage || '',
+        ok: Boolean(res.ok),
+      });
+
+      const meta: GitPullCompleteMeta = {
+        repoRoot: selectedRepo,
+        repoName,
+        currentBranch: effectiveLocalBranch,
+        remote: remote.trim() || 'origin',
+        branch: branch.trim() || effectiveLocalBranch,
+        strategy,
+      };
+
+      if (res.ok) {
+        onClose();
+        onPullComplete?.(res, meta);
+      } else if (res.hasConflicts) {
+        onClose();
+        onPullComplete?.(res, meta);
+        onOpenConflictResolver(res.conflictList?.[0]);
+      } else {
+        setErrMsg(res.summary || res.errorMessage || 'Git pull failed');
+      }
+    } catch (e: any) {
+      setErrMsg(e?.message || String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleSubmit();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, busy, selectedRepo, remote, branch, strategy, autostash, prune, tags, noCommit, noFF, squash, allowUnrelated, noVerify, strategyOption]);
+
+  if (!open) return null;
+
+  const isRebase = strategy === 'rebase';
+  const isFFOnly = strategy === 'ff-only';
+
+  const optionItems: Array<{
+    id: string;
+    testId: string;
+    flag: string;
+    desc: string;
+    checked: boolean;
+    disabled: boolean;
+    onChange: (v: boolean) => void;
+  }> = [
+    {
+      id: 'autostash',
+      testId: 'git-pull-opt-autostash',
+      flag: '--autostash',
+      desc: '拉取前自动暂存本地改动，完成后自动恢复',
+      checked: autostash,
+      disabled: false,
+      onChange: setAutostash,
+    },
+    {
+      id: 'prune',
+      testId: 'git-pull-opt-prune',
+      flag: '--prune',
+      desc: '清理远端已删除的过时追踪分支',
+      checked: prune,
+      disabled: false,
+      onChange: setPrune,
+    },
+    {
+      id: 'no-commit',
+      testId: 'git-pull-opt-no-commit',
+      flag: '--no-commit',
+      desc: '拉取并合并到工作区，但不自动生成提交',
+      checked: effectiveNoCommit,
+      disabled: isRebase,
+      onChange: setNoCommit,
+    },
+    {
+      id: 'no-ff',
+      testId: 'git-pull-opt-no-ff',
+      flag: '--no-ff',
+      desc: '即使可快进也始终生成 Merge Commit',
+      checked: effectiveNoFF,
+      disabled: isRebase || isFFOnly || squash,
+      onChange: setNoFF,
+    },
+    {
+      id: 'squash',
+      testId: 'git-pull-opt-squash',
+      flag: '--squash',
+      desc: '将远端改动压缩为单次暂存修改（不提交）',
+      checked: effectiveSquash,
+      disabled: isRebase || isFFOnly,
+      onChange: (v) => {
+        setSquash(v);
+        if (v) setNoFF(false);
+      },
+    },
+    {
+      id: 'tags',
+      testId: 'git-pull-opt-tags',
+      flag: '--tags',
+      desc: '同步拉取远端仓库的所有标签 (Tags)',
+      checked: tags,
+      disabled: false,
+      onChange: setTags,
+    },
+    {
+      id: 'unrelated',
+      testId: 'git-pull-opt-unrelated',
+      flag: '--allow-unrelated-histories',
+      desc: '允许合并无共同祖先的两个分支历史',
+      checked: effectiveAllowUnrelated,
+      disabled: isRebase,
+      onChange: setAllowUnrelated,
+    },
+    {
+      id: 'no-verify',
+      testId: 'git-pull-opt-no-verify',
+      flag: '--no-verify',
+      desc: '跳过 pre-merge-commit / commit-msg 钩子',
+      checked: effectiveNoVerify,
+      disabled: isRebase,
+      onChange: setNoVerify,
+    },
+  ];
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-box"
+        data-testid="git-pull-modal"
+        style={{ width: 600, maxWidth: '94vw' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Download size={14} color="var(--accent-text)" />
+            <span style={{ fontWeight: 600, fontSize: 13 }}>Pull Changes</span>
+            <span className="pill pill-blue" style={{ fontSize: 10.5 }}>
+              into {effectiveLocalBranch}
+            </span>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={onClose} title="Close (Esc)">
+            <X size={14} />
+          </button>
+        </div>
+
+        <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 13 }}>
+          {/* Multi-repo selector */}
+          {repos.length > 1 && (
+            <div style={{ display: 'grid', gridTemplateColumns: '88px 1fr', alignItems: 'center', gap: 10 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>Repository</label>
+              <select
+                className="select"
+                data-testid="git-pull-repo-select"
+                value={selectedRepo}
+                onChange={(e) => setSelectedRepo(e.target.value)}
+              >
+                {repos.map((r) => (
+                  <option key={r.root} value={r.root}>
+                    {r.relPath === '.' ? r.name : r.relPath} ({r.branch})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Remote selector + Quick Fetch */}
+          <div style={{ display: 'grid', gridTemplateColumns: '88px 1fr auto', alignItems: 'center', gap: 8 }}>
+            <label style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>Remote</label>
+            <select
+              className="select"
+              data-testid="git-pull-remote-select"
+              value={remote}
+              disabled={loading}
+              onChange={(e) => handleRemoteChange(e.target.value)}
+            >
+              {remotes.length === 0 && <option value="">(无已配置 Remote)</option>}
+              {remotes.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.name} — {r.fetchUrl}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm"
+              data-testid="git-pull-fetch-btn"
+              disabled={fetching || loading || remotes.length === 0}
+              onClick={handleQuickFetch}
+              title="从远端同步最新分支列表 (git fetch --all --prune)"
+            >
+              <RefreshCw size={12} className={fetching ? 'spin' : ''} />
+              Fetch
+            </button>
+          </div>
+
+          {/* Branch selector + Custom input toggle */}
+          <div style={{ display: 'grid', gridTemplateColumns: '88px 1fr auto', alignItems: 'center', gap: 8 }}>
+            <label style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>
+              {isRebase ? 'Rebase onto' : 'Branch'}
+            </label>
+            {customBranchMode || remoteBranches.length === 0 ? (
+              <input
+                className="input mono"
+                data-testid="git-pull-custom-branch-input"
+                placeholder={effectiveUpstream ? effectiveUpstream.replace(/^[^/]+\//, '') : '输入远端分支名（留空则拉取默认上游）'}
+                value={branch}
+                onChange={(e) => setBranch(e.target.value)}
+              />
+            ) : (
+              <select
+                className="select mono"
+                data-testid="git-pull-branch-select"
+                value={branch}
+                disabled={loading}
+                onChange={(e) => setBranch(e.target.value)}
+              >
+                {remoteBranches.map((b) => (
+                  <option key={b.name} value={b.shortName}>
+                    {b.name}{b.subject ? `  ·  ${b.subject.slice(0, 44)}` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            {remoteBranches.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ fontSize: 11, color: 'var(--text-secondary)' }}
+                onClick={() => setCustomBranchMode((v) => !v)}
+                title={customBranchMode ? '切换回远端分支下拉列表' : '手动输入未 fetch 的远端分支名'}
+              >
+                {customBranchMode ? '选列表' : '手动输入'}
+              </button>
+            )}
+          </div>
+
+          {/* Integration Strategy (Merge / Rebase / Fast-Forward Only) */}
+          <div style={{ display: 'grid', gridTemplateColumns: '88px 1fr', alignItems: 'center', gap: 8 }}>
+            <label style={{ fontSize: 12, color: 'var(--text-secondary)', fontWeight: 500 }}>Strategy</label>
+            <div className="segmented" style={{ width: 'fit-content' }}>
+              <button
+                type="button"
+                data-testid="git-pull-strategy-merge"
+                className={`seg-btn ${strategy === 'merge' ? 'active' : ''}`}
+                onClick={() => setStrategy('merge')}
+              >
+                <GitMerge size={12} /> Merge
+              </button>
+              <button
+                type="button"
+                data-testid="git-pull-strategy-rebase"
+                className={`seg-btn ${strategy === 'rebase' ? 'active' : ''}`}
+                onClick={() => setStrategy('rebase')}
+              >
+                <GitBranch size={12} /> Rebase (--rebase)
+              </button>
+              <button
+                type="button"
+                data-testid="git-pull-strategy-ff-only"
+                className={`seg-btn ${strategy === 'ff-only' ? 'active' : ''}`}
+                onClick={() => setStrategy('ff-only')}
+              >
+                Fast-Forward Only
+              </button>
+            </div>
+          </div>
+
+          {/* IntelliJ "Modify options" panel */}
+          <div
+            data-testid="git-pull-options-panel"
+            style={{
+              border: '1px solid var(--border)',
+              borderRadius: 8,
+              background: 'var(--bg-panel-alt)',
+              padding: '10px 12px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-primary)' }}>Modify options</span>
+                {activeFlagCount > 0 && (
+                  <span className="pill pill-blue" style={{ fontSize: 10 }}>{activeFlagCount} selected</span>
+                )}
+              </div>
+              {activeFlagCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ fontSize: 11, padding: '1px 6px', height: 20 }}
+                  onClick={resetOptions}
+                >
+                  重置选项
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '7px 14px' }}>
+              {optionItems.map((item) => (
+                <label
+                  key={item.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 7,
+                    cursor: item.disabled ? 'not-allowed' : 'pointer',
+                    opacity: item.disabled ? 0.45 : 1,
+                    fontSize: 11.5,
+                  }}
+                  title={item.disabled ? `当前 ${strategy} 模式不适用 ${item.flag}` : item.desc}
+                >
+                  <input
+                    type="checkbox"
+                    data-testid={item.testId}
+                    checked={item.checked}
+                    disabled={item.disabled}
+                    onChange={(e) => item.onChange(e.target.checked)}
+                    style={{ marginTop: 2, accentColor: 'var(--accent)' }}
+                  />
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+                    <code className="mono" style={{ fontSize: 11, color: 'var(--text-bright)' }}>{item.flag}</code>
+                    <span style={{ fontSize: 10.5, color: 'var(--text-muted)', lineHeight: 1.3 }}>{item.desc}</span>
+                  </div>
+                </label>
+              ))}
+            </div>
+
+            {/* Conflict Strategy (-X ours / theirs) */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+              <span style={{ fontSize: 11, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                冲突策略 <code className="mono">(-X)</code>
+              </span>
+              <select
+                className="select"
+                data-testid="git-pull-strategy-opt-select"
+                style={{ maxWidth: 260, height: 25, fontSize: 11.5 }}
+                value={effectiveStrategyOpt}
+                disabled={isRebase || isFFOnly}
+                onChange={(e) => setStrategyOption(e.target.value as '' | 'ours' | 'theirs')}
+              >
+                <option value="">默认（冲突时打开三路合并器）</option>
+                <option value="ours">-X ours（冲突块优先保留本地修改）</option>
+                <option value="theirs">-X theirs（冲突块优先采用远端版本）</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Crisp 1-line command preview */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              background: 'var(--bg-editor)',
+              border: '1px solid var(--border)',
+              fontSize: 11.5,
+            }}
+          >
+            <Terminal size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+            <code
+              className="mono"
+              data-testid="git-pull-cmd-preview"
+              style={{
+                flex: 1,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                color: 'var(--cyan)',
+                fontSize: 11.5,
+              }}
+              title={cmdPreview}
+            >
+              {cmdPreview}
+            </code>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ width: 22, height: 22, padding: 0 }}
+              title="复制命令"
+              onClick={() => navigator.clipboard?.writeText(cmdPreview).catch(() => {})}
+            >
+              <Copy size={11} />
+            </button>
+          </div>
+
+          {/* Concise error banner */}
+          {errMsg && (
+            <div
+              data-testid="git-pull-error"
+              style={{
+                padding: '7px 10px',
+                borderRadius: 6,
+                background: 'rgba(229, 83, 96, 0.12)',
+                border: '1px solid rgba(229, 83, 96, 0.35)',
+                color: 'var(--red)',
+                fontSize: 11.5,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{errMsg}</span>
+              {onOpenGitConsole && (
+                <button
+                  type="button"
+                  className="toast-action-link"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenGitConsole();
+                  }}
+                >
+                  查看 Git Console
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Modal Footer */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 2 }}>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              拉取后日志自动记录在底部 Git → Console，不会弹出命令行刷屏
+            </span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" className="btn btn-sm" onClick={onClose} disabled={busy}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                data-testid="git-pull-submit-btn"
+                disabled={busy || loading}
+                onClick={handleSubmit}
+              >
+                <Download size={12} />
+                {busy ? 'Pulling...' : 'Pull'}
+              </button>
+            </div>
           </div>
         </div>
       </div>

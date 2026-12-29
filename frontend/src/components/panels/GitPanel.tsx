@@ -2,11 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle, Archive, ArrowLeftRight, Check, CheckCircle2, ChevronDown,
   ChevronRight, Clock, Copy, Download, Edit3, FileCode2, FolderGit2, GitBranch, GitCommit, GitMerge,
-  Minus, Plus, RefreshCw, RotateCcw, Search, Sparkles, Trash2, Upload, X, XCircle,
+  Minus, Plus, RefreshCw, RotateCcw, Search, Sparkles, Terminal, Trash2, Upload, X, XCircle,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
-  GitCheckoutResult, GitCommitFile, GitCommitInfo, GitFileStatus, GitOpResult, GitStatusReport,
+  GitCheckoutResult, GitCommitFile, GitCommitInfo, GitConsoleEntry, GitFileStatus, GitOpResult, GitStatusReport,
 } from '../../types';
 import { fmtShortcut } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
@@ -62,6 +62,8 @@ interface GitCommitPanelProps {
   onShowHistory?: (relPath: string) => void;
   onOpenConflictResolver: (relPath?: string) => void;
   onCompareBranch: (targetBranch: string) => void;
+  onOpenPullModal?: () => void;
+  onGitCommandLogged?: (entry: { repoRoot: string; command: string; output: string; ok: boolean }) => void;
   focusRequest?: { pathPrefix: string; isDir: boolean; nonce: number } | null;
   refreshBridgeNonce?: number;
   onBeforeGitReadOrMutate?: (paths?: string[]) => Promise<void>;
@@ -93,6 +95,8 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
   onShowHistory,
   onOpenConflictResolver,
   onCompareBranch,
+  onOpenPullModal,
+  onGitCommandLogged,
   focusRequest,
   refreshBridgeNonce = 0,
   onBeforeGitReadOrMutate,
@@ -363,14 +367,20 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
       }
       const res = await api<GitOpResult>('/api/git/smart-op', {
         method: 'POST',
-        body: JSON.stringify({ op }),
+        body: JSON.stringify({ op, repo: status?.activeRepo || status?.root || '' }),
+      });
+      onGitCommandLogged?.({
+        repoRoot: status?.activeRepo || status?.root || '',
+        command: res.command || `git ${op}`,
+        output: res.output || res.errorMessage || '',
+        ok: Boolean(res.ok),
       });
       if (mutatesTree) {
         await onAfterWorkingTreeChanged?.(undefined, op.startsWith('abort-'));
       }
       onRefresh();
       if (res.ok) {
-        setNotice(okMsg || res.output || `${op} succeeded`);
+        setNotice(res.summary || okMsg || `${op} succeeded`);
         return true;
       }
       if (res.hasConflicts) {
@@ -388,7 +398,7 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
         setNotice('远端存在新提交导致 Push 被拒绝，请选择下方安全同步方案。');
         return false;
       }
-      setNotice(`Error: ${res.errorMessage || res.output || 'Git operation failed'}`);
+      setNotice(`Error: ${res.summary || res.errorMessage || 'Git operation failed'}`);
       return false;
     } catch (e: any) {
       setNotice(`Error: ${e.message}`);
@@ -766,7 +776,12 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
           <button className="btn btn-ghost btn-sm" title="Fetch All" onClick={() => runSmartGitOp('fetch', 'Fetched remotes')}>
             <RefreshCw size={12} />
           </button>
-          <button className="btn btn-ghost btn-sm" title={`Update Project (Pull, ${fmtShortcut('⌘T')})`} onClick={() => runSmartGitOp('pull', 'Pulled latest changes')}>
+          <button
+            className="btn btn-ghost btn-sm"
+            data-testid="git-panel-pull-btn"
+            title={`Pull... (${fmtShortcut('⌘T')})`}
+            onClick={() => (onOpenPullModal ? onOpenPullModal() : runSmartGitOp('pull', 'Pulled latest changes'))}
+          >
             <Download size={12} />
           </button>
           <button className="btn btn-ghost btn-sm" title={`Push (${fmtShortcut('⌘⇧K')})`} onClick={() => runSmartGitOp('push', 'Pushed to remote!')}>
@@ -1491,7 +1506,9 @@ export const GitCommitPanel: React.FC<GitCommitPanelProps> = React.memo(({
 interface GitLogPanelProps {
   workspaceRoot: string;
   fileFilter?: string;
-  initialSubTab?: 'log' | 'branches' | 'stash';
+  initialSubTab?: 'log' | 'branches' | 'stash' | 'console';
+  consoleEntries?: GitConsoleEntry[];
+  onClearConsole?: () => void;
   onClearFileFilter?: () => void;
   onRefreshGit: () => void;
   onBeforeGitReadOrMutate?: (paths?: string[]) => Promise<void>;
@@ -1507,6 +1524,8 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = React.memo(({
   workspaceRoot,
   fileFilter,
   initialSubTab,
+  consoleEntries = [],
+  onClearConsole,
   onClearFileFilter,
   onRefreshGit,
   onBeforeGitReadOrMutate,
@@ -1518,7 +1537,7 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = React.memo(({
   onAICodeReview,
 }) => {
   const { showPrompt, showConfirm } = useDialog();
-  const [subTab, setSubTab] = useState<'log' | 'branches' | 'stash'>(initialSubTab || 'log');
+  const [subTab, setSubTab] = useState<'log' | 'branches' | 'stash' | 'console'>(initialSubTab || 'log');
   const [commits, setCommits] = useState<GitCommitInfo[]>([]);
   const [search, setSearch] = useState('');
   const [selectedCommit, setSelectedCommit] = useState<GitCommitInfo | null>(null);
@@ -1699,6 +1718,13 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = React.memo(({
             <button className={`seg-btn ${subTab === 'log' ? 'active' : ''}`} onClick={() => setSubTab('log')}><GitCommit size={12} /> Log Graph</button>
             <button className={`seg-btn ${subTab === 'branches' ? 'active' : ''}`} onClick={() => setSubTab('branches')}><GitBranch size={12} /> Branches ({branches.length})</button>
             <button className={`seg-btn ${subTab === 'stash' ? 'active' : ''}`} onClick={() => setSubTab('stash')}><Archive size={12} /> Stashes ({stashes.length})</button>
+            <button
+              className={`seg-btn ${subTab === 'console' ? 'active' : ''}`}
+              data-testid="git-log-tab-console"
+              onClick={() => setSubTab('console')}
+            >
+              <Terminal size={12} /> Console{consoleEntries.length > 0 ? ` (${consoleEntries.length})` : ''}
+            </button>
           </div>
           {fileFilter && (
             <span className="pill pill-blue" style={{ gap: 5 }}>
@@ -2152,6 +2178,92 @@ export const GitLogPanel: React.FC<GitLogPanelProps> = React.memo(({
             );
           })}
           {stashes.length === 0 && <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>No stashes saved.</div>}
+        </div>
+      )}
+
+      {subTab === 'console' && (
+        <div
+          data-testid="git-console-view"
+          style={{
+            flex: 1,
+            display: 'flex',
+            flexDirection: 'column',
+            minHeight: 0,
+            background: 'var(--bg-editor)',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '4px 10px',
+              borderBottom: '1px solid var(--border)',
+              background: 'var(--bg-panel-alt)',
+              fontSize: 11,
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span>Git Command Console（对齐 IntelliJ IDEA：详细命令行输出自动记录于此）</span>
+            {consoleEntries.length > 0 && onClearConsole && (
+              <button className="btn btn-ghost btn-sm" style={{ fontSize: 11, height: 22 }} onClick={onClearConsole}>
+                <Trash2 size={11} /> 清空日志
+              </button>
+            )}
+          </div>
+          <div
+            className="mono"
+            style={{
+              flex: 1,
+              overflow: 'auto',
+              padding: '8px 12px',
+              fontSize: 11.5,
+              lineHeight: 1.55,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            {consoleEntries.length === 0 ? (
+              <div style={{ color: 'var(--text-muted)', fontFamily: 'var(--font-ui)', fontSize: 12 }}>
+                暂无 Git 命令执行记录。执行 Pull / Fetch / Push / Merge / Rebase 后，命令与完整输出会按时间记录在此。
+              </div>
+            ) : (
+              consoleEntries.map((entry) => (
+                <div
+                  key={entry.id}
+                  data-testid="git-console-entry"
+                  style={{
+                    borderLeft: `2px solid ${entry.ok ? 'var(--accent)' : 'var(--red)'}`,
+                    paddingLeft: 9,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>{entry.time}</span>
+                    <span style={{ color: 'var(--text-secondary)' }}>[{entry.repoName}]</span>
+                    <span style={{ color: entry.ok ? 'var(--cyan)' : 'var(--red)', fontWeight: 600 }}>
+                      {entry.command}
+                    </span>
+                  </div>
+                  {entry.output && (
+                    <pre
+                      style={{
+                        margin: '4px 0 0',
+                        whiteSpace: 'pre-wrap',
+                        wordBreak: 'break-word',
+                        color: entry.ok ? 'var(--text-secondary)' : 'var(--red)',
+                        fontFamily: 'inherit',
+                        fontSize: 11,
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      {entry.output}
+                    </pre>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 

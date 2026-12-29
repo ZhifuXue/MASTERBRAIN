@@ -181,6 +181,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/git/smart-checkout", s.handleGitSmartCheckout)
 	mux.HandleFunc("/api/git/branch-op", s.handleGitBranchOp)
 	mux.HandleFunc("/api/git/smart-op", s.handleGitSmartOp)
+	mux.HandleFunc("/api/git/pull", s.handleGitPull)
 	mux.HandleFunc("/api/git/compare-branches", s.handleGitCompareBranches)
 	mux.HandleFunc("/api/git/branch-file-diff", s.handleGitBranchFileDiff)
 	mux.HandleFunc("/api/git/log", s.handleGitLog)
@@ -1642,12 +1643,38 @@ func (s *Server) handleGitSmartOp(w http.ResponseWriter, r *http.Request) {
 		Op      string `json:"op"`
 		Target  string `json:"target"`
 		NewName string `json:"newName"`
+		Repo    string `json:"repo"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	res := s.Git.RunSmartOp(s.repoDir(r), body.Op, body.Target, body.NewName)
+	dir := strings.TrimSpace(body.Repo)
+	if dir == "" {
+		dir = s.repoDir(r)
+	}
+	res := s.Git.RunSmartOp(dir, body.Op, body.Target, body.NewName)
+	writeJSON(w, res)
+}
+
+func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "POST required")
+		return
+	}
+	var body struct {
+		Repo string `json:"repo"`
+		git.PullOptions
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	dir := strings.TrimSpace(body.Repo)
+	if dir == "" {
+		dir = s.repoDir(r)
+	}
+	res := s.Git.PullWithOptions(dir, body.PullOptions)
 	writeJSON(w, res)
 }
 

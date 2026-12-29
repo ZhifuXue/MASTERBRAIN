@@ -18,9 +18,10 @@ import { useDialog } from './components/modals/DialogContext';
 import { fmtShortcut, defaultKeymapForPlatform, isMacPlatform, sameFilePath } from './utils/platform';
 import { detectPreviewFlavor } from './utils/previewDetect';
 import {
-  AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitOpResult, GitStatusReport, GutterRunItem, ImportedTheme,
+  AIProvider, ApplyPlanResult, BookmarkItem, CompileResult, DiagnosticItem, DiscoveredRunTarget, FileNode, FilePreviewMode, GitBlameLine, GitCheckoutResult, GitConsoleEntry, GitOpResult, GitStatusReport, GutterRunItem, ImportedTheme,
   LiveTemplate, OpenTab, PluginManifest, PortProcess, ProjectModel, RenameReport, RoleColorRule, RollbackResult, RunConfig, ScratchFile, SessionSnapshot, SessionTabSnapshot, SymbolItem, TodoItem, UpdateStatus, UsageItem, VisualEditPlan
 } from './types';
+import type { GitPullCompleteMeta } from './components/modals/GitWorkflowModals';
 
 // Lazy-loaded heavy & on-demand modules (keeps 4MB Monaco, XTerm, AI Hub, Git/Maven/Search/Preview/Pro panels out of cold-boot entry!)
 const AiAssistantPanel = lazy(() => import('./components/panels/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel })));
@@ -64,6 +65,7 @@ const GitRemotesModal = lazy(() => import('./components/modals/GitWorkflowModals
 const GitCompareRevisionModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitCompareRevisionModal })));
 const GitPatchModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitPatchModal })));
 const GitBranchOpModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitBranchOpModal })));
+const GitPullModal = lazy(() => import('./components/modals/GitWorkflowModals').then((m) => ({ default: m.GitPullModal })));
 
 type LeftTool = 'project' | 'git' | 'search' | 'structure' | 'bookmarks' | 'scratches' | 'plugins' | null;
 type RightTool = 'ai' | 'toolchain' | `plugin:${string}` | null;
@@ -292,7 +294,9 @@ export const App: React.FC = () => {
   const [gitCompareRevModal, setGitCompareRevModal] = useState<{ open: boolean; repoRoot: string; targetPath: string; isDir: boolean }>({ open: false, repoRoot: '', targetPath: '', isDir: false });
   const [gitPatchModal, setGitPatchModal] = useState<{ open: boolean; mode: 'create' | 'apply'; repoRoot: string; targetPaths: string[] }>({ open: false, mode: 'create', repoRoot: '', targetPaths: [] });
   const [gitBranchOpModal, setGitBranchOpModal] = useState<{ open: boolean; op: 'merge' | 'rebase'; repoRoot: string }>({ open: false, op: 'merge', repoRoot: '' });
-  const [gitLogSubTab, setGitLogSubTab] = useState<'log' | 'branches' | 'stash'>('log');
+  const [gitPullModal, setGitPullModal] = useState<{ open: boolean; repoRoot: string }>({ open: false, repoRoot: '' });
+  const [gitLogSubTab, setGitLogSubTab] = useState<'log' | 'branches' | 'stash' | 'console'>('log');
+  const [gitConsoleEntries, setGitConsoleEntries] = useState<GitConsoleEntry[]>([]);
   const [showFileStructure, setShowFileStructure] = useState(false);
   const [symbolPicker, setSymbolPicker] = useState<{ open: boolean; title: string; items: SymbolItem[] }>({ open: false, title: '', items: [] });
   const [gutterRefreshNonce, setGutterRefreshNonce] = useState(0);
@@ -315,7 +319,14 @@ export const App: React.FC = () => {
   const [inlineAiSignal, setInlineAiSignal] = useState(0);
   const [visualAiReview, setVisualAiReview] = useState<{ open: boolean; plan: VisualEditPlan | null; initialPath?: string; summary?: string }>({ open: false, plan: null });
   const [metrics, setMetrics] = useState<{ coreMB: number; electronMB: number }>({ coreMB: 0, electronMB: 0 });
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState<{
+    id: number;
+    title: string;
+    detail?: string;
+    level?: 'success' | 'info' | 'warning' | 'error';
+    actions?: Array<{ label: string; onClick: () => void }>;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const dispatchEditorCmd = (cmd: string, extra?: Record<string, any>) => {
     window.dispatchEvent(new CustomEvent('mb:editor-command', { detail: { cmd, ...(extra || {}) } }));
@@ -331,9 +342,70 @@ export const App: React.FC = () => {
     setShowMigrate(true);
   };
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3400);
+  const appendGitConsole = (entry: { repoRoot?: string; command: string; output: string; ok: boolean }) => {
+    const now = new Date();
+    const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+    const time = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}.${pad(now.getMilliseconds(), 3)}`;
+    const repoPath = entry.repoRoot || gitStatus?.activeRepo || gitStatus?.root || workspaceRoot || 'repo';
+    const repoName = repoPath.split(/[\\/]/).filter(Boolean).pop() || 'repo';
+    setGitConsoleEntries((prev) => [
+      ...prev.slice(-99),
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        time,
+        repoName,
+        command: entry.command,
+        output: entry.output,
+        ok: entry.ok,
+      },
+    ]);
+  };
+
+  const openGitConsole = () => {
+    setGitLogSubTab('console');
+    setBottomTool('gitlog');
+  };
+
+  const openGitLog = () => {
+    setGitLogSubTab('log');
+    setBottomTool('gitlog');
+  };
+
+  const showToast = (
+    msg: string,
+    opts?: {
+      detail?: string;
+      level?: 'success' | 'info' | 'warning' | 'error';
+      actions?: Array<{ label: string; onClick: () => void }>;
+      durationMs?: number;
+    },
+  ) => {
+    // Sanitize unexpected raw multi-line CLI outputs so the bottom-right notification stays compact like IntelliJ IDEA
+    const firstCleanLine = (msg || '').split(/\r?\n/).map((l) => l.trim()).find(Boolean) || '';
+    const title = firstCleanLine.length > 160 ? `${firstCleanLine.slice(0, 158)}…` : firstCleanLine;
+    if (!title) return;
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToast({
+      id,
+      title,
+      detail: opts?.detail,
+      level: opts?.level || 'success',
+      actions: opts?.actions,
+    });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    const ms = opts?.durationMs ?? (opts?.actions?.length ? 6500 : 3600);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast((cur) => (cur?.id === id ? null : cur));
+    }, ms);
+  };
+
+  const openGitPullModal = (repoRootOverride?: string) => {
+    if (!gitStatus?.isRepo && !repoRootOverride) {
+      setShowGitClone(true);
+      return;
+    }
+    const targetRepo = repoRootOverride || gitStatus?.activeRepo || gitStatus?.root || '';
+    setGitPullModal({ open: true, repoRoot: targetRepo });
   };
 
   useEffect(() => {
@@ -541,7 +613,7 @@ export const App: React.FC = () => {
       showEverywhere || showRecentFiles || showSettings || showNewProject ||
       runConfigModal.open || showMigrate || showGitClone || conflictModal.open ||
       Boolean(compareBranchTarget) || showBranchCompareModal || gitRemotesModal.open ||
-      gitCompareRevModal.open || gitPatchModal.open || gitBranchOpModal.open ||
+      gitCompareRevModal.open || gitPatchModal.open || gitBranchOpModal.open || gitPullModal.open ||
       showFileStructure || symbolPicker.open ||
       showVcsPopup || showSwitcher || showRefactorThis || quickDefModal.open || showAboutModal ||
       renameTarget !== null || showHistory ||
@@ -554,7 +626,7 @@ export const App: React.FC = () => {
     showUpdateModal, showEverywhere, showRecentFiles, showSettings, showNewProject,
     runConfigModal.open, showMigrate, showGitClone, conflictModal.open,
     compareBranchTarget, showBranchCompareModal, gitRemotesModal.open,
-    gitCompareRevModal.open, gitPatchModal.open, gitBranchOpModal.open,
+    gitCompareRevModal.open, gitPatchModal.open, gitBranchOpModal.open, gitPullModal.open,
     showFileStructure, symbolPicker.open, showVcsPopup,
     showSwitcher, showRefactorThis, quickDefModal.open, showAboutModal,
     renameTarget, showHistory, visualAiReview.open, showFeatureMatrix,
@@ -2239,30 +2311,100 @@ export const App: React.FC = () => {
     runCommand(tgt.label, tgt.command, tgt.args, tgt.cwd, tgt.env);
   };
 
-  const runQuickGitOp = async (op: 'pull' | 'push' | 'fetch') => {
-    showToast(`Git ${op}...`);
+  const handlePullComplete = (res: GitOpResult, meta: GitPullCompleteMeta) => {
+    const stratLabel = meta.strategy === 'rebase' ? 'Rebase' : meta.strategy === 'ff-only' ? 'Fast-Forward' : 'Merge';
+    const refNote = `${meta.currentBranch} ← ${meta.remote}/${meta.branch} · ${stratLabel}`;
+    if (res.ok) {
+      const title = res.summary || (res.upToDate ? 'All files are up-to-date' : 'Pull Successful');
+      const actions: Array<{ label: string; onClick: () => void }> = [];
+      if (!res.upToDate) {
+        actions.push({ label: 'View Commits', onClick: () => { setToast(null); openGitLog(); } });
+      }
+      actions.push({ label: 'Console', onClick: () => { setToast(null); openGitConsole(); } });
+      showToast(title, {
+        detail: refNote,
+        level: 'success',
+        actions,
+      });
+    } else if (res.hasConflicts) {
+      const cnt = res.conflictList?.length || 1;
+      showToast(`Pull 产生合并冲突 (${cnt} 个文件)`, {
+        detail: `${refNote} · 已打开三路冲突解决器`,
+        level: 'warning',
+        actions: [
+          { label: 'Resolve Conflicts', onClick: () => { setToast(null); setConflictModal({ open: true, initialPath: res.conflictList?.[0] }); } },
+          { label: 'Console', onClick: () => { setToast(null); openGitConsole(); } },
+        ],
+      });
+    }
+  };
+
+  const runQuickGitOp = async (op: 'pull' | 'push' | 'fetch', repoRootOverride?: string) => {
+    const targetRepo = repoRootOverride || gitStatus?.activeRepo || gitStatus?.root || '';
+    const opTitle = op === 'fetch' ? 'Fetching remotes...' : op === 'push' ? 'Pushing commits...' : 'Pulling changes...';
+    showToast(opTitle, { level: 'info', durationMs: 2200 });
     try {
       if (op === 'pull' || op === 'push') {
         await flushDirtyTabsForGit();
       }
-      const r = await api<GitOpResult>('/api/git/smart-op', { method: 'POST', body: JSON.stringify({ op }) });
+      const r = await api<GitOpResult>('/api/git/smart-op', {
+        method: 'POST',
+        body: JSON.stringify({ op, repo: targetRepo }),
+      });
+      appendGitConsole({
+        repoRoot: targetRepo,
+        command: r.command || `git ${op}`,
+        output: r.output || r.errorMessage || '',
+        ok: Boolean(r.ok),
+      });
       if (op === 'pull') {
         await syncOpenTabsWithDisk();
       }
       await refreshGit();
       if (r.ok) {
-        showToast(r.output || `Git ${op} completed`);
+        const defaultTitle = op === 'fetch' ? 'Fetch Successful' : op === 'push' ? 'Push Successful' : 'Pull Successful';
+        const actions: Array<{ label: string; onClick: () => void }> = [];
+        if (op === 'pull' && !r.upToDate) {
+          actions.push({ label: 'View Commits', onClick: () => { setToast(null); openGitLog(); } });
+        }
+        actions.push({ label: 'Console', onClick: () => { setToast(null); openGitConsole(); } });
+        showToast(r.summary || defaultTitle, {
+          detail: gitStatus?.branch ? `${gitStatus.branch}${gitStatus.upstream ? ` · ${gitStatus.upstream}` : ''}` : undefined,
+          level: 'success',
+          actions,
+        });
       } else if (r.hasConflicts) {
-        showToast(`Git ${op} 产生冲突，已自动打开三路冲突解决器`);
+        showToast(`Git ${op} 产生冲突 (${r.conflictList?.length || 1} 个文件)`, {
+          detail: '已自动打开三路冲突解决器',
+          level: 'warning',
+          actions: [
+            { label: 'Console', onClick: () => { setToast(null); openGitConsole(); } },
+          ],
+        });
         setConflictModal({ open: true, initialPath: r.conflictList?.[0] });
       } else if (r.pushRejected || r.noUpstream) {
         setLeftTool('git');
-        showToast(r.noUpstream ? '当前分支尚未绑定远程上游，请在左侧 Commit 面板一键推送' : 'Push 被远端拒绝，请在左侧 Commit 面板选择 Pull & Push');
+        showToast(
+          r.noUpstream ? '当前分支尚未绑定远程上游' : 'Push 被远端拒绝',
+          {
+            detail: r.noUpstream ? '请在左侧 Commit 面板一键设置上游并推送' : '请在左侧 Commit 面板选择 Pull & Push',
+            level: 'warning',
+            actions: [{ label: 'Console', onClick: () => { setToast(null); openGitConsole(); } }],
+          },
+        );
       } else {
-        showToast(`Git ${op} failed: ${r.errorMessage || r.output}`);
+        showToast(`Git ${op} failed`, {
+          detail: r.summary || r.errorMessage || '请查看 Git Console 获取详细输出',
+          level: 'error',
+          actions: [{ label: 'Console', onClick: () => { setToast(null); openGitConsole(); } }],
+        });
       }
     } catch (e: any) {
-      showToast(`Git ${op} failed: ${e.message}`);
+      showToast(`Git ${op} failed`, {
+        detail: e?.message || String(e),
+        level: 'error',
+        actions: [{ label: 'Console', onClick: () => { setToast(null); openGitConsole(); } }],
+      });
     }
   };
 
@@ -2505,13 +2647,13 @@ export const App: React.FC = () => {
         }
         break;
       case 'fetch':
-        runQuickGitOp('fetch');
+        runQuickGitOp('fetch', effectiveRepo);
         break;
       case 'pull':
-        runQuickGitOp('pull');
+        openGitPullModal(effectiveRepo);
         break;
       case 'push':
-        runQuickGitOp('push');
+        runQuickGitOp('push', effectiveRepo);
         break;
       case 'remotes':
         setGitRemotesModal({ open: true, repoRoot: effectiveRepo });
@@ -2740,7 +2882,7 @@ export const App: React.FC = () => {
         else showToast('当前目录尚未初始化或打开 Git 仓库');
         break;
       case 'git-pull':
-        if (gitStatus?.isRepo) runQuickGitOp('pull');
+        if (gitStatus?.isRepo) openGitPullModal();
         else setShowGitClone(true);
         break;
       case 'git-push':
@@ -3197,6 +3339,7 @@ export const App: React.FC = () => {
       if (showUpdateModal) { e.preventDefault(); setShowUpdateModal(false); return; }
       if (showFeatureMatrix) { e.preventDefault(); setShowFeatureMatrix(false); return; }
       if (visualAiReview.open) { e.preventDefault(); setVisualAiReview((p) => ({ ...p, open: false })); return; }
+      if (gitPullModal.open) { e.preventDefault(); setGitPullModal((p) => ({ ...p, open: false })); return; }
       if (gitBranchOpModal.open) { e.preventDefault(); setGitBranchOpModal((p) => ({ ...p, open: false })); return; }
       if (gitPatchModal.open) { e.preventDefault(); setGitPatchModal((p) => ({ ...p, open: false })); return; }
       if (gitCompareRevModal.open) { e.preventDefault(); setGitCompareRevModal((p) => ({ ...p, open: false })); return; }
@@ -3402,7 +3545,7 @@ export const App: React.FC = () => {
     else if (mod && !e.shiftKey && k === 'k') { e.preventDefault(); setLeftTool('git'); }
     else if (mod && !e.shiftKey && k === '0') { e.preventDefault(); setLeftTool((c) => (c === 'git' ? null : 'git')); }
     else if (mod && !e.shiftKey && k === '1') { e.preventDefault(); setLeftTool((c) => (c === 'project' ? null : 'project')); }
-    else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); runQuickGitOp('pull'); }
+    else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); openGitPullModal(); }
     else if (mod && !e.shiftKey && k === 'w') { e.preventDefault(); if (activeTabId) closeTab(activeTabId); }
     else if (mod && e.key === ',') { e.preventDefault(); setSettingsSection(undefined); setShowSettings(true); }
     else if ((mod && e.key === ';') || (e.ctrlKey && e.altKey && e.shiftKey && k === 's')) { e.preventDefault(); setSettingsSection('project-structure'); setShowSettings(true); }
@@ -3632,7 +3775,7 @@ export const App: React.FC = () => {
                   <GitMerge size={12} /> Resolve
                 </button>
               )}
-              <button className="btn btn-ghost btn-sm" style={{ padding: '3px 5px' }} title={`Update Project / Pull (${fmtShortcut('⌘T')})`} onClick={() => runQuickGitOp('pull')}>
+              <button className="btn btn-ghost btn-sm" data-testid="topbar-git-pull-btn" style={{ padding: '3px 5px' }} title={`Pull... (${fmtShortcut('⌘T')})`} onClick={() => openGitPullModal()}>
                 <Download size={13.5} color="var(--accent-text)" />
               </button>
               <button className="btn btn-ghost btn-sm" style={{ padding: '3px 5px' }} title={`Commit (${fmtShortcut('⌘K')})`} onClick={() => setLeftTool('git')}>
@@ -4569,6 +4712,8 @@ export const App: React.FC = () => {
                       setCompareBranchTarget(target || '');
                       setShowBranchCompareModal(true);
                     }}
+                    onOpenPullModal={() => openGitPullModal()}
+                    onGitCommandLogged={appendGitConsole}
                     focusRequest={gitFocusRequest}
                     refreshBridgeNonce={pluginRefreshKey}
                     onBeforeGitReadOrMutate={flushDirtyTabsForGit}
@@ -6189,6 +6334,8 @@ export const App: React.FC = () => {
                         workspaceRoot={workspaceRoot}
                         fileFilter={gitHistoryFile}
                         initialSubTab={gitLogSubTab}
+                        consoleEntries={gitConsoleEntries}
+                        onClearConsole={() => setGitConsoleEntries([])}
                         onClearFileFilter={() => setGitHistoryFile('')}
                         onRefreshGit={refreshGit}
                         onBeforeGitReadOrMutate={flushDirtyTabsForGit}
@@ -6844,19 +6991,62 @@ export const App: React.FC = () => {
       </div>
 
       {toast && (
-        <div className="toast-balloon" role="status" aria-live="polite">
+        <div
+          className="toast-balloon"
+          data-testid="toast-balloon"
+          data-toast-level={toast.level || 'success'}
+          role="status"
+          aria-live="polite"
+        >
           <span style={{
-            width: 7, height: 7, borderRadius: '50%',
-            background: 'var(--green-bright)',
-            boxShadow: '0 0 8px rgba(82, 211, 148, 0.72)',
+            width: 8,
+            height: 8,
+            borderRadius: '50%',
+            marginTop: 4,
+            background:
+              toast.level === 'error'
+                ? 'var(--red)'
+                : toast.level === 'warning'
+                  ? 'var(--orange)'
+                  : toast.level === 'info'
+                    ? 'var(--accent-text)'
+                    : 'var(--green-bright)',
+            boxShadow:
+              toast.level === 'error'
+                ? '0 0 8px rgba(229, 83, 96, 0.7)'
+                : toast.level === 'warning'
+                  ? '0 0 8px rgba(240, 168, 72, 0.7)'
+                  : toast.level === 'info'
+                    ? '0 0 8px rgba(84, 138, 247, 0.7)'
+                    : '0 0 8px rgba(82, 211, 148, 0.72)',
             flexShrink: 0,
           }} />
-          <span style={{ flex: 1 }}>{toast}</span>
+          <div className="toast-body">
+            <div className="toast-title" data-testid="toast-title">{toast.title}</div>
+            {toast.detail && (
+              <div className="toast-detail" data-testid="toast-detail">{toast.detail}</div>
+            )}
+            {toast.actions && toast.actions.length > 0 && (
+              <div className="toast-actions">
+                {toast.actions.map((act) => (
+                  <button
+                    key={act.label}
+                    type="button"
+                    className="toast-action-link"
+                    data-testid={`toast-action-${act.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                    onClick={act.onClick}
+                  >
+                    {act.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
-            style={{ width: 18, height: 18, padding: 0, marginLeft: 2, opacity: 0.7 }}
-            onClick={() => setToast('')}
+            style={{ width: 18, height: 18, padding: 0, marginLeft: 2, opacity: 0.7, flexShrink: 0 }}
+            onClick={() => setToast(null)}
             title="关闭提示"
           >
             <X size={11} />
@@ -6931,7 +7121,7 @@ export const App: React.FC = () => {
               switch (act) {
                 case 'commit': setLeftTool('git'); break;
                 case 'fetch': runQuickGitOp('fetch'); break;
-                case 'pull': runQuickGitOp('pull'); break;
+                case 'pull': openGitPullModal(); break;
                 case 'push': runQuickGitOp('push'); break;
                 case 'branches': setGitLogSubTab('branches'); setBottomTool('gitlog'); break;
                 case 'compare-branch':
@@ -7242,6 +7432,24 @@ export const App: React.FC = () => {
             onClose={() => setGitBranchOpModal((p) => ({ ...p, open: false }))}
             onRefreshGit={refreshGit}
             onOpenConflictResolver={handleOpenConflictResolver}
+          />
+        )}
+
+        {gitPullModal.open && (
+          <GitPullModal
+            open={gitPullModal.open}
+            repoRoot={gitPullModal.repoRoot}
+            repos={gitStatus?.repos || []}
+            currentBranch={gitStatus?.branch || ''}
+            currentUpstream={gitStatus?.upstream || ''}
+            onClose={() => setGitPullModal((p) => ({ ...p, open: false }))}
+            onBeforeGitMutate={flushDirtyTabsForGit}
+            onAfterWorkingTreeChanged={syncOpenTabsWithDisk}
+            onRefreshGit={refreshGit}
+            onOpenConflictResolver={handleOpenConflictResolver}
+            onCommandLogged={appendGitConsole}
+            onPullComplete={handlePullComplete}
+            onOpenGitConsole={openGitConsole}
           />
         )}
 

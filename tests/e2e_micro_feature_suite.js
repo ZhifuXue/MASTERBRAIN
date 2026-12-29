@@ -2730,6 +2730,173 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
       await evalInPage(`document.querySelector('[data-testid="editor-blame-toggle-btn"]')?.click()`);
       await sleep(200);
     });
+
+    // TC-184: IntelliJ 1:1 Git Pull Modal (Branch + Strategy + Modify Options) & Compact IDEA Notification + Git Console
+    await step('TC-184', 'IntelliJ Git Pull Modal (Branch/Rebase/Options), Compact IDEA Notification (Zero CLI Spam) & Git Console Tab', async () => {
+      const bareRemote = path.join(tmpRoot, 'tc184-origin.git');
+      const seedClone = path.join(tmpRoot, 'tc184-seed');
+      const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'E2E Author',
+        GIT_AUTHOR_EMAIL: 'e2e@masterbrain.dev',
+        GIT_COMMITTER_NAME: 'E2E Author',
+        GIT_COMMITTER_EMAIL: 'e2e@masterbrain.dev',
+      };
+      const curBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: microWS, encoding: 'utf8' }).trim();
+      const origHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: microWS, encoding: 'utf8' }).trim();
+
+      try {
+        fs.mkdirSync(bareRemote, { recursive: true });
+        execFileSync('git', ['init', '--bare'], { cwd: bareRemote, stdio: 'pipe' });
+        try { execFileSync('git', ['remote', 'remove', 'origin'], { cwd: microWS, stdio: 'pipe' }); } catch {}
+        execFileSync('git', ['remote', 'add', 'origin', bareRemote], { cwd: microWS, stdio: 'pipe' });
+        execFileSync('git', ['push', '-u', 'origin', curBranch], { cwd: microWS, stdio: 'pipe' });
+
+        // Clone bare remote into seedClone and push a second remote branch feature/pull-dialog-e2e with 2 files
+        execFileSync('git', ['clone', bareRemote, seedClone], { stdio: 'pipe' });
+        execFileSync('git', ['checkout', '-b', 'feature/pull-dialog-e2e'], { cwd: seedClone, stdio: 'pipe' });
+        fs.writeFileSync(path.join(seedClone, 'pulled_via_modal.txt'), 'pulled via IntelliJ GitPullModal\n');
+        fs.writeFileSync(path.join(seedClone, 'pulled_via_modal_2.txt'), 'second pulled file for diffstat\n');
+        execFileSync('git', ['add', '.'], { cwd: seedClone, stdio: 'pipe' });
+        execFileSync('git', ['commit', '-m', 'feat: remote branch commit for pull modal E2E'], { cwd: seedClone, env: gitEnv, stdio: 'pipe' });
+        execFileSync('git', ['push', '-u', 'origin', 'feature/pull-dialog-e2e'], { cwd: seedClone, stdio: 'pipe' });
+        execFileSync('git', ['fetch', '--all', '--prune'], { cwd: microWS, stdio: 'pipe' });
+
+        // Refresh IDE Git status & switch back to Project Tree
+        await evalInPage(`document.querySelector('[title*="项目结构"]')?.click()`);
+        await sleep(300);
+
+        // 1. Right-click `src` folder in Project Tree -> hover Git -> click ctx-git-pull -> MUST open GitPullModal (NOT pull directly!)
+        await waitForSelector('[data-tree-rel="src"]', 6000);
+        const srcRowFound = await evalInPage(`(() => {
+          const el = document.querySelector('[data-tree-rel="src"]');
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 8 }));
+          return true;
+        })()`);
+        assert(srcRowFound, 'Expected src folder row in Project Tree');
+        await waitForSelector('[data-testid="project-context-menu"]', 4000);
+        await waitForSelector('[data-testid="ctx-submenu-git"]', 4000);
+        await evalInPage(`(() => {
+          const wrap = document.querySelector('[data-testid="ctx-submenu-git"]');
+          if (wrap) {
+            wrap.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body }));
+            wrap.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body }));
+            wrap.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false, relatedTarget: document.body }));
+          }
+        })()`);
+        await waitForSelector('[data-testid="ctx-git-pull"]', 4000);
+        await evalInPage(`document.querySelector('[data-testid="ctx-git-pull"]').click()`);
+
+        // 2. Assert GitPullModal opens with remote + remote branch choices + strategy + Modify options
+        await waitForSelector('[data-testid="git-pull-modal"]', 5000);
+        await waitForSelector('[data-testid="git-pull-branch-select"]', 5000);
+        await sleep(300);
+
+        const initialModalState = await evalInPage(`(() => {
+          const remSel = document.querySelector('[data-testid="git-pull-remote-select"]');
+          const brSel = document.querySelector('[data-testid="git-pull-branch-select"]');
+          const opts = brSel ? Array.from(brSel.options).map((o) => o.value) : [];
+          return {
+            remote: remSel ? remSel.value : '',
+            branchOptions: opts,
+            pulledAlready: false,
+          };
+        })()`);
+        assert(
+          initialModalState.remote === 'origin' && initialModalState.branchOptions.includes('feature/pull-dialog-e2e'),
+          `Expected origin remote and feature/pull-dialog-e2e branch in Pull modal, got: ${JSON.stringify(initialModalState)}`,
+        );
+        assert(
+          !fs.existsSync(path.join(microWS, 'pulled_via_modal.txt')),
+          'Clicking Git -> Pull... must open dialog first rather than blindly pulling immediately',
+        );
+
+        // 3. Pick branch feature/pull-dialog-e2e, switch to Rebase, check --autostash and --prune
+        await evalInPage(`(() => {
+          const brSel = document.querySelector('[data-testid="git-pull-branch-select"]');
+          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+          setter.call(brSel, 'feature/pull-dialog-e2e');
+          brSel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await evalInPage(`document.querySelector('[data-testid="git-pull-strategy-rebase"]').click()`);
+        await evalInPage(`document.querySelector('[data-testid="git-pull-opt-autostash"]').click()`);
+        await evalInPage(`document.querySelector('[data-testid="git-pull-opt-prune"]').click()`);
+        await sleep(150);
+
+        const optionCheck = await evalInPage(`({
+          cmd: document.querySelector('[data-testid="git-pull-cmd-preview"]')?.innerText.trim() || '',
+          noFfDisabled: Boolean(document.querySelector('[data-testid="git-pull-opt-no-ff"]')?.disabled),
+          noCommitDisabled: Boolean(document.querySelector('[data-testid="git-pull-opt-no-commit"]')?.disabled),
+        })`);
+        assert(
+          optionCheck.cmd === 'git pull --rebase --autostash --prune origin feature/pull-dialog-e2e',
+          `Expected live command preview to match selected options, got: ${JSON.stringify(optionCheck)}`,
+        );
+        assert(
+          optionCheck.noFfDisabled && optionCheck.noCommitDisabled,
+          `Expected merge-only flags (--no-ff, --no-commit) disabled in Rebase mode, got: ${JSON.stringify(optionCheck)}`,
+        );
+
+        // 4. Click Pull -> modal closes, files pulled, bottom-right toast is compact IntelliJ notification (ZERO raw CLI dump!)
+        await evalInPage(`document.querySelector('[data-testid="git-pull-submit-btn"]').click()`);
+        for (let i = 0; i < 40; i++) {
+          const stillOpen = await evalInPage(`Boolean(document.querySelector('[data-testid="git-pull-modal"]'))`);
+          if (!stillOpen) break;
+          await sleep(150);
+        }
+        assert(
+          fs.existsSync(path.join(microWS, 'pulled_via_modal.txt')) && fs.existsSync(path.join(microWS, 'pulled_via_modal_2.txt')),
+          'Expected pulled_via_modal.txt & pulled_via_modal_2.txt to exist in microWS after Pull',
+        );
+
+        await waitForSelector('[data-testid="toast-balloon"]', 5000);
+        const toastCheck = await evalInPage(`(() => {
+          const box = document.querySelector('[data-testid="toast-balloon"]');
+          const title = document.querySelector('[data-testid="toast-title"]')?.innerText.trim() || '';
+          const detail = document.querySelector('[data-testid="toast-detail"]')?.innerText.trim() || '';
+          const hasConsoleBtn = Boolean(document.querySelector('[data-testid="toast-action-console"]'));
+          const hasCommitsBtn = Boolean(document.querySelector('[data-testid="toast-action-view-commits"]'));
+          const r = box ? box.getBoundingClientRect() : { height: 999, width: 999 };
+          return { title, detail, hasConsoleBtn, hasCommitsBtn, height: r.height, width: r.width, fullText: box?.innerText || '' };
+        })()`);
+        assert(
+          toastCheck.height <= 150 &&
+            toastCheck.hasConsoleBtn &&
+            toastCheck.hasCommitsBtn &&
+            toastCheck.detail.includes('origin/feature/pull-dialog-e2e') &&
+            toastCheck.detail.includes('Rebase') &&
+            !toastCheck.fullText.includes('FETCH_HEAD') &&
+            !toastCheck.fullText.includes('Fast-forward') &&
+            !toastCheck.fullText.includes('insertions(+)'),
+          `Expected compact IntelliJ notification balloon with View Commits & Console links and ZERO raw CLI dump, got: ${JSON.stringify(toastCheck)}`,
+        );
+
+        // 5. Click "Console" action link inside notification -> opens bottom Git -> Console tab with full logged command
+        await evalInPage(`document.querySelector('[data-testid="toast-action-console"]').click()`);
+        await waitForSelector('[data-testid="git-console-view"]', 5000);
+        await waitForSelector('[data-testid="git-console-entry"]', 5000);
+        const consoleText = await evalInPage(`document.querySelector('[data-testid="git-console-view"]')?.innerText || ''`);
+        assert(
+          consoleText.includes('git pull --rebase --autostash --prune origin feature/pull-dialog-e2e'),
+          `Expected executed pull command archived in Git -> Console tab, got: ${consoleText}`,
+        );
+
+        // 6. Verify TopBar Pull button also opens GitPullModal and Escape dismisses it cleanly
+        await evalInPage(`document.querySelector('[data-testid="topbar-git-pull-btn"]')?.click()`);
+        await waitForSelector('[data-testid="git-pull-modal"]', 4000);
+        await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await sleep(200);
+        const closedAfterEsc = await evalInPage(`!document.querySelector('[data-testid="git-pull-modal"]')`);
+        assert(closedAfterEsc, 'Expected Escape to close GitPullModal cleanly');
+      } finally {
+        try { execFileSync('git', ['reset', '--hard', origHead], { cwd: microWS, stdio: 'pipe' }); } catch {}
+        try { fs.rmSync(path.join(microWS, 'pulled_via_modal.txt'), { force: true }); } catch {}
+        try { fs.rmSync(path.join(microWS, 'pulled_via_modal_2.txt'), { force: true }); } catch {}
+        try { execFileSync('git', ['remote', 'remove', 'origin'], { cwd: microWS, stdio: 'pipe' }); } catch {}
+      }
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }

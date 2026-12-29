@@ -2344,6 +2344,180 @@ x`,
 			t.Fatalf("expected /api/health version (%v) == /api/update/status localVersion (%v)", health["version"], upSt["localVersion"])
 		}
 	})
+
+	t.Run("TC252_GitPullWithBranchAndOptions", func(t *testing.T) {
+		tmpPull := t.TempDir()
+		bareDir := filepath.Join(tmpPull, "remote.git")
+		seedDir := filepath.Join(tmpPull, "seed")
+		localDir := filepath.Join(tmpPull, "local")
+
+		runGitIn := func(dir string, args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", args...)
+			cmd.Dir = dir
+			cmd.Env = append(os.Environ(),
+				"GIT_AUTHOR_NAME=Tester",
+				"GIT_AUTHOR_EMAIL=tester@example.com",
+				"GIT_COMMITTER_NAME=Tester",
+				"GIT_COMMITTER_EMAIL=tester@example.com",
+			)
+			b, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, string(b))
+			}
+			return strings.TrimSpace(string(b))
+		}
+
+		if err := os.MkdirAll(bareDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(bareDir, "init", "--bare", "-b", "main")
+
+		if err := os.MkdirAll(seedDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(seedDir, "init", "-b", "main")
+		runGitIn(seedDir, "config", "user.name", "Tester")
+		runGitIn(seedDir, "config", "user.email", "tester@example.com")
+		if err := os.WriteFile(filepath.Join(seedDir, "base.txt"), []byte("line1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(seedDir, "add", ".")
+		runGitIn(seedDir, "commit", "-m", "initial base")
+		runGitIn(seedDir, "remote", "add", "origin", bareDir)
+		runGitIn(seedDir, "push", "-u", "origin", "main")
+
+		// Clone into localDir
+		runGitIn(tmpPull, "clone", bareDir, localDir)
+		runGitIn(localDir, "config", "user.name", "Tester")
+		runGitIn(localDir, "config", "user.email", "tester@example.com")
+
+		// Create remote branch feature/pull-opt with 2 new files
+		runGitIn(seedDir, "checkout", "-b", "feature/pull-opt")
+		if err := os.WriteFile(filepath.Join(seedDir, "feature_opt.txt"), []byte("from feature/pull-opt\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(seedDir, "feature_opt_2.txt"), []byte("second file\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(seedDir, "add", ".")
+		runGitIn(seedDir, "commit", "-m", "feat: add pull-opt files")
+		runGitIn(seedDir, "push", "-u", "origin", "feature/pull-opt")
+
+		// Create a local commit AND an uncommitted dirty tracked modification in localDir to verify --rebase --autostash
+		if err := os.WriteFile(filepath.Join(localDir, "local_only.txt"), []byte("local commit\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(localDir, "add", "local_only.txt")
+		runGitIn(localDir, "commit", "-m", "local: add local_only")
+		if err := os.WriteFile(filepath.Join(localDir, "base.txt"), []byte("line1\nlocal dirty uncommitted line\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Pull feature/pull-opt with Rebase + --autostash + --prune (also verify stripping "origin/" prefix)
+		var res1 map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/pull", map[string]any{
+			"repo":      localDir,
+			"remote":    "origin",
+			"branch":    "origin/feature/pull-opt",
+			"strategy":  "rebase",
+			"autostash": true,
+			"prune":     true,
+		}, tok), &res1)
+		if res1["ok"] != true {
+			t.Fatalf("expected rebase+autostash pull ok=true, got %#v", res1)
+		}
+		if gotCmd := fmt.Sprint(res1["command"]); gotCmd != "git pull --rebase --autostash --prune origin feature/pull-opt" {
+			t.Fatalf("unexpected pull command: %q", gotCmd)
+		}
+		if gotSum := fmt.Sprint(res1["summary"]); strings.Contains(gotSum, "\n") || (!strings.Contains(gotSum, "Updated ") && !strings.Contains(gotSum, "Pulled ")) {
+			t.Fatalf("expected crisp single-line IntelliJ summary, got %q", gotSum)
+		}
+		if _, err := os.Stat(filepath.Join(localDir, "feature_opt.txt")); err != nil {
+			t.Fatalf("expected feature_opt.txt pulled from feature/pull-opt: %v", err)
+		}
+		dirtyBytes, err := os.ReadFile(filepath.Join(localDir, "base.txt"))
+		if err != nil || !strings.Contains(string(dirtyBytes), "local dirty uncommitted line") {
+			t.Fatalf("expected --autostash to preserve uncommitted base.txt edit, got %q (err=%v)", string(dirtyBytes), err)
+		}
+		// Clean dirty tracked edit before next test
+		runGitIn(localDir, "checkout", "--", "base.txt")
+
+		// 2. Pull again -> upToDate=true with crisp "All files are up-to-date"
+		var res2 map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/pull", map[string]any{
+			"repo":     localDir,
+			"remote":   "origin",
+			"branch":   "feature/pull-opt",
+			"strategy": "merge",
+		}, tok), &res2)
+		if res2["ok"] != true || res2["upToDate"] != true || res2["summary"] != "All files are up-to-date" {
+			t.Fatalf("expected up-to-date pull summary, got %#v", res2)
+		}
+
+		// 3. Merge with --no-ff from a new remote branch feature/merge-noff -> must create a merge commit (2 parents)
+		runGitIn(seedDir, "checkout", "-b", "feature/merge-noff")
+		if err := os.WriteFile(filepath.Join(seedDir, "noff.txt"), []byte("merge noff\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(seedDir, "add", ".")
+		runGitIn(seedDir, "commit", "-m", "feat: noff commit")
+		runGitIn(seedDir, "push", "-u", "origin", "feature/merge-noff")
+
+		var res3 map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/pull", map[string]any{
+			"repo":     localDir,
+			"remote":   "origin",
+			"branch":   "feature/merge-noff",
+			"strategy": "merge",
+			"noFF":     true,
+		}, tok), &res3)
+		if res3["ok"] != true || !strings.Contains(fmt.Sprint(res3["command"]), "--no-rebase --no-ff") {
+			t.Fatalf("expected --no-ff merge pull ok=true, got %#v", res3)
+		}
+		parents := strings.Fields(runGitIn(localDir, "rev-list", "--parents", "-n", "1", "HEAD"))
+		if len(parents) < 3 {
+			t.Fatalf("expected merge commit with 2 parents from --no-ff, got rev-list: %v", parents)
+		}
+
+		// 4. Conflict detection
+		runGitIn(seedDir, "checkout", "-b", "feature/conflict-case")
+		if err := os.WriteFile(filepath.Join(seedDir, "base.txt"), []byte("REMOTE_CONFLICT_LINE\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(seedDir, "add", "base.txt")
+		runGitIn(seedDir, "commit", "-m", "remote conflicting base.txt")
+		runGitIn(seedDir, "push", "-u", "origin", "feature/conflict-case")
+
+		if err := os.WriteFile(filepath.Join(localDir, "base.txt"), []byte("LOCAL_CONFLICT_LINE\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGitIn(localDir, "add", "base.txt")
+		runGitIn(localDir, "commit", "-m", "local conflicting base.txt")
+
+		var res4 map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/pull", map[string]any{
+			"repo":     localDir,
+			"remote":   "origin",
+			"branch":   "feature/conflict-case",
+			"strategy": "merge",
+		}, tok), &res4)
+		if res4["ok"] != false || res4["hasConflicts"] != true {
+			t.Fatalf("expected conflict detection on diverging base.txt, got %#v", res4)
+		}
+		runGitIn(localDir, "merge", "--abort")
+
+		// 5. Option injection guard on remote/branch
+		var res5 map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/git/pull", map[string]any{
+			"repo":   localDir,
+			"remote": "origin",
+			"branch": "--upload-pack=evil",
+		}, tok), &res5)
+		if res5["ok"] != false || !strings.Contains(strings.ToLower(fmt.Sprint(res5["errorMessage"])), "invalid branch") {
+			t.Fatalf("expected flag injection rejected cleanly, got %#v", res5)
+		}
+	})
 }
 
 

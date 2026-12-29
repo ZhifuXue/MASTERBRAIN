@@ -356,7 +356,7 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({
       items: [
         { id: 'git-clone', label: 'Clone / Pull Project...', accent: true, icon: <DownloadCloud size={13} color="var(--accent-text)" /> },
         { id: 'git-fetch', label: 'Fetch' },
-        { id: 'git-pull', label: 'Update Project (Pull)', shortcut: fmtShortcut('⌘T'), icon: <GitBranch size={13} color="var(--cyan)" /> },
+        { id: 'git-pull', label: 'Pull... (Update Project)', shortcut: fmtShortcut('⌘T'), icon: <GitBranch size={13} color="var(--cyan)" /> },
         { id: 'toggle-git', label: 'Commit...', shortcut: fmtShortcut('⌘K') },
         { id: 'git-push', label: 'Push...', shortcut: fmtShortcut('⌘⇧K') },
         { type: 'sep' },

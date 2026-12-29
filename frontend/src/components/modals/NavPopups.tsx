@@ -269,7 +269,7 @@ export const VcsPopupModal: React.FC<VcsPopupModalProps> = ({
     const list: { key: string; id: string; label: string; hint: string; danger?: boolean; icon: React.ReactNode }[] = [
       { key: '1', id: 'commit', label: 'Commit Changes...', hint: fmtShortcut('⌘K'), icon: <GitCommit size={13} color="var(--green-bright)" /> },
       { key: '2', id: 'fetch', label: 'Fetch', hint: 'Remote', icon: <Download size={13} color="var(--text-secondary)" /> },
-      { key: '3', id: 'pull', label: 'Update Project (Pull)', hint: fmtShortcut('⌘T'), icon: <Download size={13} color="var(--accent-text)" /> },
+      { key: '3', id: 'pull', label: 'Pull... (Update Project)', hint: fmtShortcut('⌘T'), icon: <Download size={13} color="var(--accent-text)" /> },
       { key: '4', id: 'push', label: 'Push Commits...', hint: fmtShortcut('⌘⇧K'), icon: <Upload size={13} color="var(--green-bright)" /> },
       { key: '5', id: 'branches', label: 'Branches & Smart Checkout...', hint: branchName, icon: <GitBranch size={13} color="var(--cyan)" /> },
       { key: '6', id: 'compare-branch', label: 'Compare Current Branch with...', hint: `${otherBranches.length} branches`, icon: <ArrowLeftRight size={13} color="var(--accent-text)" /> },

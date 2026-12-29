@@ -220,13 +220,276 @@ func (e *Engine) SmartCheckout(dir, branch string, create bool, startPoint strin
 }
 
 type OpResult struct {
-	OK           bool     `json:"ok"`
-	Output       string   `json:"output"`
-	HasConflicts bool     `json:"hasConflicts,omitempty"`
-	PushRejected bool     `json:"pushRejected,omitempty"`
-	NoUpstream   bool     `json:"noUpstream,omitempty"`
-	ConflictList []string `json:"conflictList,omitempty"`
-	ErrorMessage string   `json:"errorMessage,omitempty"`
+	OK             bool     `json:"ok"`
+	Output         string   `json:"output"`
+	Command        string   `json:"command,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
+	UpToDate       bool     `json:"upToDate,omitempty"`
+	UpdatedFiles   int      `json:"updatedFiles,omitempty"`
+	UpdatedCommits int      `json:"updatedCommits,omitempty"`
+	OldHead        string   `json:"oldHead,omitempty"`
+	NewHead        string   `json:"newHead,omitempty"`
+	HasConflicts   bool     `json:"hasConflicts,omitempty"`
+	PushRejected   bool     `json:"pushRejected,omitempty"`
+	NoUpstream     bool     `json:"noUpstream,omitempty"`
+	ConflictList   []string `json:"conflictList,omitempty"`
+	ErrorMessage   string   `json:"errorMessage,omitempty"`
+}
+
+// PullOptions mirrors IntelliJ IDEA's "Pull Changes" dialog options.
+type PullOptions struct {
+	Remote                  string `json:"remote"`
+	Branch                  string `json:"branch"`
+	Strategy                string `json:"strategy"` // "merge" | "rebase" | "ff-only"
+	Rebase                  bool   `json:"rebase"`
+	FFOnly                  bool   `json:"ffOnly"`
+	NoCommit                bool   `json:"noCommit"`
+	NoFF                    bool   `json:"noFF"`
+	Squash                  bool   `json:"squash"`
+	Autostash               bool   `json:"autostash"`
+	Prune                   bool   `json:"prune"`
+	Tags                    bool   `json:"tags"`
+	NoTags                  bool   `json:"noTags"`
+	NoVerify                bool   `json:"noVerify"`
+	AllowUnrelatedHistories bool   `json:"allowUnrelatedHistories"`
+	StrategyOption          string `json:"strategyOption"` // "" | "ours" | "theirs"
+}
+
+func isValidGitRefArg(v string) bool {
+	if v == "" {
+		return true
+	}
+	if strings.HasPrefix(v, "-") {
+		return false
+	}
+	if strings.ContainsAny(v, " \t\r\n\x00") {
+		return false
+	}
+	return true
+}
+
+func (e *Engine) headRev(dir string) (full string, short string) {
+	if out, _, err := e.run(nil, dir, "", "rev-parse", "HEAD"); err == nil {
+		full = strings.TrimSpace(out)
+		if len(full) >= 7 {
+			short = full[:7]
+		} else {
+			short = full
+		}
+	}
+	return full, short
+}
+
+func (e *Engine) computeHeadDelta(dir, oldFull, newFull string) (commits int, files int) {
+	if oldFull == "" || newFull == "" || oldFull == newFull {
+		return 0, 0
+	}
+	if out, _, err := e.run(nil, dir, "", "rev-list", "--count", oldFull+".."+newFull); err == nil {
+		if n, convErr := strconv.Atoi(strings.TrimSpace(out)); convErr == nil {
+			commits = n
+		}
+	}
+	if out, _, err := e.run(nil, dir, "", "diff", "--name-only", oldFull+".."+newFull); err == nil {
+		for _, ln := range strings.Split(out, "\n") {
+			if strings.TrimSpace(ln) != "" {
+				files++
+			}
+		}
+	}
+	return commits, files
+}
+
+func conciseGitErrorSummary(fallback, combined string) string {
+	for _, raw := range strings.Split(combined, "\n") {
+		ln := strings.TrimSpace(raw)
+		if ln == "" {
+			continue
+		}
+		lower := strings.ToLower(ln)
+		if strings.HasPrefix(lower, "fatal:") || strings.HasPrefix(lower, "error:") {
+			return ln
+		}
+	}
+	for _, raw := range strings.Split(combined, "\n") {
+		ln := strings.TrimSpace(raw)
+		if ln != "" {
+			if len(ln) > 140 {
+				return ln[:140] + "…"
+			}
+			return ln
+		}
+	}
+	return fallback
+}
+
+func (e *Engine) PullWithOptions(dir string, opts PullOptions) OpResult {
+	remote := strings.TrimSpace(opts.Remote)
+	branch := strings.TrimSpace(opts.Branch)
+
+	if !isValidGitRefArg(remote) {
+		return OpResult{OK: false, Summary: "Invalid remote name", ErrorMessage: "invalid remote name: " + remote}
+	}
+	if !isValidGitRefArg(branch) {
+		return OpResult{OK: false, Summary: "Invalid branch name", ErrorMessage: "invalid branch name: " + branch}
+	}
+
+	if branch != "" {
+		branch = strings.TrimPrefix(branch, "refs/heads/")
+		if remote != "" {
+			branch = strings.TrimPrefix(branch, "refs/remotes/"+remote+"/")
+			branch = strings.TrimPrefix(branch, remote+"/")
+		}
+	}
+
+	strategy := strings.ToLower(strings.TrimSpace(opts.Strategy))
+	if strategy == "" {
+		switch {
+		case opts.Rebase:
+			strategy = "rebase"
+		case opts.FFOnly:
+			strategy = "ff-only"
+		default:
+			strategy = "merge"
+		}
+	}
+	if strategy != "merge" && strategy != "rebase" && strategy != "ff-only" {
+		return OpResult{OK: false, Summary: "Unsupported pull strategy", ErrorMessage: "unsupported pull strategy: " + strategy}
+	}
+
+	args := []string{"pull"}
+	switch strategy {
+	case "rebase":
+		args = append(args, "--rebase")
+	case "ff-only":
+		args = append(args, "--ff-only")
+	default:
+		args = append(args, "--no-rebase")
+	}
+
+	// Universal options supported across pull strategies
+	if opts.Autostash {
+		args = append(args, "--autostash")
+	}
+	if opts.Prune {
+		args = append(args, "--prune")
+	}
+	if opts.Tags && !opts.NoTags {
+		args = append(args, "--tags")
+	} else if opts.NoTags {
+		args = append(args, "--no-tags")
+	}
+
+	// Merge-only / non-rebase options
+	if strategy != "rebase" {
+		if opts.NoCommit {
+			args = append(args, "--no-commit")
+		}
+		if opts.AllowUnrelatedHistories {
+			args = append(args, "--allow-unrelated-histories")
+		}
+		if opts.NoVerify {
+			args = append(args, "--no-verify")
+		}
+	}
+	if strategy == "merge" {
+		if opts.NoFF && !opts.Squash {
+			args = append(args, "--no-ff")
+		}
+		if opts.Squash {
+			args = append(args, "--squash")
+		}
+		stratOpt := strings.ToLower(strings.TrimSpace(opts.StrategyOption))
+		if stratOpt == "ours" || stratOpt == "theirs" {
+			args = append(args, "-X", stratOpt)
+		}
+	}
+
+	if remote != "" {
+		args = append(args, remote)
+		if branch != "" {
+			args = append(args, branch)
+		}
+	} else if branch != "" {
+		args = append(args, "origin", branch)
+	}
+
+	cmdStr := "git " + strings.Join(args, " ")
+	oldFull, oldShort := e.headRev(dir)
+	out, stderr, err := e.run(nil, dir, "", args...)
+	combined := strings.TrimSpace(out + "\n" + stderr)
+	lower := strings.ToLower(combined)
+
+	if err == nil {
+		newFull, newShort := e.headRev(dir)
+		commits, files := e.computeHeadDelta(dir, oldFull, newFull)
+		if (opts.NoCommit || opts.Squash) && files == 0 {
+			if stOut, _, stErr := e.run(nil, dir, "", "diff", "--cached", "--name-only"); stErr == nil {
+				for _, ln := range strings.Split(stOut, "\n") {
+					if strings.TrimSpace(ln) != "" {
+						files++
+					}
+				}
+			}
+		}
+		upToDate := strings.Contains(lower, "already up to date") ||
+			strings.Contains(lower, "already up-to-date") ||
+			(oldFull != "" && oldFull == newFull && files == 0 && !opts.NoCommit && !opts.Squash)
+
+		summary := "Pull completed"
+		switch {
+		case upToDate:
+			summary = "All files are up-to-date"
+		case opts.NoCommit || opts.Squash:
+			if files > 0 {
+				summary = fmt.Sprintf("Pulled %d file(s) (staged, not committed)", files)
+			} else {
+				summary = "Pulled changes (not committed)"
+			}
+		case files > 0 && commits > 0:
+			summary = fmt.Sprintf("Updated %d file(s) in %d commit(s)", files, commits)
+		case files > 0:
+			summary = fmt.Sprintf("Updated %d file(s)", files)
+		case commits > 0:
+			summary = fmt.Sprintf("Pulled %d commit(s)", commits)
+		}
+
+		return OpResult{
+			OK:             true,
+			Output:         combined,
+			Command:        cmdStr,
+			Summary:        summary,
+			UpToDate:       upToDate,
+			UpdatedFiles:   files,
+			UpdatedCommits: commits,
+			OldHead:        oldShort,
+			NewHead:        newShort,
+		}
+	}
+
+	st, _ := e.Status(dir)
+	var conflicts []string
+	if st != nil {
+		for _, f := range st.Files {
+			if f.Conflicted {
+				conflicts = append(conflicts, f.Path)
+			}
+		}
+	}
+	hasConflicts := len(conflicts) > 0 || strings.Contains(lower, "conflict") || strings.Contains(lower, "fix conflicts")
+	summary := conciseGitErrorSummary("Git pull failed", combined)
+	if hasConflicts {
+		summary = fmt.Sprintf("Pull resulted in conflicts (%d file(s))", max(1, len(conflicts)))
+	}
+	return OpResult{
+		OK:           false,
+		Output:       combined,
+		Command:      cmdStr,
+		Summary:      summary,
+		OldHead:      oldShort,
+		HasConflicts: hasConflicts,
+		ConflictList: conflicts,
+		ErrorMessage: combined,
+	}
 }
 
 func (e *Engine) RunSmartOp(dir, op, target, newName string) OpResult {
@@ -301,14 +564,54 @@ func (e *Engine) RunSmartOp(dir, op, target, newName string) OpResult {
 		return OpResult{OK: false, ErrorMessage: "unsupported git op: " + op}
 	}
 
+	cmdStr := "git " + strings.Join(args, " ")
+	var oldFull, oldShort string
+	if op == "pull" || op == "pull-rebase" || op == "merge" || op == "merge-no-ff" || op == "rebase" {
+		oldFull, oldShort = e.headRev(dir)
+	}
+
 	out, stderr, err := e.run(nil, dir, "", args...)
 	combined := strings.TrimSpace(out + "\n" + stderr)
+	lower := strings.ToLower(combined)
 	if err == nil {
-		return OpResult{OK: true, Output: combined}
+		res := OpResult{OK: true, Output: combined, Command: cmdStr, OldHead: oldShort}
+		switch op {
+		case "fetch":
+			res.Summary = "Fetch Successful"
+		case "pull", "pull-rebase":
+			newFull, newShort := e.headRev(dir)
+			commits, files := e.computeHeadDelta(dir, oldFull, newFull)
+			res.NewHead = newShort
+			res.UpdatedCommits = commits
+			res.UpdatedFiles = files
+			res.UpToDate = strings.Contains(lower, "already up to date") ||
+				strings.Contains(lower, "already up-to-date") ||
+				(oldFull != "" && oldFull == newFull && files == 0)
+			if res.UpToDate {
+				res.Summary = "All files are up-to-date"
+			} else if files > 0 && commits > 0 {
+				res.Summary = fmt.Sprintf("Updated %d file(s) in %d commit(s)", files, commits)
+			} else if files > 0 {
+				res.Summary = fmt.Sprintf("Updated %d file(s)", files)
+			} else if commits > 0 {
+				res.Summary = fmt.Sprintf("Pulled %d commit(s)", commits)
+			} else {
+				res.Summary = "Pull completed"
+			}
+		case "push", "push-set-upstream", "push-force-lease":
+			if strings.Contains(lower, "everything up-to-date") {
+				res.UpToDate = true
+				res.Summary = "Everything up-to-date"
+			} else {
+				res.Summary = "Push Successful"
+			}
+		default:
+			res.Summary = fmt.Sprintf("Git %s completed", op)
+		}
+		return res
 	}
 
 	// Inspect structured failure reasons so UI can show IntelliJ-grade 1-click recovery actions!
-	lower := strings.ToLower(combined)
 	st, _ := e.Status(dir)
 	var conflicts []string
 	if st != nil {
@@ -328,6 +631,8 @@ func (e *Engine) RunSmartOp(dir, op, target, newName string) OpResult {
 	return OpResult{
 		OK:           false,
 		Output:       combined,
+		Command:      cmdStr,
+		Summary:      conciseGitErrorSummary(fmt.Sprintf("Git %s failed", op), combined),
 		HasConflicts: hasConflicts,
 		PushRejected: pushRejected,
 		NoUpstream:   noUpstream,

@@ -226,11 +226,27 @@ export interface GitCheckoutResult {
 export interface GitOpResult {
   ok: boolean;
   output: string;
+  command?: string;
+  summary?: string;
+  upToDate?: boolean;
+  updatedFiles?: number;
+  updatedCommits?: number;
+  oldHead?: string;
+  newHead?: string;
   hasConflicts?: boolean;
   pushRejected?: boolean;
   noUpstream?: boolean;
   conflictList?: string[];
   errorMessage?: string;
+}
+
+export interface GitConsoleEntry {
+  id: string;
+  time: string;
+  repoName: string;
+  command: string;
+  output: string;
+  ok: boolean;
 }
 
 export interface BranchCompareReport {

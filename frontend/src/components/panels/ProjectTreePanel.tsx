@@ -1676,7 +1676,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
                         <span>Fetch</span>
                       </div>
                       <div className="ctx-item" data-testid="ctx-git-pull" onClick={() => runGitAct('pull')}>
-                        <span>Pull / Update Project</span>
+                        <span>Pull...</span>
                         <span className="kbd">{fmtShortcut('⌘T')}</span>
                       </div>
                       <div className="ctx-item" data-testid="ctx-git-push" onClick={() => runGitAct('push')}>
