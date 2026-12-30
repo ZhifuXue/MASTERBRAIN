@@ -219,11 +219,37 @@
       border: 1px solid var(--border);
       text-align: left;
     }
+    .metric-box.install-card {
+      border-color: rgba(25, 240, 160, 0.28);
+      background: linear-gradient(155deg, rgba(12, 24, 34, 0.82) 0%, rgba(12, 17, 27, 0.66) 100%);
+      box-shadow: 0 0 24px rgba(25, 240, 160, 0.06) inset;
+    }
     .metric-val {
       font-family: var(--font-mono);
       font-size: 18px;
       font-weight: 700;
       color: var(--text);
+    }
+    .metric-val-live {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      background: var(--accent-grad);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .metric-val-live .dot-live {
+      flex-shrink: 0;
+      animation: pulseLive 2.2s ease-in-out infinite;
+    }
+    .metric-unit {
+      font-size: 13px;
+      font-weight: 600;
+      opacity: 0.92;
+    }
+    @keyframes pulseLive {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.5; transform: scale(0.84); }
     }
     .metric-lbl {
       font-size: 12px;
@@ -493,7 +519,7 @@
     <section class="hero">
       <div class="badge-pill">
         <span class="dot-live"></span>
-        <span id="hero-version-pill">MASTERBRAIN v2.1.0 · PURE GO · MIT FREE</span>
+        <span id="hero-version-pill">MASTERBRAIN v2.1.2 · PURE GO · MIT FREE</span>
       </div>
       <h1>下一代 &lt;100MB 极简高能<br />AI 原生全栈编译器</h1>
       <p>
@@ -511,7 +537,8 @@
       </div>
 
       <div class="build-meta-line">
-        <span>版本: <strong id="meta-version">v2.1.0</strong></span>
+        <span>版本: <strong id="meta-version">v2.1.2</strong></span>
+        <span>累计安装: <strong id="meta-install-count" style="color: var(--emerald);">100 人</strong></span>
         <span>构建时间: <strong id="meta-build-time">同步加载中...</strong></span>
         <span>无感升级协议: <strong>语义版本 + 时间戳双校验</strong></span>
       </div>
@@ -530,9 +557,13 @@
         <div class="metric-val">100% 无损</div>
         <div class="metric-lbl">更新保留配置、AI 密钥、DB 与已打开工程标签</div>
       </div>
-      <div class="metric-box">
-        <div class="metric-val">MIT 开源</div>
-        <div class="metric-lbl">永久免费，原生兼容 4 大 IDE 生态与主流大模型</div>
+      <div class="metric-box install-card" data-testid="portal-install-counter-card">
+        <div class="metric-val metric-val-live">
+          <span class="dot-live"></span>
+          <span id="metric-install-count">100</span>
+          <span class="metric-unit">人</span>
+        </div>
+        <div class="metric-lbl">累计安装用户 · 实时持久化统计（MIT 免费）</div>
       </div>
     </section>
 
@@ -848,6 +879,99 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
             setTimeout(() => { btnEl.textContent = prev; }, 2200);
           } catch (e) {}
         });
+      });
+
+      // ==================== LIVE PERSISTENT INSTALL COUNTER (BASE = 100) ====================
+      const STATS_API = '/masterbrain/api/stats';
+      let currentInstallTotal = 100;
+
+      const getAnonymousClientId = () => {
+        try {
+          const key = 'mb_install_uid';
+          let uid = localStorage.getItem(key);
+          if (!uid) {
+            uid = (crypto.randomUUID ? crypto.randomUUID() : ('mb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)));
+            localStorage.setItem(key, uid);
+          }
+          return uid;
+        } catch (e) {
+          return '';
+        }
+      };
+
+      const renderInstallCount = (targetTotal) => {
+        const clean = Math.max(100, Math.floor(Number(targetTotal) || 100));
+        const metricEl = document.getElementById('metric-install-count');
+        const metaEl = document.getElementById('meta-install-count');
+        const start = currentInstallTotal;
+        currentInstallTotal = clean;
+        if (metaEl) metaEl.textContent = clean.toLocaleString('en-US') + ' 人';
+        if (!metricEl) return;
+        if (start === clean) {
+          metricEl.textContent = clean.toLocaleString('en-US');
+          return;
+        }
+        const t0 = performance.now();
+        const dur = Math.min(480, Math.max(180, Math.abs(clean - start) * 45));
+        const tick = (now) => {
+          const p = Math.min(1, (now - t0) / dur);
+          const eased = 1 - Math.pow(1 - p, 3);
+          const val = Math.round(start + (clean - start) * eased);
+          metricEl.textContent = val.toLocaleString('en-US');
+          if (p < 1) requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      };
+
+      (async function loadInstallStats() {
+        try {
+          const r = await fetch(STATS_API + '?t=' + Date.now(), { cache: 'no-store' });
+          if (!r.ok) return;
+          const j = await r.json();
+          if (j && typeof j.total === 'number' && j.total >= 100) {
+            renderInstallCount(j.total);
+          }
+        } catch (e) {}
+      })();
+
+      const trackInstallClick = (platformKey) => {
+        const payload = JSON.stringify({
+          platform: platformKey || 'other',
+          clientId: getAnonymousClientId(),
+          source: 'web',
+        });
+        try {
+          fetch(STATS_API, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true,
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => {
+              if (j && typeof j.total === 'number' && j.total >= 100) {
+                renderInstallCount(j.total);
+              }
+            })
+            .catch(() => {});
+        } catch (e) {}
+      };
+
+      const downloadBindings = [
+        ['primary-dl-btn', () => (detected === 'win' ? 'win-setup' : detected === 'linux' ? 'source' : detected)],
+        ['link-mac-arm64', () => 'mac-arm64'],
+        ['link-mac-x64', () => 'mac-x64'],
+        ['link-win-setup', () => 'win-setup'],
+        ['link-win-zip', () => 'win-zip'],
+        ['link-macos-cmd-1', () => 'macos-cmd'],
+        ['link-macos-cmd-2', () => 'macos-cmd'],
+        ['link-source', () => 'source'],
+      ];
+      downloadBindings.forEach(([id, getPlatform]) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.addEventListener('click', () => trackInstallClick(getPlatform()));
+        }
       });
     })();
   </script>

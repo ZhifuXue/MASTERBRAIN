@@ -2518,6 +2518,78 @@ x`,
 			t.Fatalf("expected flag injection rejected cleanly, got %#v", res5)
 		}
 	})
+
+	t.Run("TC253_PortalInstallCounterIntegrity", func(t *testing.T) {
+		repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
+
+		apiBytes, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/api/masterbrain-stats.js"))
+		if err != nil {
+			t.Fatalf("read masterbrain-stats.js: %v", err)
+		}
+		apiStr := string(apiBytes)
+		if !strings.Contains(apiStr, "BASE_INSTALL_COUNT = 100") || !strings.Contains(apiStr, "@vercel/blob") || !strings.Contains(apiStr, "BlobPreconditionFailedError") {
+			t.Fatalf("expected BASE_INSTALL_COUNT = 100 + @vercel/blob optimistic concurrency in masterbrain-stats.js")
+		}
+
+		vcBytes, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/vercel.json"))
+		if err != nil {
+			t.Fatalf("read vercel.json: %v", err)
+		}
+		vcStr := string(vcBytes)
+		if !strings.Contains(vcStr, `"/masterbrain/api/stats"`) || !strings.Contains(vcStr, `api/masterbrain-stats`) {
+			t.Fatalf("expected /masterbrain/api/stats rewrite & catch-all exemption in vercel.json")
+		}
+
+		htmlBytes, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/masterbrain/index.html"))
+		if err != nil {
+			t.Fatalf("read portal index.html: %v", err)
+		}
+		htmlStr := string(htmlBytes)
+		for _, must := range []string{`id="metric-install-count"`, `id="meta-install-count"`, `/masterbrain/api/stats`, `trackInstallClick`} {
+			if !strings.Contains(htmlStr, must) {
+				t.Fatalf("expected %q in portal index.html", must)
+			}
+		}
+
+		shBytes, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/masterbrain/install.sh"))
+		if err != nil {
+			t.Fatalf("read install.sh: %v", err)
+		}
+		if !strings.Contains(string(shBytes), `/api/stats`) {
+			t.Fatalf("expected install.sh to report anonymous install count to /api/stats")
+		}
+
+		// Execute real Node unit assertion against api/masterbrain-stats.js (memory fallback mode)
+		nodeCheck := `import assert from 'node:assert/strict';
+import handler from './portal/evergreen-gateway/api/masterbrain-stats.js';
+const invoke = (method, body) => new Promise((resolve, reject) => {
+  const res = { statusCode: 200, setHeader(){}, end(c=''){ resolve({ status: res.statusCode, json: c ? JSON.parse(c) : null }); } };
+  Promise.resolve(handler({ method, body, headers: {} }, res)).catch(reject);
+});
+const g = await invoke('GET');
+assert.equal(g.json.total, 100);
+const p1 = await invoke('POST', { platform: 'mac-arm64', clientId: 'tc253-a' });
+assert.equal(p1.json.total, 101);
+const pDup = await invoke('POST', { platform: 'win-setup', clientId: 'tc253-a' });
+assert.equal(pDup.json.total, 101);
+assert.equal(pDup.json.deduplicated, true);
+const p2 = await invoke('POST', { platform: 'win-setup', clientId: 'tc253-b' });
+assert.equal(p2.json.total, 102);`
+		cmd := exec.Command("node", "--input-type=module", "-e", nodeCheck)
+		cmd.Dir = repoRoot
+		cmd.Env = func() []string {
+			var clean []string
+			for _, kv := range os.Environ() {
+				if !strings.HasPrefix(kv, "BLOB_READ_WRITE_TOKEN=") {
+					clean = append(clean, kv)
+				}
+			}
+			return clean
+		}()
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("masterbrain-stats.js runtime unit test failed: %v\n%s", err, string(out))
+		}
+	})
 }
 
 

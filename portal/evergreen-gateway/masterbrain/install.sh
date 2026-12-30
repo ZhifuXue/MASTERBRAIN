@@ -132,5 +132,16 @@ echo "==> [4/4] 安装完成：${TARGET_APP}"
 [ -n "$BUILD_INFO" ] && echo "    ✓ 当前版本: ${BUILD_INFO}"
 echo "    ✓ 已自动清理安装包、解压临时文件与旧更新缓存（零磁盘垃圾残留）"
 echo "    ✓ 用户配置、Maven、数据库、AI 密钥与已打开工程状态 (~/.jetlite) 已 100% 保留"
+
+# Anonymous deduplicated install counter ping (non-blocking, max 3s timeout, zero PII)
+HW_UUID="$(ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null | awk -F'"' '/IOPlatformUUID/{print $4; exit}' || true)"
+ANON_ID=""
+if [ -n "$HW_UUID" ] && command -v shasum >/dev/null 2>&1; then
+  ANON_ID="mac-$(printf '%s' "$HW_UUID" | shasum -a 256 | awk '{print substr($1,1,24)}')"
+fi
+curl -fsSL --max-time 3 -X POST "${PORTAL_BASE}/api/stats" \
+  -H "Content-Type: application/json" \
+  -d "{\"platform\":\"${PKG_KEY}\",\"clientId\":\"${ANON_ID}\",\"source\":\"install-sh\"}" >/dev/null 2>&1 || true
+
 echo "    ✓ 正在启动全新 MASTERBRAIN..."
 open -n "$TARGET_APP"
