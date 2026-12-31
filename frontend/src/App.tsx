@@ -5563,7 +5563,9 @@ export const App: React.FC = () => {
                       <span style={{ fontSize: 21, fontWeight: 700, letterSpacing: '0.06em', color: 'var(--text-bright)' }}>
                         MASTERBRAIN
                       </span>
-                      <span className="pill pill-blue" style={{ fontSize: 10, height: 18 }}>v2.0</span>
+                      <span className="pill pill-blue" style={{ fontSize: 10, height: 18 }}>
+                        v{typeof __MASTERBRAIN_VERSION__ !== 'undefined' ? __MASTERBRAIN_VERSION__ : '2.1.3'}
+                      </span>
                     </div>
                   </div>
 

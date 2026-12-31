@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle, BookOpen, Brain, Bug, Check, CheckCircle2, ChevronDown,
-  Copy, ExternalLink, Eye, FileCode2, FileDiff, FilePlus2, Globe,
-  KeyRound, Layers, MessageSquare, Monitor, Paperclip, RefreshCw, RotateCcw,
-  Search, Send, Settings, Sparkles, StopCircle, Terminal, TestTube2, Trash2, Wand2,
+  Copy, ExternalLink, Eye, FileCode2, FileDiff, FilePlus2, FolderOpen, Globe,
+  KeyRound, Layers, MessageSquare, Monitor, Paperclip, Plus, RefreshCw, RotateCcw,
+  Search, Send, Settings, Sparkles, StopCircle, Terminal, TestTube2, Trash2, Wand2, X,
 } from 'lucide-react';
 import { api, streamSSE } from '../../api/client';
 import {
@@ -12,6 +12,16 @@ import {
 import { fmtShortcut } from '../../utils/platform';
 import { useDialog } from '../modals/DialogContext';
 
+interface WorkspaceContextInfo {
+  workspaceName: string;
+  workspaceRoot: string;
+  techStack?: string[];
+  modules?: string[];
+  totalFiles?: number;
+  includedFiles?: string[];
+  allFiles?: string[];
+}
+
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -19,6 +29,8 @@ interface ChatMessage {
   provider?: string;
   model?: string;
   thinking?: string;
+  contextInfo?: WorkspaceContextInfo | null;
+  toolLogs?: string[];
   content: string;
   plan?: VisualEditPlan | null;
   appliedCheckpointId?: string;
@@ -102,10 +114,16 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [aiMode, setAiMode] = useState<'visual-edit' | 'chat' | 'desktop-web'>('visual-edit');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
+  const [attachProject, setAttachProject] = useState(true);
   const [attachFile, setAttachFile] = useState(true);
   const [attachSelection, setAttachSelection] = useState(true);
   const [attachGitDiff, setAttachGitDiff] = useState(false);
   const [attachDbSchema, setAttachDbSchema] = useState(false);
+  const [wsContext, setWsContext] = useState<WorkspaceContextInfo | null>(null);
+  const [pinnedFiles, setPinnedFiles] = useState<string[]>([]);
+  const [filePickerOpen, setFilePickerOpen] = useState(false);
+  const [filePickerFilter, setFilePickerFilter] = useState('');
+  const filePickerRef = useRef<HTMLDivElement>(null);
   const [streaming, setStreaming] = useState(false);
   const [checkpoints, setCheckpoints] = useState<AICheckpoint[]>([]);
   const [applyingId, setApplyingId] = useState('');
@@ -196,10 +214,37 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     return () => clearTimeout(timer);
   }, []);
 
+  // Automatically bind AI Hub to whichever project is open in the left Project Tree
+  useEffect(() => {
+    setPinnedFiles([]);
+    setFilePickerOpen(false);
+    if (!workspaceRoot) {
+      setWsContext(null);
+      return;
+    }
+    let cancelled = false;
+    api<WorkspaceContextInfo>(`/api/ai/workspace-context?workspace=${encodeURIComponent(workspaceRoot)}`)
+      .then((info) => {
+        if (!cancelled && info?.workspaceName) setWsContext(info);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setWsContext({
+            workspaceName: workspaceRoot.split(/[\\/]/).filter(Boolean).pop() || 'Project',
+            workspaceRoot,
+          });
+        }
+      });
+    return () => { cancelled = true; };
+  }, [workspaceRoot]);
+
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
         setModelMenuOpen(false);
+      }
+      if (filePickerRef.current && !filePickerRef.current.contains(e.target as Node)) {
+        setFilePickerOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -441,6 +486,20 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       } else if (attachFile && activeFile?.content) {
         attachments.push({ kind: 'file', title: activeFile.relPath || activeFile.path, path: activeFile.path, content: activeFile.content });
       }
+      if (pinnedFiles.length > 0 && workspaceRoot) {
+        const sep = workspaceRoot.includes('\\') ? '\\' : '/';
+        const rootTrim = workspaceRoot.replace(/[\\/]+$/, '');
+        for (const rel of pinnedFiles) {
+          const abs = `${rootTrim}${sep}${rel.replace(/\//g, sep)}`;
+          if (attachments.some((a) => a.title === rel || a.path === abs)) continue;
+          try {
+            const fc = await api<{ content?: string }>(`/api/fs/read?path=${encodeURIComponent(abs)}`);
+            if (fc?.content) {
+              attachments.push({ kind: 'file', title: rel, path: rel, content: fc.content });
+            }
+          } catch {}
+        }
+      }
       if (attachGitDiff) {
         try {
           const d = await api<{ diff: string }>('/api/git/diff-all?staged=false&includeUntracked=true');
@@ -467,7 +526,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     setMessages((prev) => [
       ...prev,
       userMsg,
-      { id: asstId, role: 'assistant', mode: action === 'visual-edit' ? 'visual-edit' : 'chat', provider: currentProvider?.shortName || currentProvider?.name || providerId, model: usedModel, thinking: '', content: '' },
+      { id: asstId, role: 'assistant', mode: action === 'visual-edit' ? 'visual-edit' : 'chat', provider: currentProvider?.shortName || currentProvider?.name || providerId, model: usedModel, thinking: '', contextInfo: null, toolLogs: [], content: '' },
     ]);
     if (!textOverride) setInput('');
     setStreaming(true);
@@ -479,9 +538,16 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     try {
       await streamSSE(
         '/api/ai/stream',
-        { providerId, model: usedModel, action, prompt: promptText, workspace: workspaceRoot, attachments, history },
+        { providerId, model: usedModel, action, prompt: promptText, workspace: workspaceRoot, includeProject: attachProject, attachments, history },
         (evt) => {
-          if (evt.type === 'thinking') {
+          if (evt.type === 'context') {
+            try {
+              const info = JSON.parse(evt.data) as WorkspaceContextInfo;
+              setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, contextInfo: info } : m)));
+            } catch {}
+          } else if (evt.type === 'tool') {
+            setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, toolLogs: [...(m.toolLogs || []), evt.data] } : m)));
+          } else if (evt.type === 'thinking') {
             setMessages((prev) => prev.map((m) => (m.id === asstId ? { ...m, thinking: (m.thinking || '') + evt.data } : m)));
           } else if (evt.type === 'chunk') {
             accumulated += evt.data;
@@ -1165,6 +1231,157 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             </div>
           )}
         </div>
+
+        {/* Linked Left Project Workspace Indicator & Quick File Pin Picker */}
+        <div
+          ref={filePickerRef}
+          data-testid="ai-linked-workspace"
+          style={{
+            position: 'relative',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            padding: '4px 8px',
+            borderRadius: 7,
+            background: workspaceRoot && attachProject ? 'rgba(25, 240, 160, 0.06)' : 'var(--bg-panel-alt)',
+            border: `1px solid ${workspaceRoot && attachProject ? 'rgba(25, 240, 160, 0.24)' : 'var(--border)'}`,
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}>
+            <span
+              style={{
+                width: 6,
+                height: 6,
+                borderRadius: '50%',
+                background: workspaceRoot && attachProject ? 'var(--green-bright)' : 'var(--text-muted)',
+                boxShadow: workspaceRoot && attachProject ? '0 0 6px rgba(82, 211, 148, 0.7)' : 'none',
+                flexShrink: 0,
+              }}
+            />
+            <FolderOpen size={11.5} color={workspaceRoot ? 'var(--cyan)' : 'var(--text-muted)'} style={{ flexShrink: 0 }} />
+            {workspaceRoot ? (
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  color: 'var(--text-primary)',
+                  fontWeight: 600,
+                }}
+                title={`${workspaceRoot}${wsContext?.techStack?.length ? ` · ${wsContext.techStack.join(', ')}` : ''}`}
+              >
+                {wsContext?.workspaceName || workspaceRoot.split(/[\\/]/).filter(Boolean).pop()}
+              </span>
+            ) : (
+              <span style={{ color: 'var(--text-muted)' }}>未打开左侧项目</span>
+            )}
+            {workspaceRoot && wsContext?.techStack && wsContext.techStack.length > 0 && (
+              <span
+                className="pill pill-blue"
+                style={{ fontSize: 9.5, padding: '0 5px', height: 16, flexShrink: 0, maxWidth: 112, overflow: 'hidden', textOverflow: 'ellipsis' }}
+              >
+                {wsContext.techStack.slice(0, 2).join(' · ')}
+              </span>
+            )}
+            {workspaceRoot && typeof wsContext?.totalFiles === 'number' && wsContext.totalFiles > 0 && (
+              <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)', flexShrink: 0 }}>
+                {wsContext.totalFiles} 文件
+              </span>
+            )}
+          </div>
+
+          {workspaceRoot && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              data-testid="ai-add-file-btn"
+              style={{ height: 20, padding: '0 6px', fontSize: 10.5, color: 'var(--accent-text)', flexShrink: 0 }}
+              onClick={() => {
+                setFilePickerFilter('');
+                setFilePickerOpen((v) => !v);
+              }}
+              title="从左侧项目树挑选任意文件附带到对话上下文"
+            >
+              <Plus size={10.5} /> 引用文件
+            </button>
+          )}
+
+          {filePickerOpen && workspaceRoot && (
+            <div
+              data-testid="ai-file-picker-popover"
+              style={{
+                position: 'absolute',
+                top: 30,
+                left: 0,
+                right: 0,
+                zIndex: 85,
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-strong)',
+                borderRadius: 9,
+                boxShadow: '0 14px 32px rgba(0,0,0,0.45)',
+                padding: 7,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <Search size={12} color="var(--text-muted)" />
+                <input
+                  className="input mono"
+                  autoFocus
+                  data-testid="ai-file-picker-input"
+                  style={{ flex: 1, height: 24, fontSize: 11 }}
+                  placeholder="搜索项目文件（如 pom.xml / Service / README）..."
+                  value={filePickerFilter}
+                  onChange={(e) => setFilePickerFilter(e.target.value)}
+                />
+              </div>
+              <div style={{ maxHeight: 200, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {(wsContext?.allFiles || [])
+                  .filter((f) => !filePickerFilter.trim() || f.toLowerCase().includes(filePickerFilter.trim().toLowerCase()))
+                  .slice(0, 40)
+                  .map((rel) => {
+                    const already = pinnedFiles.includes(rel);
+                    return (
+                      <button
+                        key={rel}
+                        type="button"
+                        data-testid="ai-file-picker-item"
+                        onClick={() => {
+                          setPinnedFiles((prev) => (prev.includes(rel) ? prev.filter((x) => x !== rel) : [...prev.slice(-7), rel]));
+                          setFilePickerOpen(false);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          padding: '4px 7px',
+                          borderRadius: 5,
+                          border: 'none',
+                          background: already ? 'var(--bg-active)' : 'transparent',
+                          color: already ? 'var(--accent-text)' : 'var(--text-primary)',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          fontSize: 11,
+                          fontFamily: 'var(--font-mono)',
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{rel}</span>
+                        {already && <Check size={11} color="var(--green-bright)" style={{ flexShrink: 0 }} />}
+                      </button>
+                    );
+                  })}
+                {((wsContext?.allFiles || []).filter((f) => !filePickerFilter.trim() || f.toLowerCase().includes(filePickerFilter.trim().toLowerCase())).length === 0) && (
+                  <div style={{ padding: 8, textAlign: 'center', fontSize: 11, color: 'var(--text-muted)' }}>未匹配到项目文件</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Detailed Settings / API Key Drawer */}
@@ -1702,6 +1919,15 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               <button
                 className="ai-prompt-chip"
+                data-testid="ai-quick-explain-project"
+                disabled={!workspaceRoot}
+                onClick={() => sendPrompt(`请结合当前打开项目「${wsContext?.workspaceName || '当前工程'}」的真实目录结构、配置文件与核心源码，介绍这个项目是干啥的、包含哪些模块以及核心入口与启动方式。`, 'explain')}
+              >
+                <FolderOpen size={12} color="var(--green-bright)" />
+                <span>解读整个项目</span>
+              </button>
+              <button
+                className="ai-prompt-chip"
                 disabled={!activeFile}
                 onClick={() => onTriggerInlineEdit?.()}
               >
@@ -1757,6 +1983,47 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 </span>
                 {m.model && <span className="mono" style={{ fontSize: 10, opacity: 0.75 }}>{m.model}</span>}
               </div>
+              {m.role === 'assistant' && (m.contextInfo || (m.toolLogs && m.toolLogs.length > 0)) && (
+                <details
+                  data-testid="ai-msg-context-pill"
+                  style={{
+                    marginBottom: 6,
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    border: '1px solid rgba(25, 240, 160, 0.24)',
+                    background: 'rgba(25, 240, 160, 0.05)',
+                    fontSize: 10.5,
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <summary style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, listStyle: 'none' }}>
+                    <FolderOpen size={11} color="var(--green-bright)" style={{ flexShrink: 0 }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                      已关联项目 <strong style={{ color: 'var(--text-primary)' }}>{m.contextInfo?.workspaceName}</strong>
+                      {m.contextInfo?.includedFiles && m.contextInfo.includedFiles.length > 0
+                        ? ` · 自动读取 ${m.contextInfo.includedFiles.slice(0, 3).join(', ')}${m.contextInfo.includedFiles.length > 3 ? ` (+${m.contextInfo.includedFiles.length - 3})` : ''}`
+                        : ''}
+                      {m.toolLogs && m.toolLogs.length > 0 ? ` · 工具调用 ${m.toolLogs.length} 次` : ''}
+                    </span>
+                    <ChevronDown size={10} style={{ flexShrink: 0 }} />
+                  </summary>
+                  <div style={{ marginTop: 5, display: 'flex', flexDirection: 'column', gap: 3, fontFamily: 'var(--font-mono)', fontSize: 10 }}>
+                    {m.contextInfo?.techStack && m.contextInfo.techStack.length > 0 && (
+                      <div>技术栈: {m.contextInfo.techStack.join(' · ')}{m.contextInfo.modules?.length ? ` | 模块: ${m.contextInfo.modules.join(', ')}` : ''}</div>
+                    )}
+                    {m.contextInfo?.includedFiles && m.contextInfo.includedFiles.length > 0 && (
+                      <div style={{ color: 'var(--cyan)', wordBreak: 'break-all' }}>
+                        已注入文件: {m.contextInfo.includedFiles.join(', ')}
+                      </div>
+                    )}
+                    {m.toolLogs && m.toolLogs.length > 0 && (
+                      <div style={{ color: 'var(--green-bright)' }}>
+                        实时检索: {m.toolLogs.join(' → ')}
+                      </div>
+                    )}
+                  </div>
+                </details>
+              )}
               {m.thinking && (
                 <details
                   style={{
@@ -1811,17 +2078,40 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       {/* Cursor-Grade Floating AI Composer */}
       <div style={{ padding: '8px 9px 9px', borderTop: '1px solid var(--border)', background: 'var(--bg-panel)' }}>
         <div className="ai-composer-box" data-testid="ai-composer-box">
+          {pinnedFiles.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
+              {pinnedFiles.map((rel) => (
+                <span
+                  key={rel}
+                  data-testid="ai-pinned-file-chip"
+                  className="pill pill-blue"
+                  style={{ fontSize: 10, padding: '1px 6px', gap: 4, maxWidth: '100%' }}
+                >
+                  <FileCode2 size={10} />
+                  <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 160 }}>{rel}</span>
+                  <X
+                    size={10}
+                    style={{ cursor: 'pointer', flexShrink: 0 }}
+                    onClick={() => setPinnedFiles((prev) => prev.filter((x) => x !== rel))}
+                  />
+                </span>
+              ))}
+            </div>
+          )}
           <textarea
             rows={2}
+            data-testid="ai-composer-textarea"
             style={{
               width: '100%', resize: 'none', background: 'transparent', border: 'none', outline: 'none',
               color: 'var(--text-primary)', fontSize: 12.5, fontFamily: 'inherit', lineHeight: 1.48,
               padding: 0,
             }}
             placeholder={
-              aiMode === 'visual-edit'
-                ? `让 ${currentProvider?.shortName || 'AI'} 可视化写代码或重构多文件...`
-                : `向 ${currentProvider?.shortName || 'AI'} 提问（解读 / 排查 / SQL）...`
+              workspaceRoot
+                ? `已关联「${wsContext?.workspaceName || workspaceRoot.split(/[\\/]/).filter(Boolean).pop()}」，直接提问或让 ${currentProvider?.shortName || 'AI'} 改代码...`
+                : aiMode === 'visual-edit'
+                  ? `让 ${currentProvider?.shortName || 'AI'} 可视化写代码或重构多文件...`
+                  : `向 ${currentProvider?.shortName || 'AI'} 提问（解读 / 排查 / SQL）...`
             }
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -1835,6 +2125,16 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingTop: 2 }}>
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center', minWidth: 0 }}>
               <Paperclip size={11} color="var(--text-muted)" style={{ flexShrink: 0, marginRight: 1 }} />
+              <button
+                type="button"
+                data-testid="ai-ctx-project"
+                className={`ctx-chip ${attachProject && workspaceRoot ? 'active' : ''}`}
+                aria-pressed={Boolean(attachProject && workspaceRoot)}
+                onClick={() => setAttachProject((v) => !v)}
+                title={workspaceRoot ? `自动关联左侧项目「${wsContext?.workspaceName || ''}」的目录树、配置与相关源码` : '打开左侧项目后自动启用全项目上下文'}
+              >
+                @项目
+              </button>
               <button
                 type="button"
                 data-testid="ai-ctx-file"
@@ -1889,6 +2189,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             ) : (
               <button
                 type="button"
+                data-testid="ai-composer-send-btn"
                 className="btn btn-primary btn-sm"
                 style={{ height: 27, width: 27, padding: 0, borderRadius: 8, flexShrink: 0 }}
                 disabled={!input.trim()}

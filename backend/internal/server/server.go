@@ -304,6 +304,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ai/models", s.handleAIModels)
 	mux.HandleFunc("/api/ai/test", s.handleAITest)
 	mux.HandleFunc("/api/ai/stream", s.handleAIStream)
+	mux.HandleFunc("/api/ai/workspace-context", s.handleAIWorkspaceContext)
 	mux.HandleFunc("/api/ai/parse-plan", s.handleAIParsePlan)
 	mux.HandleFunc("/api/ai/apply-plan", s.handleAIApplyPlan)
 	mux.HandleFunc("/api/ai/checkpoints", s.handleAICheckpoints)
@@ -3200,6 +3201,15 @@ func (s *Server) handleAIStream(w http.ResponseWriter, r *http.Request) {
 		req.Workspace = s.WS.Root()
 	}
 	s.AI.StreamPrompt(w, r, req)
+}
+
+func (s *Server) handleAIWorkspaceContext(w http.ResponseWriter, r *http.Request) {
+	ws := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	if ws == "" {
+		ws = s.WS.Root()
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	writeJSON(w, ai.InspectWorkspaceContext(ws, q))
 }
 
 func (s *Server) handleGitConfig(w http.ResponseWriter, r *http.Request) {

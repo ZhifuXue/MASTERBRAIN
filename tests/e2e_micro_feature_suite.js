@@ -2897,6 +2897,127 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         try { execFileSync('git', ['remote', 'remove', 'origin'], { cwd: microWS, stdio: 'pipe' }); } catch {}
       }
     });
+
+    // TC-185: Right-Hand AI Hub Deep Project Linkage (@项目 Auto-Context, Linked Workspace Bar, File Pin Picker & Context Proof Pill)
+    await step('TC-185', 'AI Hub Live Project Linkage, @项目 Default Auto-Context, File Pin Picker & Real Grounded Stream', async () => {
+      const http = require('http');
+      let capturedUserPrompt = '';
+      let capturedSystemPrompt = '';
+      const mockAiSrv = http.createServer((req, res) => {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          try {
+            const parsed = JSON.parse(raw || '{}');
+            for (const m of parsed.messages || []) {
+              if (m.role === 'system') capturedSystemPrompt = String(m.content || '');
+              if (m.role === 'user') capturedUserPrompt = String(m.content || '');
+            }
+          } catch {}
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '已自动读取当前工程目录与源码，项目包含 OrderApp.java 与核心服务模块。' } }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+        });
+      });
+      await new Promise((resolve) => mockAiSrv.listen(0, '127.0.0.1', resolve));
+      const mockPort = mockAiSrv.address().port;
+      const mockProvId = 'tc185-mock-ai';
+
+      try {
+        await apiCall('/api/ai/providers', 'POST', {
+          id: mockProvId,
+          name: 'TC185 Mock AI',
+          shortName: 'MockAI',
+          category: 'cloud',
+          mode: 'http',
+          baseUrl: `http://127.0.0.1:${mockPort}`,
+          apiKey: 'sk-tc185-mock',
+          model: 'deepseek-chat',
+          requiresKey: true,
+        });
+
+        // Ensure AI Hub right panel is open (and remount/refresh providers cleanly)
+        const aiOpenAlready = await evalInPage(`Boolean(document.querySelector('[data-testid="ai-composer-box"]'))`);
+        if (aiOpenAlready) {
+          await evalInPage(`document.querySelector('[title*="AI 原生编程工作台"]')?.click()`);
+          await sleep(150);
+        }
+        await evalInPage(`document.querySelector('[title*="AI 原生编程工作台"]')?.click()`);
+        await waitForSelector('[data-testid="ai-linked-workspace"]', 6000);
+        await waitForSelector('[data-testid="ai-ctx-project"]', 5000);
+        await sleep(300);
+
+        // 1. Verify linked workspace badge displays left project name & @项目 chip is active by default
+        const wsFolderName = path.basename(microWS);
+        const linkState = await evalInPage(`({
+          barText: document.querySelector('[data-testid="ai-linked-workspace"]')?.innerText || '',
+          projPressed: document.querySelector('[data-testid="ai-ctx-project"]')?.getAttribute('aria-pressed'),
+        })`);
+        assert(
+          linkState.barText.includes(wsFolderName) && linkState.barText.includes('文件') && linkState.projPressed === 'true',
+          `Expected AI Hub linked workspace bar to show "${wsFolderName}" + file count and @项目 active by default, got: ${JSON.stringify(linkState)}`,
+        );
+
+        // 2. Open "+ 引用文件" picker -> filter OrderApp -> pin file chip above composer
+        await evalInPage(`document.querySelector('[data-testid="ai-add-file-btn"]').click()`);
+        await waitForSelector('[data-testid="ai-file-picker-popover"]', 4000);
+        await evalInPage(`(() => {
+          const inp = document.querySelector('[data-testid="ai-file-picker-input"]');
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(inp, 'OrderApp');
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await sleep(150);
+        await waitForSelector('[data-testid="ai-file-picker-item"]', 4000);
+        await evalInPage(`document.querySelector('[data-testid="ai-file-picker-item"]').click()`);
+        await waitForSelector('[data-testid="ai-pinned-file-chip"]', 4000);
+
+        // 3. Select mock provider via [data-testid="ai-provider-select"], type project question, and send
+        await waitForSelector('[data-testid="ai-provider-select"]', 4000);
+        await evalInPage(`(() => {
+          const sel = document.querySelector('[data-testid="ai-provider-select"]');
+          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+          setter.call(sel, '${mockProvId}');
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await sleep(200);
+        await evalInPage(`(() => {
+          const ta = document.querySelector('[data-testid="ai-composer-textarea"]');
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+          setter.call(ta, '这个项目是干啥的');
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await sleep(120);
+        await evalInPage(`document.querySelector('[data-testid="ai-composer-send-btn"]').click()`);
+
+        // 4. Wait for live SSE context proof pill & grounded assistant reply
+        await waitForSelector('[data-testid="ai-msg-context-pill"]', 8000);
+        await sleep(500);
+        const msgCheck = await evalInPage(`({
+          pill: document.querySelector('[data-testid="ai-msg-context-pill"]')?.innerText || '',
+          msgs: Array.from(document.querySelectorAll('.ai-msg-assistant')).map((e) => e.innerText).join('\\n'),
+        })`);
+        assert(
+          msgCheck.pill.includes('已关联项目') && msgCheck.pill.includes(wsFolderName),
+          `Expected assistant message context proof pill referencing "${wsFolderName}", got: ${JSON.stringify(msgCheck)}`,
+        );
+        assert(
+          msgCheck.msgs.includes('OrderApp.java'),
+          `Expected grounded assistant response rendered in AI Hub, got: ${msgCheck.msgs}`,
+        );
+        assert(
+          capturedSystemPrompt.includes('Workspace Project Context') &&
+            capturedUserPrompt.includes('=== Workspace Project Context') &&
+            capturedUserPrompt.includes(wsFolderName) &&
+            !capturedUserPrompt.includes('go:internal/service/auth.go'),
+          `Expected backend to inject real workspace context without Go example hallucination; sys=${capturedSystemPrompt.slice(0, 120)} prompt=${capturedUserPrompt.slice(0, 300)}`,
+        );
+      } finally {
+        await apiCall(`/api/ai/providers?id=${encodeURIComponent(mockProvId)}`, 'DELETE').catch(() => {});
+        await new Promise((resolve) => mockAiSrv.close(resolve));
+      }
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }

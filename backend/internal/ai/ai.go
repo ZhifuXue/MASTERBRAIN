@@ -57,13 +57,14 @@ type ChatTurn struct {
 }
 
 type PromptRequest struct {
-	ProviderID  string              `json:"providerId"`
-	Model       string              `json:"model,omitempty"` // Optional per-request model override
-	Action      string              `json:"action"`          // "chat", "explain", "refactor", "bugs", "tests", "commit-msg", "code-review", "sql"
-	Prompt      string              `json:"prompt"`
-	Workspace   string              `json:"workspace"`
-	Attachments []ContextAttachment `json:"attachments,omitempty"`
-	History     []ChatTurn          `json:"history,omitempty"`
+	ProviderID     string              `json:"providerId"`
+	Model          string              `json:"model,omitempty"` // Optional per-request model override
+	Action         string              `json:"action"`          // "chat", "explain", "refactor", "bugs", "tests", "commit-msg", "code-review", "sql"
+	Prompt         string              `json:"prompt"`
+	Workspace      string              `json:"workspace"`
+	IncludeProject *bool               `json:"includeProject,omitempty"` // Default true for interactive actions
+	Attachments    []ContextAttachment `json:"attachments,omitempty"`
+	History        []ChatTurn          `json:"history,omitempty"`
 }
 
 type TestResult struct {
@@ -1170,25 +1171,43 @@ func wantsChineseCommit(prompt string) bool {
 		strings.Contains(low, "single-line-zh")
 }
 
-func systemPromptForAction(action string, prompt ...string) string {
+func shouldAttachWorkspaceContext(req PromptRequest) bool {
+	if strings.TrimSpace(req.Workspace) == "" {
+		return false
+	}
+	if req.IncludeProject != nil && !*req.IncludeProject {
+		return false
+	}
+	switch req.Action {
+	case "commit-msg", "code-review", "inline-edit":
+		return false
+	default:
+		return true
+	}
+}
+
+func systemPromptForAction(action string, hasWorkspace bool, prompt ...string) string {
 	if action == "commit-msg" {
 		if len(prompt) > 0 && wantsChineseCommit(prompt[0]) {
 			return "你是一名资深研发工程师，正在使用类似京东 DevHelper / JoyCode 的规范生成 Git Commit Message。请严格使用 Conventional Commits 格式（如 feat(scope): 简明中文描述），主题与正文使用地道简洁的简体中文，保留类名、方法名与文件名原样。仅输出最终提交信息纯文本，严禁包裹 Markdown 代码块（```）、严禁输出 <think> 思考标签、严禁添加任何寒暄或解释。"
 		}
 		return "You are a senior software engineer writing a Git commit message in Conventional Commits format (type(scope): subject). Output ONLY the raw commit message (concise subject line <= 72 chars, optional blank line and bullet points). Do NOT wrap in markdown code fences, do NOT output <think> reasoning tags, and do NOT add conversational preamble or explanations."
 	}
+	if hasWorkspace {
+		return "You are an expert AI coding assistant directly integrated with the user's open local workspace inside MASTERBRAIN IDE. The user message includes `=== Workspace Project Context ===` containing the REAL project tree, build manifests, README, and relevant source files read directly from disk (and read-only workspace tools may also be available to inspect additional files). ALWAYS ground your answers strictly in these actual project files — NEVER claim you lack access to the local workspace and NEVER guess an unrelated language or stack."
+	}
 	return "You are an expert AI coding assistant inside MASTERBRAIN IDE. Give clear, accurate, concise engineering answers and put complete code edits inside fenced code blocks."
 }
 
 var reANSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
-func buildFullPrompt(req PromptRequest) string {
+func buildFullPrompt(req PromptRequest, wsPacket *WorkspaceContextPacket) string {
 	var sb strings.Builder
 	switch req.Action {
 	case "explain":
-		sb.WriteString("You are an expert senior software engineer inside JetLite IDE. Explain the following code clearly, concisely, and accurately (architecture, control flow, edge cases).\n\n")
+		sb.WriteString("You are an expert senior software engineer inside MASTERBRAIN IDE. Explain the following project/code clearly, concisely, and accurately (architecture, modules, control flow, edge cases).\n\n")
 	case "refactor":
-		sb.WriteString("You are an expert senior software engineer inside JetLite IDE. Refactor the provided code for better clarity, performance, and maintainability. Output the complete refactored code in a single fenced code block so the user can apply it via Diff Preview.\n\n")
+		sb.WriteString("You are an expert senior software engineer inside MASTERBRAIN IDE. Refactor the provided code for better clarity, performance, and maintainability. Output the complete refactored code in a single fenced code block so the user can apply it via Diff Preview.\n\n")
 	case "bugs":
 		sb.WriteString("You are a strict code auditor. Analyze the provided code for bugs, race conditions, null/nil hazards, security issues, and edge cases. Provide concrete fixes in fenced code blocks.\n\n")
 	case "tests":
@@ -1204,15 +1223,20 @@ func buildFullPrompt(req PromptRequest) string {
 	case "sql":
 		sb.WriteString("You are a database expert. Generate an accurate, optimized SQL query answering the user's request based on the provided database schema. Put the SQL in a ```sql fenced block.\n\n")
 	case "inline-edit":
-		sb.WriteString("You are an expert inline AI code editor inside JetLite IDE. Edit or generate code strictly according to the user's instruction for the selected snippet / cursor insertion point. Output ONLY the clean replacement code inside a single fenced code block (```lang ... ```) with NO surrounding explanation, keeping the exact indentation style of the surrounding file.\n\n")
+		sb.WriteString("You are an expert inline AI code editor inside MASTERBRAIN IDE. Edit or generate code strictly according to the user's instruction for the selected snippet / cursor insertion point. Output ONLY the clean replacement code inside a single fenced code block (```lang ... ```) with NO surrounding explanation, keeping the exact indentation style of the surrounding file.\n\n")
 	case "visual-edit":
-		sb.WriteString("You are an expert visual AI coding agent inside JetLite IDE. You can modify existing files and create new files cleanly.\n")
-		sb.WriteString("IMPORTANT OUTPUT FORMAT:\n")
-		sb.WriteString("1. First write a crisp 1-3 line summary of your plan.\n")
-		sb.WriteString("2. For EACH file you modify or create, output a fenced code block whose header includes the exact workspace-relative file path like:\n")
-		sb.WriteString("   ```go:internal/service/auth.go\n   ...complete updated or new file content...\n   ```\n")
-		sb.WriteString("   (You may also use <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks inside ```lang:path/to/file for surgical edits on large files.)\n")
-		sb.WriteString("3. Ensure all code compiles cleanly with zero placeholders or ellipsis comments.\n\n")
+		sb.WriteString("You are an expert AI coding agent inside MASTERBRAIN IDE connected directly to the user's local project.\n")
+		sb.WriteString("GUIDELINES:\n")
+		sb.WriteString("1. If the user is asking a question (e.g., explaining what the project does, architecture, modules, tracing code), answer clearly and accurately grounded in the real workspace files below — do NOT fabricate unnecessary file edit blocks.\n")
+		sb.WriteString("2. When the user asks to modify or create files:\n")
+		sb.WriteString("   - First write a crisp 1-3 line summary of your plan.\n")
+		sb.WriteString("   - For EACH file you modify or create, output a fenced code block whose header uses the exact language and workspace-relative path of the target project, e.g. ```<lang>:<relative/path/to/file> (you may also use <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks inside it for surgical edits).\n")
+		sb.WriteString("   - Ensure all code matches the project's actual language/tech stack and compiles cleanly with zero placeholders.\n\n")
+	}
+
+	if wsPacket != nil && strings.TrimSpace(wsPacket.Prompt) != "" {
+		sb.WriteString(wsPacket.Prompt)
+		sb.WriteString("\n")
 	}
 
 	if len(req.Attachments) > 0 {
@@ -1228,7 +1252,11 @@ func buildFullPrompt(req PromptRequest) string {
 			}
 			sb.WriteString(fmt.Sprintf("\n--- [%s] %s (%s) ---\n%s\n", att.Kind, att.Title, att.Path, content))
 		}
-		sb.WriteString("\n=== User Request ===\n")
+		sb.WriteString("\n")
+	}
+
+	if (wsPacket != nil && strings.TrimSpace(wsPacket.Prompt) != "") || len(req.Attachments) > 0 {
+		sb.WriteString("=== User Request ===\n")
 	}
 	sb.WriteString(req.Prompt)
 	return sb.String()
@@ -1271,14 +1299,32 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 		prov.Model = strings.TrimSpace(req.Model)
 	}
 
-	fullPrompt := buildFullPrompt(req)
-	sysPrompt := systemPromptForAction(req.Action, req.Prompt)
+	var wsPacket *WorkspaceContextPacket
+	workspaceForTools := ""
+	if shouldAttachWorkspaceContext(req) {
+		var attachedPaths []string
+		for _, att := range req.Attachments {
+			if att.Path != "" {
+				attachedPaths = append(attachedPaths, att.Path)
+			}
+		}
+		wsPacket = BuildWorkspaceContext(req.Workspace, req.Prompt, attachedPaths)
+		if wsPacket != nil {
+			workspaceForTools = wsPacket.Summary.WorkspaceRoot
+			if metaBytes, err := json.Marshal(wsPacket.Summary); err == nil {
+				send("context", string(metaBytes))
+			}
+		}
+	}
+
+	fullPrompt := buildFullPrompt(req, wsPacket)
+	sysPrompt := systemPromptForAction(req.Action, wsPacket != nil, req.Prompt)
 
 	if prov.Mode == "http" {
 		if isAnthropicProvider(prov) {
 			m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
 		} else {
-			m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
+			m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, workspaceForTools, send)
 		}
 		return
 	}
@@ -1303,7 +1349,7 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 			if isAnthropicProvider(prov) {
 				m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
 			} else {
-				m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
+				m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, workspaceForTools, send)
 			}
 			return
 		}
@@ -1492,7 +1538,7 @@ func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, his
 		model = "claude-sonnet-4-6"
 	}
 	if strings.TrimSpace(sysPrompt) == "" {
-		sysPrompt = systemPromptForAction("")
+		sysPrompt = systemPromptForAction("", false)
 	}
 	payload := map[string]interface{}{
 		"model":      model,
@@ -1562,7 +1608,13 @@ func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, his
 	send("done", "")
 }
 
-func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history []ChatTurn, sysPrompt string, fullPrompt string, send func(evt, text string)) {
+type streamedToolCall struct {
+	ID   string
+	Name string
+	Args strings.Builder
+}
+
+func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history []ChatTurn, sysPrompt string, fullPrompt string, workspaceRoot string, send func(evt, text string)) {
 	if prov.BaseURL == "" {
 		send("error", "Base URL is required for HTTP provider")
 		send("done", "")
@@ -1576,10 +1628,10 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 	}
 
 	if strings.TrimSpace(sysPrompt) == "" {
-		sysPrompt = systemPromptForAction("")
+		sysPrompt = systemPromptForAction("", workspaceRoot != "")
 	}
-	messages := make([]map[string]string, 0, len(history)+2)
-	messages = append(messages, map[string]string{
+	messages := make([]map[string]interface{}, 0, len(history)+6)
+	messages = append(messages, map[string]interface{}{
 		"role":    "system",
 		"content": sysPrompt,
 	})
@@ -1594,116 +1646,222 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 			if len(c) > 8000 {
 				c = c[:8000]
 			}
-			messages = append(messages, map[string]string{"role": h.Role, "content": c})
+			messages = append(messages, map[string]interface{}{"role": h.Role, "content": c})
 		}
 	}
-	messages = append(messages, map[string]string{"role": "user", "content": fullPrompt})
+	messages = append(messages, map[string]interface{}{"role": "user", "content": fullPrompt})
 
 	endpoint := strings.TrimRight(prov.BaseURL, "/") + "/chat/completions"
-	payload := map[string]interface{}{
-		"model":    prov.Model,
-		"stream":   true,
-		"messages": messages,
-	}
-	bodyBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(bodyBytes))
-	if err != nil {
-		send("error", err.Error())
-		send("done", "")
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-
 	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Do(req)
-	if err != nil {
-		send("error", "HTTP request failed: "+err.Error())
-		send("done", "")
-		return
-	}
-	defer resp.Body.Close()
+	useTools := workspaceRoot != "" && modelSupportsWorkspaceTools(prov)
+	toolsDef := workspaceToolDefinitionsOpenAI()
 
-	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		send("error", fmt.Sprintf("%s 返回 HTTP %d: %s", prov.Name, resp.StatusCode, strings.TrimSpace(string(b))))
-		send("done", "")
-		return
-	}
+	const maxToolRounds = 4
+	for round := 0; round < maxToolRounds; round++ {
+		payload := map[string]interface{}{
+			"model":    prov.Model,
+			"stream":   true,
+			"messages": messages,
+		}
+		if useTools && round < maxToolRounds-1 {
+			payload["tools"] = toolsDef
+			payload["tool_choice"] = "auto"
+		}
+		bodyBytes, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			send("error", err.Error())
+			send("done", "")
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
 
-	// Support both SSE streaming AND non-streaming JSON fallback (some proxies ignore stream:true)
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
-		var full struct {
-			Choices []struct {
-				Message struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-				} `json:"message"`
-			} `json:"choices"`
+		resp, err := client.Do(req)
+		if err != nil {
+			send("error", "HTTP request failed: "+err.Error())
+			send("done", "")
+			return
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&full); err == nil && len(full.Choices) > 0 {
-			if rc := full.Choices[0].Message.ReasoningContent; rc != "" {
-				send("thinking", rc)
-			}
-			if txt := full.Choices[0].Message.Content; txt != "" {
-				send("chunk", txt)
-			}
-		}
-		send("done", "")
-		return
-	}
 
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	inThinkTag := false
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "[DONE]" || data == "" {
-			if data == "[DONE]" {
-				break
+		if resp.StatusCode >= 400 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			// Automatic zero-breakage fallback if a provider/model rejects OpenAI tools schema
+			if useTools && (resp.StatusCode == 400 || resp.StatusCode == 422) {
+				useTools = false
+				round--
+				continue
 			}
-			continue
+			send("error", fmt.Sprintf("%s 返回 HTTP %d: %s", prov.Name, resp.StatusCode, strings.TrimSpace(string(b))))
+			send("done", "")
+			return
 		}
-		var chunk struct {
-			Choices []struct {
-				Delta struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-					Reasoning        string `json:"reasoning"`
-				} `json:"delta"`
-				Message struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-				} `json:"message"`
-			} `json:"choices"`
+
+		var roundText strings.Builder
+		var toolCalls []*streamedToolCall
+		ensureTool := func(idx int) *streamedToolCall {
+			if idx < 0 {
+				idx = 0
+			}
+			for len(toolCalls) <= idx {
+				toolCalls = append(toolCalls, &streamedToolCall{})
+			}
+			return toolCalls[idx]
 		}
-		if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Choices) == 0 {
-			continue
+
+		// Support both SSE streaming AND non-streaming JSON fallback (some proxies ignore stream:true)
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		if strings.Contains(ct, "application/json") && !strings.Contains(ct, "event-stream") {
+			var full struct {
+				Choices []struct {
+					Message struct {
+						Content          string `json:"content"`
+						ReasoningContent string `json:"reasoning_content"`
+						ToolCalls        []struct {
+							ID       string `json:"id"`
+							Function struct {
+								Name      string `json:"name"`
+								Arguments string `json:"arguments"`
+							} `json:"function"`
+						} `json:"tool_calls"`
+					} `json:"message"`
+				} `json:"choices"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&full); err == nil && len(full.Choices) > 0 {
+				msg := full.Choices[0].Message
+				if msg.ReasoningContent != "" {
+					send("thinking", msg.ReasoningContent)
+				}
+				if msg.Content != "" {
+					roundText.WriteString(msg.Content)
+					send("chunk", msg.Content)
+				}
+				for i, tc := range msg.ToolCalls {
+					entry := ensureTool(i)
+					entry.ID = tc.ID
+					entry.Name = tc.Function.Name
+					entry.Args.WriteString(tc.Function.Arguments)
+				}
+			}
+			resp.Body.Close()
+		} else {
+			sc := bufio.NewScanner(resp.Body)
+			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+			inThinkTag := false
+			for sc.Scan() {
+				line := strings.TrimSpace(sc.Text())
+				if !strings.HasPrefix(line, "data:") {
+					continue
+				}
+				data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				if data == "[DONE]" || data == "" {
+					if data == "[DONE]" {
+						break
+					}
+					continue
+				}
+				var chunk struct {
+					Choices []struct {
+						Delta struct {
+							Content          string `json:"content"`
+							ReasoningContent string `json:"reasoning_content"`
+							Reasoning        string `json:"reasoning"`
+							ToolCalls        []struct {
+								Index    int    `json:"index"`
+								ID       string `json:"id"`
+								Function struct {
+									Name      string `json:"name"`
+									Arguments string `json:"arguments"`
+								} `json:"function"`
+							} `json:"tool_calls"`
+						} `json:"delta"`
+						Message struct {
+							Content          string `json:"content"`
+							ReasoningContent string `json:"reasoning_content"`
+						} `json:"message"`
+					} `json:"choices"`
+				}
+				if json.Unmarshal([]byte(data), &chunk) != nil || len(chunk.Choices) == 0 {
+					continue
+				}
+				ch := chunk.Choices[0]
+				if rc := ch.Delta.ReasoningContent; rc != "" {
+					send("thinking", rc)
+				} else if rc := ch.Delta.Reasoning; rc != "" {
+					send("thinking", rc)
+				} else if rc := ch.Message.ReasoningContent; rc != "" {
+					send("thinking", rc)
+				}
+				for _, tc := range ch.Delta.ToolCalls {
+					entry := ensureTool(tc.Index)
+					if tc.ID != "" {
+						entry.ID = tc.ID
+					}
+					if tc.Function.Name != "" {
+						entry.Name += tc.Function.Name
+					}
+					if tc.Function.Arguments != "" {
+						entry.Args.WriteString(tc.Function.Arguments)
+					}
+				}
+				txt := ch.Delta.Content
+				if txt == "" {
+					txt = ch.Message.Content
+				}
+				if txt == "" {
+					continue
+				}
+				roundText.WriteString(txt)
+				// Route inline <think>...</think> tags (MiniMax-M1 / DeepSeek R1 / QwQ) into thinking channel cleanly
+				emitTextWithThinkTags(txt, &inThinkTag, send)
+			}
+			resp.Body.Close()
 		}
-		ch := chunk.Choices[0]
-		if rc := ch.Delta.ReasoningContent; rc != "" {
-			send("thinking", rc)
-		} else if rc := ch.Delta.Reasoning; rc != "" {
-			send("thinking", rc)
-		} else if rc := ch.Message.ReasoningContent; rc != "" {
-			send("thinking", rc)
+
+		// Filter valid tool calls; if none, streaming is complete!
+		var validCalls []*streamedToolCall
+		for idx, tc := range toolCalls {
+			if strings.TrimSpace(tc.Name) != "" {
+				if tc.ID == "" {
+					tc.ID = fmt.Sprintf("call_%d_%d", round, idx)
+				}
+				validCalls = append(validCalls, tc)
+			}
 		}
-		txt := ch.Delta.Content
-		if txt == "" {
-			txt = ch.Message.Content
+		if len(validCalls) == 0 || workspaceRoot == "" {
+			break
 		}
-		if txt == "" {
-			continue
+
+		// Execute safe read-only workspace tools and feed real project files back to the LLM
+		asstToolCalls := make([]map[string]interface{}, 0, len(validCalls))
+		for _, tc := range validCalls {
+			asstToolCalls = append(asstToolCalls, map[string]interface{}{
+				"id":   tc.ID,
+				"type": "function",
+				"function": map[string]interface{}{
+					"name":      tc.Name,
+					"arguments": tc.Args.String(),
+				},
+			})
 		}
-		// Route inline <think>...</think> tags (MiniMax-M1 / DeepSeek R1 / QwQ) into thinking channel cleanly
-		emitTextWithThinkTags(txt, &inThinkTag, send)
+		messages = append(messages, map[string]interface{}{
+			"role":       "assistant",
+			"content":    roundText.String(),
+			"tool_calls": asstToolCalls,
+		})
+		for _, tc := range validCalls {
+			toolOut, label := ExecuteWorkspaceTool(workspaceRoot, tc.Name, tc.Args.String())
+			send("tool", label)
+			messages = append(messages, map[string]interface{}{
+				"role":         "tool",
+				"tool_call_id": tc.ID,
+				"name":         tc.Name,
+				"content":      toolOut,
+			})
+		}
 	}
 	send("done", "")
 }

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"jetlite-core/internal/ai"
 	"jetlite-core/internal/db"
 	"jetlite-core/internal/server"
 )
@@ -2588,6 +2589,177 @@ assert.equal(p2.json.total, 102);`
 		}()
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("masterbrain-stats.js runtime unit test failed: %v\n%s", err, string(out))
+		}
+	})
+
+	t.Run("TC254_AIWorkspaceProjectContextAndLiveTools", func(t *testing.T) {
+		qzDir := filepath.Join(t.TempDir(), "qztaskcenter")
+		mustMakeFile := func(rel, content string) {
+			t.Helper()
+			p := filepath.Join(qzDir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		mustMakeFile("pom.xml", `<project><groupId>com.qz</groupId><artifactId>qztaskcenter</artifactId><parent><artifactId>spring-boot-starter-parent</artifactId></parent><modules><module>qz-task</module><module>qz-task-api</module></modules></project>`)
+		mustMakeFile("README.md", "# qztaskcenter\n\n分布式异步任务调度与执行中台，基于 Spring Boot 多模块架构。\n")
+		mustMakeFile("qz-task/pom.xml", `<project><artifactId>qz-task</artifactId><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>`)
+		mustMakeFile("qz-task/src/main/java/com/qz/TaskCenterApplication.java", "package com.qz;\n@SpringBootApplication\npublic class TaskCenterApplication { public static void main(String[] args) {} }\n")
+		mustMakeFile("qz-task/src/main/resources/application.yml", "spring:\n  datasource:\n    url: jdbc:mysql://127.0.0.1:3306/qz?password=super_secret_pw_999\n    password: super_secret_pw_999\n")
+		mustMakeFile("qz-task-api/pom.xml", `<project><artifactId>qz-task-api</artifactId></project>`)
+		mustMakeFile("qz-task-api/src/main/java/com/qz/api/TaskScheduleRpc.java", "package com.qz.api;\npublic interface TaskScheduleRpc { String submitAsyncTask(String jobId); }\n")
+
+		// 1. Verify /api/ai/workspace-context detects qztaskcenter, Spring Boot, Maven modules, and all source files
+		var wsCtx map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodGet, "/api/ai/workspace-context?workspace="+url.QueryEscape(qzDir), nil, tok), &wsCtx)
+		if wsCtx["workspaceName"] != "qztaskcenter" {
+			t.Fatalf("expected workspaceName=qztaskcenter, got %#v", wsCtx)
+		}
+		ctxJSON, _ := json.Marshal(wsCtx)
+		for _, want := range []string{"Java / Maven", "Spring Boot", "qz-task", "qz-task-api", "TaskScheduleRpc.java"} {
+			if !strings.Contains(string(ctxJSON), want) {
+				t.Fatalf("expected %q in /api/ai/workspace-context, got %s", want, string(ctxJSON))
+			}
+		}
+
+		// 2. Verify live /api/ai/stream with mock OpenAI-compatible LLM (simulating DeepSeek with 0 open editor tabs):
+		//    - Round 1 verifies real workspace context injected, secret redacted, NO go:internal/service/auth.go hallucination, and triggers read_workspace_file tool call
+		//    - Round 2 verifies tool output contains TaskScheduleRpc.java and streams final answer
+		var round1Prompt, round1Sys, round2ToolOut string
+		var sawTools bool
+		mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body struct {
+				Messages []map[string]any `json:"messages"`
+				Tools    []any            `json:"tools"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fl, _ := w.(http.Flusher)
+
+			// Check if this is Round 2 (contains role=tool message)
+			for _, msg := range body.Messages {
+				if msg["role"] == "tool" {
+					round2ToolOut = fmt.Sprint(msg["content"])
+					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"qztaskcenter 是 Spring Boot 多模块分布式任务中台，通过 TaskScheduleRpc.submitAsyncTask 提交任务。\"}}]}\n\n")
+					fmt.Fprintf(w, "data: [DONE]\n\n")
+					fl.Flush()
+					return
+				}
+			}
+
+			// Round 1 inspection
+			sawTools = len(body.Tools) > 0
+			for _, msg := range body.Messages {
+				if msg["role"] == "system" {
+					round1Sys = fmt.Sprint(msg["content"])
+				}
+				if msg["role"] == "user" {
+					round1Prompt = fmt.Sprint(msg["content"])
+				}
+			}
+			// Emit a streamed tool_call to read TaskScheduleRpc.java on demand
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_qz_1\",\"function\":{\"name\":\"read_workspace_file\",\"arguments\":\"{\\\"path\\\":\\\"qz-task-api/src/main/java/com/qz/api/TaskScheduleRpc.java\\\"}\"}}]}}]}\n\n")
+			fmt.Fprintf(w, "data: [DONE]\n\n")
+			fl.Flush()
+		}))
+		defer mockLLM.Close()
+
+		// Save temporary HTTP provider pointing to mockLLM
+		provID := "tc254-mock-deepseek"
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/ai/providers", map[string]any{
+			"id":          provID,
+			"name":        "Mock DeepSeek",
+			"mode":        "http",
+			"baseUrl":     mockLLM.URL,
+			"apiKey":      "sk-test-tc254",
+			"model":       "deepseek-chat",
+			"requiresKey": true,
+		}, tok), nil)
+		defer func() {
+			_ = reqJSON(t, h, http.MethodDelete, "/api/ai/providers?id="+provID, nil, tok)
+		}()
+
+		streamRR := reqJSON(t, h, http.MethodPost, "/api/ai/stream", map[string]any{
+			"providerId": provID,
+			"model":      "deepseek-chat",
+			"action":     "visual-edit",
+			"prompt":     "qztaskcenter项目是干啥的",
+			"workspace":  qzDir,
+		}, tok)
+		sseBody := streamRR.Body.String()
+
+		if !sawTools {
+			t.Fatalf("expected OpenAI read-only workspace tools attached for deepseek-chat")
+		}
+		if !strings.Contains(round1Sys, "MASTERBRAIN IDE") || !strings.Contains(round1Sys, "Workspace Project Context") {
+			t.Fatalf("expected workspace-grounded system prompt, got: %s", round1Sys)
+		}
+		for _, want := range []string{"Project Name: qztaskcenter", "Java / Maven", "Spring Boot", "qz-task", "qz-task-api", "分布式异步任务调度与执行中台", "TaskCenterApplication.java"} {
+			if !strings.Contains(round1Prompt, want) {
+				t.Fatalf("expected %q auto-injected into prompt even with 0 open tabs; got:\n%s", want, round1Prompt)
+			}
+		}
+		if strings.Contains(round1Prompt, "go:internal/service/auth.go") {
+			t.Fatalf("prompt must NEVER contain misleading hardcoded go:internal/service/auth.go example")
+		}
+		if strings.Contains(round1Prompt, "super_secret_pw_999") {
+			t.Fatalf("expected database password redacted before sending to cloud LLM")
+		}
+		if !strings.Contains(round2ToolOut, "submitAsyncTask") {
+			t.Fatalf("expected read_workspace_file tool to return TaskScheduleRpc.java content, got: %s", round2ToolOut)
+		}
+		if !strings.Contains(sseBody, `"type":"context"`) || !strings.Contains(sseBody, `"type":"tool"`) || !strings.Contains(sseBody, `submitAsyncTask`) {
+			t.Fatalf("expected SSE stream to emit context, tool, and grounded final answer; got:\n%s", sseBody)
+		}
+
+		// 3. Verify automatic HTTP 400 fallback when a provider rejects OpenAI tools schema
+		fallbackAttempts := 0
+		mockNoTools := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fallbackAttempts++
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if _, hasTools := body["tools"]; hasTools {
+				http.Error(w, `{"error":"tools not supported"}`, http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"FALLBACK_GROUNDED_OK\"}}]}\n\n")
+			fmt.Fprintf(w, "data: [DONE]\n\n")
+		}))
+		defer mockNoTools.Close()
+
+		fbProvID := "tc254-mock-notools"
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/ai/providers", map[string]any{
+			"id":          fbProvID,
+			"name":        "Mock NoTools",
+			"mode":        "http",
+			"baseUrl":     mockNoTools.URL,
+			"apiKey":      "sk-test-fb",
+			"model":       "custom-chat",
+			"requiresKey": true,
+		}, tok), nil)
+		defer func() {
+			_ = reqJSON(t, h, http.MethodDelete, "/api/ai/providers?id="+fbProvID, nil, tok)
+		}()
+
+		fbRR := reqJSON(t, h, http.MethodPost, "/api/ai/stream", map[string]any{
+			"providerId": fbProvID,
+			"action":     "chat",
+			"prompt":     "简介一下项目",
+			"workspace":  qzDir,
+		}, tok)
+		if fallbackAttempts != 2 || !strings.Contains(fbRR.Body.String(), "FALLBACK_GROUNDED_OK") {
+			t.Fatalf("expected transparent 400 fallback without tools (attempts=%d), got:\n%s", fallbackAttempts, fbRR.Body.String())
+		}
+
+		// 4. Verify read_workspace_file strictly blocks path traversal outside workspaceRoot
+		outEsc, _ := ai.ExecuteWorkspaceTool(qzDir, "read_workspace_file", `{"path":"../../etc/passwd"}`)
+		if !strings.Contains(strings.ToLower(outEsc), "invalid or out-of-workspace") {
+			t.Fatalf("expected path traversal blocked cleanly, got: %s", outEsc)
 		}
 	})
 }
