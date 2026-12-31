@@ -492,6 +492,7 @@ func (s *Server) handleWorkspaceOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setActiveGitRepo("")
 	s.applyWorkspaceIdeaConfig(target)
+	s.WS.WarmSearchIndexAsync()
 	s.handleWorkspaceInfo(w, r)
 }
 
@@ -504,6 +505,7 @@ func (s *Server) applyWorkspaceIdeaConfig(target string) {
 	full := s.JB.ExtractFullIdeaProject(target)
 	_, imlRoles, _ := workspace.ParseWorkspaceIMLModules(target)
 	s.WS.SetIdeaProjectOverlays(full.DefaultEncoding, full.FileEncodings, imlRoles)
+	s.WS.InvalidateSearchIndex()
 
 	s.WS.UpdateState(func(cur *workspace.AppState) {
 		// Project-level .idea Maven & Gradle settings override stale workspace paths when explicitly defined in .idea
@@ -1120,13 +1122,22 @@ func (s *Server) handleSearchReplace(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSearchEverywhere(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	scope := r.URL.Query().Get("scope")
+	limit := 80
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		if n, err := strconv.Atoi(rawLimit); err == nil && n > 0 {
+			if n > 200 {
+				n = 200
+			}
+			limit = n
+		}
+	}
 	var items []workspace.EverywhereItem
 	var err error
 	if scope != "" {
-		items, err = s.WS.SearchEverywhereScoped(q, scope, 80)
+		items, err = s.WS.SearchEverywhereScoped(q, scope, limit)
 	} else {
 		syms := r.URL.Query().Get("symbols") != "false"
-		items, err = s.WS.SearchEverywhere(q, syms, 80)
+		items, err = s.WS.SearchEverywhere(q, syms, limit)
 	}
 	if err != nil {
 		writeError(w, 400, err.Error())
@@ -1603,6 +1614,7 @@ func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	s.WS.InvalidateSearchIndex()
 	writeJSON(w, map[string]string{"output": out})
 }
 
@@ -1620,6 +1632,7 @@ func (s *Server) handleGitBranchOp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, err.Error())
 		return
 	}
+	s.WS.InvalidateSearchIndex()
 	writeJSON(w, map[string]string{"output": out})
 }
 
@@ -1636,6 +1649,7 @@ func (s *Server) handleGitSmartCheckout(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	res := s.Git.SmartCheckout(s.repoDir(r), body.Branch, body.Create, body.StartPoint, body.SmartStash, body.Force)
+	s.WS.InvalidateSearchIndex()
 	writeJSON(w, res)
 }
 
@@ -1655,6 +1669,7 @@ func (s *Server) handleGitSmartOp(w http.ResponseWriter, r *http.Request) {
 		dir = s.repoDir(r)
 	}
 	res := s.Git.RunSmartOp(dir, body.Op, body.Target, body.NewName)
+	s.WS.InvalidateSearchIndex()
 	writeJSON(w, res)
 }
 
@@ -1676,6 +1691,7 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		dir = s.repoDir(r)
 	}
 	res := s.Git.PullWithOptions(dir, body.PullOptions)
+	s.WS.InvalidateSearchIndex()
 	writeJSON(w, res)
 }
 

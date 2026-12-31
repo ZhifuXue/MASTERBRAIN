@@ -3018,6 +3018,92 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         await new Promise((resolve) => mockAiSrv.close(resolve));
       }
     });
+
+    // TC-186: Project Tree Deep Search Across Collapsed Modules & Search Everywhere FQN#method + Find-in-Files Handoff
+    await step('TC-186', 'Project Tree Deep Search (Collapsed Modules) & Search Everywhere FQN#method Jump', async () => {
+      const handlerDir = path.join(microWS, 'jdl-eca-api', 'src', 'main', 'java', 'com', 'jd', 'eclp', 'exception', 'api', 'handler');
+      fs.mkdirSync(handlerDir, { recursive: true });
+      const handlerFile = path.join(handlerDir, 'ResumeOrderHandler.java');
+      fs.writeFileSync(
+        handlerFile,
+        [
+          'package com.jd.eclp.exception.api.handler;',
+          '',
+          'public interface ResumeOrderHandler {',
+          '    String prepareResume(String orderId);',
+          '',
+          '    // UNIQUE_LITERAL_TOKEN_TC186',
+          '    boolean doResume(String orderId, int retryCount);',
+          '}',
+          '',
+        ].join('\n'),
+      );
+
+      // Refresh workspace tree so jdl-eca-api appears collapsed at root
+      await evalInPage(`(() => {
+        const projBtn = Array.from(document.querySelectorAll('.ide-rail-left .rail-btn')).find(b => b.textContent && b.textContent.includes('项目'));
+        if (projBtn && !projBtn.classList.contains('active')) projBtn.click();
+      })()`);
+      await sleep(250);
+
+      // 1. Project Tree deep filter finds ResumeOrderHandler.java inside unexpanded jdl-eca-api module
+      await waitForSelector('input[placeholder="过滤文件或目录..."]', 4000);
+      await evalInPage(`(() => {
+        const inp = document.querySelector('input[placeholder="过滤文件或目录..."]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'ResumeOrderHandler');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await waitForSelector('[data-testid="project-tree-search-item"]', 5000);
+      const treeHitText = await evalInPage(`Array.from(document.querySelectorAll('[data-testid="project-tree-search-item"]')).map(e => e.innerText).join('\\n')`);
+      assert(
+        treeHitText.includes('ResumeOrderHandler.java') && treeHitText.includes('jdl-eca-api'),
+        `Expected Project Tree deep filter to find ResumeOrderHandler.java inside collapsed jdl-eca-api module, got: ${treeHitText}`,
+      );
+      await evalInPage(`document.querySelector('button[title="清空过滤"]').click()`);
+      await sleep(150);
+
+      // 2. Search Everywhere resolves exact IntelliJ Copy Reference: com.jd.eclp.exception.api.handler.ResumeOrderHandler#doResume
+      await openMenuAction('navigate', 'search-everywhere');
+      await waitForSelector('[data-testid="search-everywhere-input"]', 4000);
+      await evalInPage(`(() => {
+        const inp = document.querySelector('[data-testid="search-everywhere-input"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'com.jd.eclp.exception.api.handler.ResumeOrderHandler#doResume');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await waitForSelector('[data-testid="search-everywhere-item"]', 5000);
+      const seTop = await evalInPage(`document.querySelector('[data-testid="search-everywhere-item"]')?.innerText || ''`);
+      assert(
+        seTop.includes('doResume') && seTop.includes('ResumeOrderHandler') && seTop.includes(':7'),
+        `Expected #1 Search Everywhere hit to be doResume:7 in ResumeOrderHandler, got: ${seTop}`,
+      );
+      await evalInPage(`document.querySelector('[data-testid="search-everywhere-item"]').click()`);
+      await waitForSelector('[data-testid="editor-tab-item"].active[data-tab-title="ResumeOrderHandler.java"]', 5000);
+
+      // 3. Search Everywhere literal-text fallback hands off cleanly to Find in Files
+      await openMenuAction('navigate', 'search-everywhere');
+      await waitForSelector('[data-testid="search-everywhere-input"]', 4000);
+      await evalInPage(`(() => {
+        const inp = document.querySelector('[data-testid="search-everywhere-input"]');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(inp, 'UNIQUE_LITERAL_TOKEN_TC186');
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      await waitForSelector('[data-testid="search-everywhere-item"]', 5000);
+      const fallbackItem = await evalInPage(`document.querySelector('[data-testid="search-everywhere-item"]')?.innerText || ''`);
+      assert(
+        fallbackItem.includes('在全部文件内容中搜索') && fallbackItem.includes('UNIQUE_LITERAL_TOKEN_TC186'),
+        `Expected Search Everywhere to offer Find-in-Files fallback for literal text, got: ${fallbackItem}`,
+      );
+      await evalInPage(`document.querySelector('[data-testid="search-everywhere-item"]').click()`);
+      await sleep(500);
+      const grepText = await evalInPage(`document.querySelector('.side-panel')?.innerText || ''`);
+      assert(
+        grepText.includes('1 match(es)') && grepText.includes('ResumeOrderHandler.java:6'),
+        `Expected Find-in-Files handoff to auto-search and show ResumeOrderHandler.java:6, got: ${grepText}`,
+      );
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }

@@ -1,8 +1,8 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box, CheckCircle2, ChevronDown, ChevronRight, ChevronsDownUp, Crosshair,
   DownloadCloud, Eye, EyeOff, File, FilePlus, FolderGit2, FolderOpen,
-  FolderPlus, GitBranch, Hammer, Library, Package, RefreshCw, Search, X, XCircle,
+  FolderPlus, GitBranch, Hammer, Hash, Library, Package, RefreshCw, Search, X, XCircle,
 } from 'lucide-react';
 import { api } from '../../api/client';
 import {
@@ -34,7 +34,7 @@ interface ProjectTreeProps {
   onInitGitInDir?: (dirPath: string) => void;
   onGitAction?: (action: string, payload: { node: FileNode; repoRoot: string; repoRelPath: string }) => void;
   onRunTarget?: (target: DiscoveredRunTarget) => void;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, line?: number) => void;
   onOpenSplitFile?: (path: string) => void;
   onOpenLivePreview?: (path: string) => void;
   onComparePath: (path: string, isDir: boolean) => void;
@@ -252,6 +252,11 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
   const [libsExpanded, setLibsExpanded] = useState(false);
   const [selected, setSelected] = useState<FileNode | null>(null);
   const [filter, setFilter] = useState('');
+  const [deepMatches, setDeepMatches] = useState<any[]>([]);
+  const [deepMatchesQuery, setDeepMatchesQuery] = useState('');
+  const [deepSearching, setDeepSearching] = useState(false);
+  const [deepSelIdx, setDeepSelIdx] = useState(0);
+  const filterReqRef = useRef(0);
   const [clipboardNode, setClipboardNode] = useState<{ mode: 'cut' | 'copy'; node: FileNode } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; flipLeft: boolean; flipUp: boolean; node: FileNode } | null>(null);
   const [emptyCtxMenu, setEmptyCtxMenu] = useState<{ x: number; y: number } | null>(null);
@@ -261,6 +266,51 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
     isDir: false,
     baseDir: '',
   });
+
+  useEffect(() => {
+    setFilter('');
+    setDeepMatches([]);
+    setDeepMatchesQuery('');
+    setDeepSearching(false);
+    setDeepSelIdx(0);
+  }, [workspaceRoot]);
+
+  useEffect(() => {
+    const q = filter.trim();
+    if (!q || !workspaceRoot) {
+      filterReqRef.current++;
+      setDeepMatches([]);
+      setDeepMatchesQuery('');
+      setDeepSearching(false);
+      setDeepSelIdx(0);
+      return;
+    }
+    const seq = ++filterReqRef.current;
+    const ctrl = new AbortController();
+    setDeepSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const items = await api<any[]>(
+          `/api/search/everywhere?q=${encodeURIComponent(q)}&scope=tree&limit=100`,
+          { signal: ctrl.signal },
+        );
+        if (seq !== filterReqRef.current) return;
+        setDeepMatches(Array.isArray(items) ? items : []);
+        setDeepMatchesQuery(q);
+        setDeepSelIdx(0);
+      } catch (e: any) {
+        if (e?.name === 'AbortError' || seq !== filterReqRef.current) return;
+        setDeepMatches([]);
+        setDeepMatchesQuery(q);
+      } finally {
+        if (seq === filterReqRef.current) setDeepSearching(false);
+      }
+    }, 80);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [filter, workspaceRoot]);
 
   const notify = (msg: string) => onNotify?.(msg);
 
@@ -475,20 +525,21 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
     }
   };
 
-  const locateActiveFile = async () => {
-    if (!activePath || !workspaceRoot || !activePath.startsWith(workspaceRoot)) return;
+  const revealPathInTree = async (targetPath: string, includeTargetDir = false) => {
+    if (!targetPath || !workspaceRoot || !targetPath.startsWith(workspaceRoot)) return;
     const sep = workspaceRoot.includes('\\') ? '\\' : '/';
-    const rel = activePath.slice(workspaceRoot.length).replace(/^[\\/]+/, '');
-    const segs = rel.split(/[\\/]/);
+    const rel = targetPath.slice(workspaceRoot.length).replace(/^[\\/]+/, '');
+    const segs = rel.split(/[\\/]/).filter(Boolean);
     let cur = workspaceRoot;
     const nextExp: Record<string, boolean> = { ...expanded };
     const nextMap: Record<string, FileNode[]> = { ...childrenMap };
+    const stopIdx = includeTargetDir ? segs.length : segs.length - 1;
 
-    for (let i = 0; i < segs.length - 1; i++) {
+    for (let i = 0; i < stopIdx; i++) {
       cur = `${cur}${sep}${segs[i]}`;
       const parentKids = nextMap[cur.slice(0, cur.lastIndexOf(sep))] || (i === 0 ? nodes : []);
       const compactedJump = parentKids.find(
-        (k) => k.isDir && k.compacted && (activePath === k.path || activePath.startsWith(k.path + sep))
+        (k) => k.isDir && k.compacted && (targetPath === k.path || targetPath.startsWith(k.path + sep))
       );
       if (compactedJump) {
         cur = compactedJump.path;
@@ -508,10 +559,14 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
     setChildrenMap(nextMap);
     setExpanded(nextExp);
     setTimeout(() => {
-      const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(activePath) : activePath.replace(/"/g, '\\"');
+      const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(targetPath) : targetPath.replace(/"/g, '\\"');
       const el = document.querySelector(`[data-tree-path="${esc}"]`);
       if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }, 80);
+  };
+
+  const locateActiveFile = () => {
+    if (activePath) revealPathInTree(activePath, false);
   };
 
   useEffect(() => {
@@ -1142,6 +1197,7 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
         }}>
           <Search size={12} color="var(--text-muted)" style={{ flexShrink: 0 }} />
           <input
+            data-testid="project-tree-filter-input"
             style={{
               flex: 1,
               minWidth: 0,
@@ -1156,6 +1212,31 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
             placeholder="过滤文件或目录..."
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setFilter('');
+                return;
+              }
+              if (!filter.trim() || deepMatches.length === 0) return;
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setDeepSelIdx((i) => Math.min(i + 1, deepMatches.length - 1));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setDeepSelIdx((i) => Math.max(i - 1, 0));
+              } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const hit = deepMatches[deepSelIdx] || deepMatches[0];
+                if (!hit) return;
+                if (hit.isDir || hit.kind === 'dir') {
+                  setFilter('');
+                  revealPathInTree(hit.path, true);
+                } else {
+                  onOpenFile(hit.path, hit.line);
+                }
+              }
+            }}
           />
           {filter && (
             <button
@@ -1266,7 +1347,75 @@ export const ProjectTreePanel: React.FC<ProjectTreeProps> = React.memo(({
               <FilePlus size={13} color="var(--green-bright)" /> 新建文件 / 初始化新工程 (New File)
             </button>
           </div>
-        ) : (
+        ) : filter.trim() ? (() => {
+          const visibleDeep = deepMatchesQuery === filter.trim() ? deepMatches : [];
+          return (
+          <div data-testid="project-tree-search-results" data-results-query={deepMatchesQuery} style={{ padding: '2px 4px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '3px 8px 5px', fontSize: 10.5, color: 'var(--text-muted)' }}>
+              <span>{deepSearching || deepMatchesQuery !== filter.trim() ? '正在全工程检索…' : `全工程匹配 · ${visibleDeep.length} 项`}</span>
+              <span style={{ opacity: 0.78 }}>↵ 打开 · Esc 清空</span>
+            </div>
+            {visibleDeep.map((item, idx) => {
+              const isDirItem = Boolean(item.isDir || item.kind === 'dir');
+              const isSymItem = String(item.kind || '').startsWith('symbol:');
+              const ext = !isDirItem ? (String(item.name || '').split('.').pop()?.toLowerCase() || '') : '';
+              const badge = !isDirItem && !isSymItem ? FILE_BADGE_MAP[ext] : null;
+              const color = !isDirItem ? statusColor(item.relPath || '') : undefined;
+              const parentHint = item.relPath || item.detail || '';
+              return (
+                <div
+                  key={`${item.kind}-${item.path}-${item.line || 0}-${idx}`}
+                  data-testid="project-tree-search-item"
+                  data-tree-path={item.path}
+                  className={`tree-row ${idx === deepSelIdx ? 'selected' : ''}`}
+                  style={{ height: 'auto', minHeight: 34, padding: '4px 8px', alignItems: 'flex-start', gap: 7, borderRadius: 6 }}
+                  title={`${item.name}${item.line ? `:${item.line}` : ''} — ${parentHint}`}
+                  onMouseEnter={() => setDeepSelIdx(idx)}
+                  onClick={() => {
+                    if (isDirItem) {
+                      setFilter('');
+                      revealPathInTree(item.path, true);
+                    } else {
+                      onOpenFile(item.path, item.line);
+                    }
+                  }}
+                >
+                  <span style={{ marginTop: 2, display: 'inline-flex', flexShrink: 0 }}>
+                    {isDirItem ? (
+                      <JBPlainFolderIcon color={projectModel?.moduleBadges?.[item.relPath] ? '#3574f0' : '#9aa4b2'} />
+                    ) : isSymItem ? (
+                      <Hash size={13} color="var(--orange)" />
+                    ) : badge ? (
+                      <span className="file-ext-badge" style={{ background: badge.bg, color: badge.fg }}>{badge.label}</span>
+                    ) : (
+                      <File size={13} color="var(--text-secondary)" />
+                    )}
+                  </span>
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: color || 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.name}
+                        {item.line ? `:${item.line}` : ''}
+                      </span>
+                      {isSymItem && (
+                        <span className="pill" style={{ fontSize: 9, flexShrink: 0 }}>{String(item.kind).replace('symbol:', '')}</span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.container ? `${item.package ? `${item.package}.` : ''}${item.container} · ${parentHint}` : parentHint}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+            {!deepSearching && deepMatchesQuery === filter.trim() && visibleDeep.length === 0 && (
+              <div style={{ padding: '20px 10px', textAlign: 'center', fontSize: 11.5, color: 'var(--text-muted)' }}>
+                未在工程中找到匹配项
+              </div>
+            )}
+          </div>
+          );
+        })() : (
           <>
             {renderNodes(nodes, 0)}
 

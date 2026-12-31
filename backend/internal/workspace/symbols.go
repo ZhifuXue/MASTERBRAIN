@@ -21,6 +21,8 @@ type Symbol struct {
 	Line      int    `json:"line"`
 	Column    int    `json:"column"`
 	Container string `json:"container,omitempty"`
+	Package   string `json:"package,omitempty"`
+	FullName  string `json:"fullName,omitempty"`
 }
 
 // DefinitionQuery carries full editor cursor context (including optional unsaved buffer content)
@@ -718,6 +720,32 @@ func parseFileTypes(absPath, relPath, lang, content string) []*typeDecl {
 						types = append(types, td)
 						hasOpenBrace := strings.Contains(header, "{")
 						if hasOpenBrace {
+							// Support compact single-line types: `public class Foo { public void bar() {} }`
+							if ob := strings.IndexByte(header, '{'); ob >= 0 && ob+1 < len(header) {
+								inlineBody := strings.TrimSpace(header[ob+1:])
+								inlineBody = strings.TrimSpace(strings.TrimSuffix(inlineBody, "}"))
+								if inlineBody != "" && strings.Contains(inlineBody, "(") {
+									if lang == "kotlin" {
+										if km := reKotlinFun.FindStringSubmatch(inlineBody); km != nil {
+											td.Methods = append(td.Methods, methodDecl{
+												Name:     km[1],
+												Line:     lineNum,
+												Detail:   "(" + strings.TrimSpace(km[2]) + ")",
+												Preview:  trimPreview(rawLine),
+												Abstract: td.Kind == "interface" || strings.Contains(inlineBody, "abstract "),
+											})
+										}
+									} else if mName, mParams, mAbs, ok := extractJavaMethodSig(inlineBody, td.Name); ok {
+										td.Methods = append(td.Methods, methodDecl{
+											Name:     mName,
+											Line:     lineNum,
+											Detail:   "(" + mParams + ")",
+											Preview:  trimPreview(rawLine),
+											Abstract: td.Kind == "interface" || mAbs,
+										})
+									}
+								}
+							}
 							stack = append(stack, &activeTypeScope{
 								decl:      td,
 								bodyDepth: braceDepth + 1,
@@ -1541,19 +1569,28 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 				rawLn = lines[td.Line-1]
 			}
 			syms = append(syms, Symbol{
-				Name:    td.Name,
-				Kind:    kind,
-				Detail:  detail,
-				Preview: td.Preview,
-				Path:    absPath,
-				RelPath: relPath,
-				Line:    td.Line,
-				Column:  findTokenColumn(rawLn, td.Name),
+				Name:     td.Name,
+				Kind:     kind,
+				Detail:   detail,
+				Preview:  td.Preview,
+				Path:     absPath,
+				RelPath:  relPath,
+				Line:     td.Line,
+				Column:   findTokenColumn(rawLn, td.Name),
+				Package:  td.Package,
+				FullName: td.FullName,
 			})
 			for _, md := range td.Methods {
 				mRaw := ""
 				if md.Line >= 1 && md.Line <= len(lines) {
 					mRaw = lines[md.Line-1]
+				}
+				mFull := td.FullName
+				if mFull == "" {
+					mFull = td.Name
+				}
+				if mFull != "" {
+					mFull = mFull + "#" + md.Name
 				}
 				syms = append(syms, Symbol{
 					Name:      md.Name,
@@ -1561,6 +1598,8 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 					Detail:    md.Detail,
 					Preview:   md.Preview,
 					Container: td.Name,
+					Package:   td.Package,
+					FullName:  mFull,
 					Path:      absPath,
 					RelPath:   relPath,
 					Line:      md.Line,
@@ -1591,12 +1630,21 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 						namePart := strings.TrimSpace(m[2])
 						firstTok := strings.Fields(typePart)[0]
 						if !javaStatementKeywords[firstTok] && !javaStatementKeywords[namePart] && reIdentToken.MatchString(namePart) {
+							fFull := owner.FullName
+							if fFull == "" {
+								fFull = owner.Name
+							}
+							if fFull != "" {
+								fFull = fFull + "#" + namePart
+							}
 							syms = append(syms, Symbol{
 								Name:      namePart,
 								Kind:      "field",
 								Detail:    typePart,
 								Preview:   trimPreview(rawLine),
 								Container: owner.Name,
+								Package:   owner.Package,
+								FullName:  fFull,
 								Path:      absPath,
 								RelPath:   relPath,
 								Line:      lineNum,
@@ -1900,6 +1948,55 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 		}
 	case "xml":
 		lines := strings.Split(content, "\n")
+		for _, td := range parseMyBatisXMLTypes(absPath, relPath, lines) {
+			ns := ""
+			if len(td.FullParents) > 0 {
+				ns = td.FullParents[0]
+			}
+			simple := ""
+			if len(td.Parents) > 0 {
+				simple = td.Parents[0]
+			}
+			pkg := ""
+			if dot := strings.LastIndex(ns, "."); dot > 0 {
+				pkg = ns[:dot]
+			}
+			if simple != "" {
+				syms = append(syms, Symbol{
+					Name:     simple,
+					Kind:     "mapper",
+					Detail:   "MyBatis XML",
+					Preview:  td.Preview,
+					Package:  pkg,
+					FullName: ns,
+					Path:     absPath,
+					RelPath:  relPath,
+					Line:     td.Line,
+					Column:   1,
+				})
+			}
+			for _, md := range td.Methods {
+				full := md.Name
+				if ns != "" {
+					full = ns + "#" + md.Name
+				} else if simple != "" {
+					full = simple + "#" + md.Name
+				}
+				syms = append(syms, Symbol{
+					Name:      md.Name,
+					Kind:      "method",
+					Detail:    md.Detail,
+					Preview:   md.Preview,
+					Container: simple,
+					Package:   pkg,
+					FullName:  full,
+					Path:      absPath,
+					RelPath:   relPath,
+					Line:      md.Line,
+					Column:    1,
+				})
+			}
+		}
 		for i, line := range lines {
 			lineNum := i + 1
 			prev := trimPreview(line)
@@ -1908,6 +2005,23 @@ func ExtractSymbolsFromContent(absPath, relPath, content string) []Symbol {
 					Name: m[1], Kind: "tag", Detail: "artifactId", Preview: prev,
 					Path: absPath, RelPath: relPath, Line: lineNum, Column: findTokenColumn(line, m[1]),
 				})
+			}
+		}
+	}
+
+	// Normalize Package/FullName for all languages (Python/TS/Go/Rust/C++/C#/etc.)
+	for i := range syms {
+		if syms[i].FullName == "" {
+			if syms[i].Container != "" {
+				if syms[i].Package != "" {
+					syms[i].FullName = syms[i].Package + "." + syms[i].Container + "#" + syms[i].Name
+				} else {
+					syms[i].FullName = syms[i].Container + "#" + syms[i].Name
+				}
+			} else if syms[i].Package != "" {
+				syms[i].FullName = syms[i].Package + "." + syms[i].Name
+			} else {
+				syms[i].FullName = syms[i].Name
 			}
 		}
 	}

@@ -193,6 +193,7 @@ type Manager struct {
 	fileEncodings       map[string]string // slash-relPath -> charset from .idea/encodings.xml or detected on read
 	imlRoles            map[string]string // slash-relPath -> role from .idea/modules.xml + *.iml
 	History             *HistoryManager
+	searchIdx           *workspaceSearchIndex
 }
 
 func filterExistingDirs(paths []string) []string {
@@ -298,6 +299,7 @@ func (m *Manager) SetRoot(dir string) error {
 	}
 	m.state.RecentWorkspaces = filtered
 	m.mu.Unlock()
+	m.ResetSearchIndex()
 	m.saveState()
 	return nil
 }
@@ -343,6 +345,7 @@ func (m *Manager) CloseRoot() {
 	}
 	m.state.RecentWorkspaces = filterExistingDirs(m.state.RecentWorkspaces)
 	m.mu.Unlock()
+	m.ResetSearchIndex()
 	m.saveState()
 }
 
@@ -673,7 +676,7 @@ func (m *Manager) directoryMarksForRoot() map[string]string {
 func (m *Manager) SetDirectoryMark(relPath, role string) AppState {
 	normRel := strings.Trim(filepath.ToSlash(strings.TrimSpace(relPath)), "/")
 	normRole := strings.TrimSpace(strings.ToLower(role))
-	return m.UpdateState(func(cur *AppState) {
+	st := m.UpdateState(func(cur *AppState) {
 		root := m.root
 		if root == "" || normRel == "" {
 			return
@@ -692,6 +695,8 @@ func (m *Manager) SetDirectoryMark(relPath, role string) AppState {
 			cur.DirectoryMarks[root][normRel] = normRole
 		}
 	})
+	m.InvalidateSearchIndex()
+	return st
 }
 
 func inferQuickDirRole(absPath, name string) string {
@@ -1136,6 +1141,7 @@ func (m *Manager) WriteFileWithEncoding(path string, content string, overrideCha
 	if m.History != nil {
 		_, _ = m.History.RecordSnapshot(abs, []byte(content), "")
 	}
+	m.InvalidateSearchIndex()
 	return nil
 }
 
@@ -1156,6 +1162,7 @@ func (m *Manager) CreateEntryWithContent(path string, isDir bool, content string
 		if err := os.MkdirAll(abs, 0755); err != nil {
 			return "", err
 		}
+		m.InvalidateSearchIndex()
 		return abs, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
@@ -1177,6 +1184,7 @@ func (m *Manager) CreateEntryWithContent(path string, isDir bool, content string
 	if content != "" && m.History != nil {
 		_, _ = m.History.RecordSnapshot(abs, []byte(content), "Created file")
 	}
+	m.InvalidateSearchIndex()
 	return abs, nil
 }
 
@@ -1212,7 +1220,11 @@ func (m *Manager) RenameEntry(oldPath, newPath string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
 		return err
 	}
-	return os.Rename(src, dst)
+	if err := os.Rename(src, dst); err != nil {
+		return err
+	}
+	m.InvalidateSearchIndex()
+	return nil
 }
 
 func (m *Manager) CopyEntry(srcPath, dstPath string) (string, error) {
@@ -1264,6 +1276,7 @@ func (m *Manager) CopyEntry(srcPath, dstPath string) (string, error) {
 	if err := CopyFileOrDir(src, dst); err != nil {
 		return "", err
 	}
+	m.InvalidateSearchIndex()
 	return dst, nil
 }
 
@@ -1276,7 +1289,11 @@ func (m *Manager) DeleteEntry(path string) error {
 	if r != "" && abs == r {
 		return errors.New("refusing to delete workspace root")
 	}
-	return os.RemoveAll(abs)
+	if err := os.RemoveAll(abs); err != nil {
+		return err
+	}
+	m.InvalidateSearchIndex()
+	return nil
 }
 
 func CopyFileOrDir(src, dst string) error {

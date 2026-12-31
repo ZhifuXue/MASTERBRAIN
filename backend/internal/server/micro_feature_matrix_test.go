@@ -2954,6 +2954,160 @@ try {
 			t.Fatalf("masterbrain-download.js runtime unit test failed: %v\n%s", err, string(out))
 		}
 	})
+
+	t.Run("TC256_LargeMultiModuleProjectSearchEverywhereAndFQN", func(t *testing.T) {
+		bigWS := t.TempDir()
+		mkFile := func(rel, content string) {
+			t.Helper()
+			p := filepath.Join(bigWS, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// 1. Seed 1,700+ early alphabetical dummy/noise files BEFORE jdl-eca-z-api to prove
+		//    the old 1,500-file symbol cutoff bug is permanently eliminated!
+		for i := 0; i < 1700; i++ {
+			mkFile(fmt.Sprintf("aaa-bulk/batch-%02d/Noise%04d.txt", i/200, i), "noise\n")
+		}
+		mkFile("aaa-logs/app.log", strings.Repeat("doResume log line noise\n", 40))
+		mkFile("20260829-20260831异常数据统计.xlsx", "sheet")
+
+		// 2. Seed exact user-reported multi-module Java class + method, MyBatis XML, and 220-char deep path
+		mkFile("jdl-eca-z-api/src/main/java/com/jd/eclp/exception/api/handler/ResumeOrderHandler.java",
+			"package com.jd.eclp.exception.api.handler;\n\n"+
+				"public interface ResumeOrderHandler {\n"+
+				"    String prepareResume(String orderId);\n\n"+
+				"    // Target method on line 7\n"+
+				"    boolean doResume(String orderId, int retryCount);\n"+
+				"}\n")
+		mkFile("jdl-eca-z-api/src/main/resources/mapper/ResumeOrderMapper.xml",
+			`<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="com.jd.eclp.exception.dao.ResumeOrderMapper">
+    <select id="selectResumeTask">SELECT * FROM resume_task</select>
+</mapper>
+`)
+		deepRel := "jdl-eca-z-api/src/main/java/com/jd/eclp/exception/very/deep/enterprise/architecture/domain/workflow/orchestration/execution/handler/impl/DeepNestedResumeExecutorImpl.java"
+		mkFile(deepRel, "package com.jd.eclp.exception.very.deep.enterprise.architecture.domain.workflow.orchestration.execution.handler.impl;\npublic class DeepNestedResumeExecutorImpl { public void runDeep() {} }\n")
+
+		bigSrv := server.New(bigWS, tok, "")
+		bigH := bigSrv.Handler()
+
+		searchQ := func(q, scope string) []map[string]any {
+			t.Helper()
+			var items []map[string]any
+			u := "/api/search/everywhere?q=" + url.QueryEscape(q)
+			if scope != "" {
+				u += "&scope=" + url.QueryEscape(scope)
+			}
+			mustDecodeJSON(t, reqJSON(t, bigH, http.MethodGet, u, nil, tok), &items)
+			return items
+		}
+
+		// (a) Exact screenshot query: com.jd.eclp.exception.api.handler.ResumeOrderHandler#doResume
+		for _, q := range []string{
+			"com.jd.eclp.exception.api.handler.ResumeOrderHandler#doResume",
+			"com.jd.eclp.exception.api.handler.ResumeOrderHandler#doResume(String orderId, int retryCount)",
+			"ResumeOrderHandler#doResume",
+			"ResumeOrderHandler::doResume",
+			"ROH#doR",
+			"com.jd.eclp.exception.api.handler.ResumeOrderHandler.doResume",
+			"ResumeOrderHandler.doResume",
+		} {
+			items := searchQ(q, "all")
+			if len(items) == 0 {
+				t.Fatalf("expected non-empty SearchEverywhere results for %q after 1,700+ preceding files", q)
+			}
+			top := items[0]
+			if top["name"] != "doResume" || int(top["line"].(float64)) != 7 || top["container"] != "ResumeOrderHandler" {
+				t.Fatalf("expected #1 hit for %q to be doResume@L7 in ResumeOrderHandler, got %#v", q, top)
+			}
+		}
+
+		// (b) Dotted FQN class lookup across scopes (all, classes, files)
+		fqn := "com.jd.eclp.exception.api.handler.ResumeOrderHandler"
+		clsHits := searchQ(fqn, "classes")
+		if len(clsHits) == 0 || clsHits[0]["name"] != "ResumeOrderHandler" {
+			t.Fatalf("expected classes hit for FQN %q, got %#v", fqn, clsHits)
+		}
+		fileHits := searchQ(fqn, "files")
+		if len(fileHits) == 0 || fileHits[0]["name"] != "ResumeOrderHandler.java" {
+			t.Fatalf("expected files hit for dotted FQN %q, got %#v", fqn, fileHits)
+		}
+
+		// (c) Pasted Java stacktrace line
+		stHits := searchQ("at com.jd.eclp.exception.api.handler.ResumeOrderHandler.doResume(ResumeOrderHandler.java:7)", "all")
+		if len(stHits) == 0 || int(stHits[0]["line"].(float64)) != 7 {
+			t.Fatalf("expected Java stacktrace query to hit line 7, got %#v", stHits)
+		}
+
+		// (d) MyBatis XML namespace#id lookup
+		mbHits := searchQ("com.jd.eclp.exception.dao.ResumeOrderMapper#selectResumeTask", "all")
+		if len(mbHits) == 0 || mbHits[0]["name"] != "selectResumeTask" {
+			t.Fatalf("expected MyBatis XML statement hit, got %#v", mbHits)
+		}
+
+		// (e) Multi-token query, 220-char deep path (zero negative-score drop), and Chinese filename
+		mtHits := searchQ("jdl-eca-z-api doResume", "all")
+		if len(mtHits) == 0 || mtHits[0]["name"] != "doResume" {
+			t.Fatalf("expected multi-token hit for 'jdl-eca-z-api doResume', got %#v", mtHits)
+		}
+		deepHits := searchQ("DeepNestedResumeExecutorImpl", "all")
+		if len(deepHits) == 0 {
+			t.Fatalf("expected 220-char deep Java path to match with positive score")
+		}
+		zhHits := searchQ("异常数据统计", "files")
+		if len(zhHits) == 0 || !strings.Contains(fmt.Sprint(zhHits[0]["name"]), "异常数据统计") {
+			t.Fatalf("expected Chinese filename hit, got %#v", zhHits)
+		}
+
+		// (f) Project Tree deep filter scope=tree finds collapsed directories, nested files, and Class#method
+		treeDirHits := searchQ("handler", "tree")
+		foundDir, foundFile := false, false
+		for _, it := range treeDirHits {
+			if it["kind"] == "dir" && it["name"] == "handler" {
+				foundDir = true
+			}
+			if it["kind"] == "file" && it["name"] == "ResumeOrderHandler.java" {
+				foundFile = true
+			}
+		}
+		if !foundDir || !foundFile {
+			t.Fatalf("expected scope=tree to return both nested dir 'handler' and ResumeOrderHandler.java, got %#v", treeDirHits)
+		}
+		treeMethodHits := searchQ("com.jd.eclp.exception.api.handler.ResumeOrderHandler#doResume", "tree")
+		if len(treeMethodHits) == 0 || treeMethodHits[0]["name"] != "doResume" {
+			t.Fatalf("expected scope=tree to also resolve Class#method, got %#v", treeMethodHits)
+		}
+
+		// (g) Incremental cache invalidation: newly created & written file appears immediately
+		newJava := filepath.Join(bigWS, "jdl-eca-z-api/src/main/java/com/jd/eclp/exception/api/handler/FreshOrderHandler.java")
+		mustDecodeJSON(t, reqJSON(t, bigH, http.MethodPost, "/api/fs/create", map[string]any{"path": newJava, "isDir": false}, tok), nil)
+		mustDecodeJSON(t, reqJSON(t, bigH, http.MethodPost, "/api/fs/write", map[string]any{
+			"path":    newJava,
+			"content": "package com.jd.eclp.exception.api.handler;\npublic class FreshOrderHandler { public void executeFresh() {} }\n",
+		}, tok), nil)
+		freshHits := searchQ("FreshOrderHandler#executeFresh", "all")
+		if len(freshHits) == 0 || freshHits[0]["name"] != "executeFresh" {
+			t.Fatalf("expected newly created class/method immediately searchable after invalidation, got %#v", freshHits)
+		}
+
+		// (h) Find in Files with plain module name includeGlob ("jdl-eca-z-api") matches inside module & skips aaa-logs
+		var grepRes struct {
+			Matches      []map[string]any `json:"matches"`
+			TotalMatches int              `json:"totalMatches"`
+		}
+		mustDecodeJSON(t, reqJSON(t, bigH, http.MethodPost, "/api/search/grep", map[string]any{
+			"query":       "doResume",
+			"includeGlob": "jdl-eca-z-api",
+		}, tok), &grepRes)
+		if grepRes.TotalMatches != 1 || !strings.HasPrefix(fmt.Sprint(grepRes.Matches[0]["relPath"]), "jdl-eca-z-api/") {
+			t.Fatalf("expected plain module includeGlob 'jdl-eca-z-api' to match only inside module, got %#v", grepRes)
+		}
+	})
 }
 
 

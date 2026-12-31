@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Search, FileCode, Hash, Command, Replace } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Search, FileCode, Hash, Command, Replace, Folder, FileSearch } from 'lucide-react';
 import { api } from '../../api/client';
 import { useDialog } from './DialogContext';
 
@@ -11,6 +11,7 @@ interface SearchEverywhereModalProps {
   onClose: () => void;
   onOpenFile: (path: string, line?: number) => void;
   onRunAction: (actionId: string) => void;
+  onFindInFiles?: (query: string) => void;
 }
 
 const IDE_ACTIONS = [
@@ -85,53 +86,131 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
   onClose,
   onOpenFile,
   onRunAction,
+  onFindInFiles,
 }) => {
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<SearchEverywhereScope>(initialScope);
   const [results, setResults] = useState<any[]>([]);
+  const [resultsQuery, setResultsQuery] = useState('');
+  const [loading, setLoading] = useState(false);
   const [selIdx, setSelIdx] = useState(0);
+  const reqSeqRef = useRef(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setScope(initialScope);
     setQuery('');
+    setResults([]);
+    setResultsQuery('');
     setSelIdx(0);
   }, [open, initialScope]);
 
+  const fetchForQuery = async (q: string, curScope: SearchEverywhereScope, signal?: AbortSignal) => {
+    const matchedActions = IDE_ACTIONS
+      .filter((a) => !q || a.name.toLowerCase().includes(q.toLowerCase()) || a.detail.toLowerCase().includes(q.toLowerCase()))
+      .map((a) => ({ kind: 'action', name: a.name, detail: a.detail, id: a.id }));
+
+    if (curScope === 'actions') {
+      return matchedActions;
+    }
+
+    const items = await api<any[]>(
+      `/api/search/everywhere?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(curScope)}&limit=100`,
+      signal ? { signal } : undefined,
+    );
+    const filtered = Array.isArray(items) ? items : [];
+    const combined = curScope === 'all' ? [...filtered, ...matchedActions.slice(0, 8)] : filtered;
+    if (q && onFindInFiles && combined.length === 0) {
+      combined.push({
+        kind: 'find-in-files',
+        name: `在全部文件内容中搜索 "${q}"`,
+        detail: 'Find in Files · ⌘⇧F',
+        query: q,
+      });
+    }
+    return combined;
+  };
+
   useEffect(() => {
     if (!open) return;
+    const seq = ++reqSeqRef.current;
+    const ctrl = new AbortController();
+    const q = query.trim();
+
+    if (scope === 'actions') {
+      fetchForQuery(q, scope).then((list) => {
+        if (seq !== reqSeqRef.current) return;
+        setLoading(false);
+        setResults(list);
+        setResultsQuery(q);
+        setSelIdx(0);
+      });
+      return () => ctrl.abort();
+    }
+
+    setLoading(true);
+    const delay = q ? 50 : 10;
     const timer = setTimeout(async () => {
-      const q = query.trim();
-      const matchedActions = IDE_ACTIONS
-        .filter((a) => !q || a.name.toLowerCase().includes(q.toLowerCase()) || a.detail.toLowerCase().includes(q.toLowerCase()))
-        .map((a) => ({ kind: 'action', name: a.name, detail: a.detail, id: a.id }));
-
-      if (scope === 'actions') {
-        setResults(matchedActions);
-        setSelIdx(0);
-        return;
-      }
-
       try {
-        const items = await api<any[]>(`/api/search/everywhere?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}`);
-        const filtered = items || [];
-        const combined = scope === 'all' ? [...filtered, ...matchedActions.slice(0, 8)] : filtered;
+        const combined = await fetchForQuery(q, scope, ctrl.signal);
+        if (seq !== reqSeqRef.current) return;
         setResults(combined);
+        setResultsQuery(q);
         setSelIdx(0);
-      } catch {
-        setResults(matchedActions);
+      } catch (e: any) {
+        if (e?.name === 'AbortError' || seq !== reqSeqRef.current) return;
+        const matchedActions = IDE_ACTIONS
+          .filter((a) => !q || a.name.toLowerCase().includes(q.toLowerCase()) || a.detail.toLowerCase().includes(q.toLowerCase()))
+          .map((a) => ({ kind: 'action', name: a.name, detail: a.detail, id: a.id }));
+        setResults(scope === 'all' ? matchedActions : []);
+        setResultsQuery(q);
+      } finally {
+        if (seq === reqSeqRef.current) setLoading(false);
       }
-    }, 80);
-    return () => clearTimeout(timer);
+    }, delay);
+
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
   }, [query, scope, open]);
+
+  useEffect(() => {
+    const el = listRef.current?.querySelector(`[data-se-idx="${selIdx}"]`) as HTMLElement | null;
+    if (el) el.scrollIntoView({ block: 'nearest' });
+  }, [selIdx]);
 
   if (!open) return null;
 
   const activate = (item: any) => {
     if (!item) return;
     if (item.kind === 'action') onRunAction(item.id);
+    else if (item.kind === 'find-in-files') onFindInFiles?.(item.query || query.trim());
     else onOpenFile(item.path, item.line);
     onClose();
+  };
+
+  const handleEnterKey = async () => {
+    const q = query.trim();
+    if (resultsQuery === q && !loading) {
+      activate(results[selIdx] || results[0]);
+      return;
+    }
+    const seq = ++reqSeqRef.current;
+    setLoading(true);
+    try {
+      const fresh = await fetchForQuery(q, scope);
+      if (seq !== reqSeqRef.current) return;
+      setResults(fresh);
+      setResultsQuery(q);
+      setSelIdx(0);
+      if (fresh.length > 0) activate(fresh[0]);
+    } catch {
+      // ignore
+    } finally {
+      if (seq === reqSeqRef.current) setLoading(false);
+    }
   };
 
   const scopeLabels: Record<SearchEverywhereScope, string> = {
@@ -142,9 +221,11 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
     actions: 'Actions',
   };
 
+  const visibleResults = resultsQuery === query.trim() ? results : [];
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-box" data-testid="search-everywhere-modal" style={{ width: 670 }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-box" data-testid="search-everywhere-modal" style={{ width: 700 }} onClick={(e) => e.stopPropagation()}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '9px 12px', borderBottom: '1px solid var(--border)', background: 'var(--bg-toolbar)' }}>
           <div className="segmented">
             {(['all', 'classes', 'files', 'symbols', 'actions'] as const).map((s) => (
@@ -161,46 +242,72 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
           <Search size={15} color="var(--accent-text)" />
           <input
             autoFocus
+            data-testid="search-everywhere-input"
             style={{ flex: 1, background: 'transparent', border: 'none', color: 'var(--text-primary)', fontSize: 14, outline: 'none' }}
             placeholder={
-              scope === 'classes' ? 'Go to Class / Interface / Struct (CamelCase supported, e.g. GHP)...'
-                : scope === 'files' ? 'Go to File (supports file:line syntax, e.g. App.tsx:120)...'
-                  : scope === 'symbols' ? 'Go to Symbol (class, method, function, field)...'
+              scope === 'classes' ? 'Go to Class / Interface / FQN (e.g. ResumeOrderHandler, ROH, com.jd...Handler)...'
+                : scope === 'files' ? 'Go to File (supports path, FQN, file:line e.g. App.tsx:120)...'
+                  : scope === 'symbols' ? 'Go to Symbol (supports Class#method, FQN#method, CamelCase)...'
                     : scope === 'actions' ? 'Find Action (e.g. Git, Merge, Migrate, Theme, Preview, Update)...'
-                      : 'Search Everywhere: file:line, CamelCase class/method, or IDE action...'
+                      : 'Search Everywhere: Class#method, FQN, file:line, CamelCase, or action...'
             }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
-              if (e.key === 'ArrowDown') { e.preventDefault(); setSelIdx((i) => Math.min(i + 1, Math.max(0, results.length - 1))); }
+              if (e.key === 'ArrowDown') { e.preventDefault(); setSelIdx((i) => Math.min(i + 1, Math.max(0, visibleResults.length - 1))); }
               if (e.key === 'ArrowUp') { e.preventDefault(); setSelIdx((i) => Math.max(i - 1, 0)); }
-              if (e.key === 'Enter') { e.preventDefault(); activate(results[selIdx]); }
+              if (e.key === 'Enter') { e.preventDefault(); handleEnterKey(); }
             }}
           />
+          {loading && <span style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>检索中…</span>}
         </div>
-        <div style={{ maxHeight: 410, overflow: 'auto', padding: '5px 2px' }}>
-          {results.map((r, i) => (
-            <div
-              key={`${r.kind}-${r.path || r.id}-${r.line || i}`}
-              className={`tree-row ${i === selIdx ? 'selected' : ''}`}
-              style={{ height: 32, padding: '0 10px', borderRadius: 6 }}
-              onMouseEnter={() => setSelIdx(i)}
-              onClick={() => activate(r)}
-            >
-              {r.kind === 'action' ? <Command size={13} color="var(--accent-text)" /> :
-                r.kind === 'file' ? <FileCode size={13} color="var(--cyan)" /> :
-                  <Hash size={13} color="var(--orange)" />}
-              <span style={{ fontWeight: 600 }}>{r.name}</span>
-              {r.kind?.startsWith('symbol:') && (
-                <span className="pill" style={{ fontSize: 9.5 }}>{r.kind.replace('symbol:', '')}</span>
-              )}
-              <span style={{ color: i === selIdx ? 'var(--accent-text)' : 'var(--text-secondary)', fontSize: 11.5, marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 320 }}>
-                {r.detail}{r.line && !String(r.detail || '').endsWith(`:${r.line}`) ? `:${r.line}` : ''}
-              </span>
-            </div>
-          ))}
-          {results.length === 0 && <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>No matches found.</div>}
+        <div ref={listRef} data-testid="search-everywhere-results" data-results-query={resultsQuery} style={{ maxHeight: 420, overflow: 'auto', padding: '5px 2px' }}>
+          {visibleResults.map((r, i) => {
+            const symKind = r.kind?.startsWith('symbol:') ? r.kind.replace('symbol:', '') : '';
+            const ownerLabel = r.container
+              ? (r.package ? `${r.package}.${r.container}` : r.container)
+              : (r.package || '');
+            const rightDetail = r.kind === 'action' || r.kind === 'find-in-files'
+              ? r.detail
+              : `${r.relPath || r.detail || ''}${r.line && !String(r.relPath || r.detail || '').endsWith(`:${r.line}`) ? `:${r.line}` : ''}`;
+            return (
+              <div
+                key={`${r.kind}-${r.path || r.id || r.name}-${r.line || 0}-${i}`}
+                data-se-idx={i}
+                data-testid="search-everywhere-item"
+                className={`tree-row ${i === selIdx ? 'selected' : ''}`}
+                style={{ height: 32, padding: '0 10px', borderRadius: 6, gap: 7 }}
+                title={`${r.name}${ownerLabel ? ` (${ownerLabel})` : ''} — ${rightDetail}`}
+                onMouseEnter={() => setSelIdx(i)}
+                onClick={() => activate(r)}
+              >
+                {r.kind === 'action' ? <Command size={13} color="var(--accent-text)" style={{ flexShrink: 0 }} /> :
+                  r.kind === 'find-in-files' ? <FileSearch size={13} color="var(--green-bright)" style={{ flexShrink: 0 }} /> :
+                    r.kind === 'dir' ? <Folder size={13} color="var(--accent-text)" style={{ flexShrink: 0 }} /> :
+                      r.kind === 'file' ? <FileCode size={13} color="var(--cyan)" style={{ flexShrink: 0 }} /> :
+                        <Hash size={13} color="var(--orange)" style={{ flexShrink: 0 }} />}
+                <span style={{ fontWeight: 600, flexShrink: 0 }}>{r.name}</span>
+                {symKind && (
+                  <span className="pill" style={{ fontSize: 9.5, flexShrink: 0 }}>{symKind}</span>
+                )}
+                {ownerLabel && (
+                  <span style={{ color: 'var(--text-muted)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 230 }}>
+                    ({ownerLabel})
+                  </span>
+                )}
+                <span style={{ color: i === selIdx ? 'var(--accent-text)' : 'var(--text-secondary)', fontSize: 11.2, marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 290 }}>
+                  {rightDetail}
+                </span>
+              </div>
+            );
+          })}
+          {!loading && visibleResults.length === 0 && (
+            <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>No matches found.</div>
+          )}
+          {loading && visibleResults.length === 0 && (
+            <div style={{ padding: 20, textAlign: 'center', color: 'var(--text-muted)' }}>正在检索工程文件与符号…</div>
+          )}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '7px 12px', borderTop: '1px solid var(--border)', background: 'var(--bg-toolbar)', fontSize: 11, color: 'var(--text-muted)' }}>
           <div style={{ display: 'flex', gap: 12 }}>
@@ -208,7 +315,7 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span className="kbd">↵</span> Open</span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}><span className="kbd">Esc</span> Dismiss</span>
           </div>
-          <span>{results.length} item(s)</span>
+          <span>{loading ? 'Indexing...' : `${visibleResults.length} item(s)`}</span>
         </div>
       </div>
     </div>
@@ -216,12 +323,13 @@ export const SearchEverywhereModal: React.FC<SearchEverywhereModalProps> = ({
 };
 
 interface GlobalSearchPanelProps {
+  workspaceRoot?: string;
   onOpenFile: (path: string, line?: number) => void;
   onFilesModified?: () => void;
-  initialScope?: { glob: string; replace?: boolean; nonce: number } | null;
+  initialScope?: { glob: string; query?: string; replace?: boolean; nonce: number } | null;
 }
 
-export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = React.memo(({ onOpenFile, onFilesModified, initialScope }) => {
+export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = React.memo(({ workspaceRoot, onOpenFile, onFilesModified, initialScope }) => {
   const { showConfirm } = useDialog();
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
@@ -230,31 +338,60 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = React.memo(({
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const [includeGlob, setIncludeGlob] = useState('');
+  const [excludeGlob, setExcludeGlob] = useState('');
   const [result, setResult] = useState<any>(null);
   const [status, setStatus] = useState('');
+  const reqSeqRef = useRef(0);
 
   useEffect(() => {
-    if (!initialScope?.nonce) return;
-    setIncludeGlob(initialScope.glob || '');
-    if (typeof initialScope.replace === 'boolean') {
-      setShowReplace(initialScope.replace);
-    }
-  }, [initialScope?.nonce]);
+    setResult(null);
+    setStatus('');
+  }, [workspaceRoot]);
 
-  const doSearch = async () => {
-    if (!query.trim()) return;
+  const runSearch = async (overrideQuery?: string, overrideGlob?: string) => {
+    const q = (overrideQuery !== undefined ? overrideQuery : query).trim();
+    const inc = overrideGlob !== undefined ? overrideGlob : includeGlob;
+    if (!q) return;
+    const seq = ++reqSeqRef.current;
     setStatus('Searching...');
     try {
       const r = await api<any>('/api/search/grep', {
         method: 'POST',
-        body: JSON.stringify({ query, regex, caseSensitive, wholeWord, includeGlob, maxResults: 500 }),
+        body: JSON.stringify({
+          query: q,
+          regex,
+          caseSensitive,
+          wholeWord,
+          includeGlob: inc,
+          excludeGlob,
+          maxResults: 500,
+        }),
       });
+      if (seq !== reqSeqRef.current) return;
       setResult(r);
-      setStatus(`${r.totalMatches} match(es) across ${r.filesScanned} file(s)`);
+      setStatus(
+        `${r.totalMatches} match(es) across ${r.filesScanned} file(s)${r.truncated ? ' (已截断)' : ''}`,
+      );
     } catch (e: any) {
+      if (seq !== reqSeqRef.current) return;
       setStatus(`Error: ${e.message}`);
     }
   };
+
+  useEffect(() => {
+    if (!initialScope?.nonce) return;
+    const nextGlob = initialScope.glob || '';
+    setIncludeGlob(nextGlob);
+    if (typeof initialScope.replace === 'boolean') {
+      setShowReplace(initialScope.replace);
+    }
+    if (initialScope.query) {
+      setQuery(initialScope.query);
+      runSearch(initialScope.query, nextGlob);
+    }
+  }, [initialScope?.nonce]);
+
+  const doSearch = () => runSearch();
 
   const doReplaceAll = async () => {
     if (!query.trim()) return;
@@ -267,7 +404,7 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = React.memo(({
     try {
       const r = await api<any>('/api/search/replace', {
         method: 'POST',
-        body: JSON.stringify({ query, replacement, regex, caseSensitive, wholeWord, includeGlob }),
+        body: JSON.stringify({ query, replacement, regex, caseSensitive, wholeWord, includeGlob, excludeGlob }),
       });
       setStatus(`Replaced ${r.replacements} match(es) in ${r.filesModified} file(s)`);
       onFilesModified?.();
@@ -296,7 +433,10 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = React.memo(({
             <button className="btn btn-danger btn-sm" onClick={doReplaceAll}>All</button>
           </div>
         )}
-        <input className="input mono" placeholder="File mask (e.g. *.java, *.py)" value={includeGlob} onChange={(e) => setIncludeGlob(e.target.value)} />
+        <div style={{ display: 'flex', gap: 4 }}>
+          <input className="input mono" style={{ flex: 1, minWidth: 0 }} placeholder="Include (e.g. *.java, jdl-eca-api)" value={includeGlob} onChange={(e) => setIncludeGlob(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doSearch()} />
+          <input className="input mono" style={{ width: 96, minWidth: 0 }} placeholder="Exclude" value={excludeGlob} onChange={(e) => setExcludeGlob(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && doSearch()} title="排除文件或目录掩码 (e.g. *.log, **/test/**)" />
+        </div>
         <div style={{ display: 'flex', gap: 8, fontSize: 11, color: 'var(--text-secondary)' }}>
           <label><input type="checkbox" checked={caseSensitive} onChange={(e) => setCaseSensitive(e.target.checked)} /> Aa</label>
           <label><input type="checkbox" checked={wholeWord} onChange={(e) => setWholeWord(e.target.checked)} /> Word</label>
@@ -322,4 +462,3 @@ export const GlobalSearchPanel: React.FC<GlobalSearchPanelProps> = React.memo(({
     </div>
   );
 });
-

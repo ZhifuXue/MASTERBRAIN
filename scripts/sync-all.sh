@@ -77,6 +77,7 @@ tar --exclude='./frontend/node_modules' \
     --exclude='./frontend/dist' \
     --exclude='./desktop/node_modules' \
     --exclude='./desktop/bin' \
+    --exclude='./portal/evergreen-gateway/node_modules' \
     --exclude='./dist' \
     --exclude='./.git' \
     --transform='s,^\.,MASTERBRAIN,' \

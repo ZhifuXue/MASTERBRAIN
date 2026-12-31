@@ -458,7 +458,7 @@ export const App: React.FC = () => {
   const [showFeatureMatrix, setShowFeatureMatrix] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
-  const [grepScope, setGrepScope] = useState<{ glob: string; replace?: boolean; nonce: number } | null>(null);
+  const [grepScope, setGrepScope] = useState<{ glob: string; query?: string; replace?: boolean; nonce: number } | null>(null);
   const sessionReadyRef = useRef(false);
   const sessionRestoredOnceRef = useRef(false);
 
@@ -4571,7 +4571,7 @@ export const App: React.FC = () => {
                   onInitGitInDir={initGitInDir}
                   onGitAction={handleGitTreeAction}
                   onRunTarget={(t: DiscoveredRunTarget) => runCommand(t.name, t.command, t.args || [], t.cwd)}
-                  onOpenFile={(p) => openFile(p)}
+                  onOpenFile={(p, l) => openFile(p, l)}
                   onOpenSplitFile={(p) => openFile(p, undefined, true)}
                   onOpenLivePreview={(p) => openFile(p, undefined, false, false, 'split')}
                   onComparePath={(p, isDir) => {
@@ -4758,6 +4758,7 @@ export const App: React.FC = () => {
               {leftTool === 'search' && (
                 <Suspense fallback={null}>
                   <GlobalSearchPanel
+                    workspaceRoot={workspaceRoot}
                     onOpenFile={(p, l) => openFile(p, l)}
                     initialScope={grepScope}
                     onFilesModified={() => {
@@ -7065,6 +7066,10 @@ export const App: React.FC = () => {
             onClose={() => setShowEverywhere(false)}
             onOpenFile={(p, l) => openFile(p, l)}
             onRunAction={handleAction}
+            onFindInFiles={(q) => {
+              setLeftTool('search');
+              setGrepScope({ glob: '', query: q, replace: false, nonce: Date.now() });
+            }}
           />
         )}
         {showRecentFiles && (
