@@ -253,8 +253,38 @@ function pingCoreHealth(port, timeoutMs = 2000) {
   });
 }
 
-function startCoreBackend(initialWorkspace, preferredPort = 0) {
+async function resolveSystemProxyForCore() {
+  if (process.env.MASTERBRAIN_E2E_SCRIPT || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy) {
+    return '';
+  }
+  try {
+    const raw = await Promise.race([
+      session.defaultSession.resolveProxy('https://evergreen-8b.vercel.app/masterbrain/manifest.json'),
+      new Promise((resolve) => setTimeout(() => resolve(''), 800)),
+    ]);
+    if (!raw || typeof raw !== 'string') return '';
+    for (const entry of raw.split(';')) {
+      const t = entry.trim();
+      if (/^PROXY\s+/i.test(t)) {
+        const hostPort = t.replace(/^PROXY\s+/i, '').trim();
+        if (hostPort) return `http://${hostPort}`;
+      }
+      if (/^HTTPS\s+/i.test(t)) {
+        const hostPort = t.replace(/^HTTPS\s+/i, '').trim();
+        if (hostPort) return `https://${hostPort}`;
+      }
+      if (/^SOCKS5?\s+/i.test(t)) {
+        const hostPort = t.replace(/^SOCKS5?\s+/i, '').trim();
+        if (hostPort) return `socks5://${hostPort}`;
+      }
+    }
+  } catch {}
+  return '';
+}
+
+async function startCoreBackend(initialWorkspace, preferredPort = 0) {
   if (initialWorkspace) lastWorkspaceArg = initialWorkspace;
+  const resolvedProxy = await resolveSystemProxyForCore();
   return new Promise((resolve, reject) => {
     const binPath = resolveCoreBinary();
     if (process.platform !== 'win32') {
@@ -274,6 +304,11 @@ function startCoreBackend(initialWorkspace, preferredPort = 0) {
     }
 
     const env = buildAugmentedEnv();
+    if (resolvedProxy && !env.HTTPS_PROXY && !env.https_proxy) {
+      env.HTTPS_PROXY = resolvedProxy;
+      env.HTTP_PROXY = resolvedProxy;
+      env.NO_PROXY = env.NO_PROXY ? `${env.NO_PROXY},127.0.0.1,localhost,::1` : '127.0.0.1,localhost,::1';
+    }
 
     const proc = spawn(binPath, args, {
       env,
@@ -1374,17 +1409,28 @@ if (!gotSingleLock) {
       }
       createWindow();
 
-      // macOS / Windows overnight sleep-wake & screen-unlock compositor/renderer self-healing!
+      // macOS / Windows overnight sleep-wake & screen-unlock compositor/renderer self-healing + auto-update check!
       if (!process.env.MASTERBRAIN_E2E_SCRIPT && powerMonitor) {
+        const notifyUpdateCheckAfterWake = () => {
+          setTimeout(() => {
+            try {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.webContents.send('jetlite:check-updates');
+              }
+            } catch {}
+          }, 3000);
+        };
         powerMonitor.on('resume', () => {
           setTimeout(() => {
             verifyWindowHealthy('power-resume', true).catch(() => {});
           }, 500);
+          notifyUpdateCheckAfterWake();
         });
         powerMonitor.on('unlock-screen', () => {
           setTimeout(() => {
             verifyWindowHealthy('unlock-screen', true).catch(() => {});
           }, 400);
+          notifyUpdateCheckAfterWake();
         });
       }
     } catch (err) {

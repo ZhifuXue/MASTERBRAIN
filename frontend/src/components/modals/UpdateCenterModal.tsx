@@ -166,11 +166,14 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
           ? '发现全新构建包（同版本号 · 构建时间戳更新）'
           : '当前已是最新构建版本';
 
+  const pollMins = Math.max(1, Math.round((status?.pollIntervalSeconds || 600) / 60));
+  const pollLabel = pollMins >= 60 ? `每 ${Math.round(pollMins / 60)} 小时自动静默巡检` : `每 ${pollMins} 分钟自动静默巡检`;
+
   const headerPillLabel = isReadyToRestart
     ? '静默下载已完成 · 重启即可生效'
     : isDownloading
       ? '后台静默拉取中'
-      : '每小时自动静默巡检';
+      : pollLabel;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>

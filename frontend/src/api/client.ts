@@ -17,6 +17,7 @@ export interface JetLiteDesktopBridge {
   verifyHealth?: () => Promise<{ healthy: boolean; recovered: boolean }>;
   onMenuAction: (cb: (action: string) => void) => () => void;
   onOpenPath?: (cb: (targetPath: string) => void) => () => void;
+  onTriggerUpdateCheck?: (cb: () => void) => () => void;
 }
 
 declare global {

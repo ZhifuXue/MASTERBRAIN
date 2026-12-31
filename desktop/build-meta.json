@@ -1,8 +1,8 @@
 {
   "app": "MASTERBRAIN",
-  "version": "2.1.6",
-  "buildTimestamp": 1798717755,
-  "buildTimeISO": "2026-12-31T11:49:15Z",
-  "commit": "5f473c9",
+  "version": "2.1.7",
+  "buildTimestamp": 1798719946,
+  "buildTimeISO": "2026-12-31T12:25:46Z",
+  "commit": "05f71aa",
   "portalUrl": "https://evergreen-8b.vercel.app/masterbrain"
 }

@@ -593,15 +593,20 @@ export const App: React.FC = () => {
     setShowUpdateModal(true);
   };
 
-  // Automatic 1-hour (3600s) background dual-comparison silent update check (pauses cleanly when hidden/asleep).
+  // Automatic 10-minute (600s) background dual-comparison silent update check + focus/online/wake triggers + local core sync.
   // Downloads & verifies the installer silently in the background, then pops up UpdateCenterModal to prompt restart!
   useEffect(() => {
     let lastCheckedAt = 0;
+    let lastCheckHadError = false;
     let inFlight = false;
-    const runSilentUpdateCheck = async (force = false) => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryAttempt = 0;
+
+    const runSilentUpdateCheck = async (force = false, minGapMs = 580 * 1000) => {
       if (inFlight) return;
       if (!force && document.hidden) return;
-      if (!force && lastCheckedAt > 0 && Date.now() - lastCheckedAt < 3500 * 1000) return;
+      const effectiveGap = lastCheckHadError ? Math.min(minGapMs, 45 * 1000) : minGapMs;
+      if (!force && lastCheckedAt > 0 && Date.now() - lastCheckedAt < effectiveGap) return;
       inFlight = true;
       try {
         const st = await api<UpdateStatus>('/api/update/check', {
@@ -612,31 +617,84 @@ export const App: React.FC = () => {
           }),
         });
         lastCheckedAt = Date.now();
+        lastCheckHadError = Boolean(st?.checkError && !st?.latestManifest);
         handleDetectedUpdate(st);
+        if (lastCheckHadError && retryAttempt < 2) {
+          retryAttempt += 1;
+          const delayMs = retryAttempt === 1 ? 25000 : 90000;
+          if (retryTimer) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => runSilentUpdateCheck(true), delayMs);
+        } else if (!lastCheckHadError) {
+          retryAttempt = 0;
+        }
       } catch {
+        lastCheckHadError = true;
+        if (retryAttempt < 2) {
+          retryAttempt += 1;
+          const delayMs = retryAttempt === 1 ? 25000 : 90000;
+          if (retryTimer) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => runSilentUpdateCheck(true), delayMs);
+        }
       } finally {
         inFlight = false;
       }
     };
+
+    const syncLocalCoreUpdateStatus = async (initial = false) => {
+      try {
+        const st = await api<UpdateStatus>('/api/update/status');
+        if (!st) return;
+        if (initial) {
+          setUpdateStatus((prev) => prev || st);
+        }
+        if (st.hasUpdate || st.downloadState === 'downloading' || st.downloadState === 'ready') {
+          handleDetectedUpdate(st);
+        }
+      } catch {}
+    };
+
     const onVis = () => {
-      if (!document.hidden && lastCheckedAt > 0 && Date.now() - lastCheckedAt >= 3600 * 1000) {
-        runSilentUpdateCheck(false);
+      if (!document.hidden) {
+        runSilentUpdateCheck(false, 5 * 60 * 1000);
       }
+    };
+    const onFocus = () => {
+      runSilentUpdateCheck(false, 5 * 60 * 1000);
+    };
+    const onOnline = () => {
+      runSilentUpdateCheck(true);
     };
     const onExternalUpdate = (ev: Event) => {
       const detail = (ev as CustomEvent<UpdateStatus>)?.detail;
       if (detail) handleDetectedUpdate(detail);
     };
-    // Defer initial check by 7.5s so cold-boot memory & startup latency stay untouched (<90MB)
-    const initTimer = setTimeout(() => runSilentUpdateCheck(true), 7500);
-    const hourlyTimer = setInterval(() => runSilentUpdateCheck(false), 3600 * 1000);
+
+    // Hydrate cached status immediately (local 127.0.0.1 read, 0 external traffic),
+    // then run first silent network check at 4s so cold-boot memory & startup latency stay untouched!
+    syncLocalCoreUpdateStatus(true);
+    const initTimer = setTimeout(() => runSilentUpdateCheck(true), 4000);
+    const periodicTimer = setInterval(() => runSilentUpdateCheck(false, 580 * 1000), 10 * 60 * 1000);
+    // Sync local Go Core background poll/download state every 20s (zero external network traffic)
+    const coreSyncTimer = setInterval(() => {
+      if (!document.hidden) syncLocalCoreUpdateStatus(false);
+    }, 20 * 1000);
+
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('online', onOnline);
     window.addEventListener('mb:update-detected', onExternalUpdate);
+    const unsubWake = window.jetlite?.onTriggerUpdateCheck?.(() => runSilentUpdateCheck(false, 60 * 1000));
+
     return () => {
       clearTimeout(initTimer);
-      clearInterval(hourlyTimer);
+      if (retryTimer) clearTimeout(retryTimer);
+      clearInterval(periodicTimer);
+      clearInterval(coreSyncTimer);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('mb:update-detected', onExternalUpdate);
+      if (unsubWake) unsubWake();
     };
   }, []);
 

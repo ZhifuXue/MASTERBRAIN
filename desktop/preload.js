@@ -46,4 +46,9 @@ contextBridge.exposeInMainWorld('jetlite', {
     ipcRenderer.on('jetlite:open-path', handler);
     return () => ipcRenderer.removeListener('jetlite:open-path', handler);
   },
+  onTriggerUpdateCheck: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on('jetlite:check-updates', handler);
+    return () => ipcRenderer.removeListener('jetlite:check-updates', handler);
+  },
 });

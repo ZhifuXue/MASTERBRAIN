@@ -81,7 +81,7 @@ def main() -> None:
 
     notes = os.environ.get(
         "MASTERBRAIN_RELEASE_NOTES",
-        f"MASTERBRAIN v{version}：支持「静默升级」——每小时按版本号与构建时间戳双重巡检，发现新版本后自动在后台静默拉取并校验 SHA-256 安装包，就绪后再弹窗提醒一键重启生效；覆盖升级自动清理旧安装包并 100% 保留配置、AI 密钥、数据库、插件及已打开工程与未保存编辑标签。",
+        f"MASTERBRAIN v{version}：支持全自动「静默升级」——开机 4 秒、每 10 分钟、窗口切回与休眠唤醒自动并发巡检（内置 macOS/Windows 系统代理穿透），后台静默拉取并校验 SHA-256 安装包，就绪后弹窗提醒一键重启生效，100% 保留配置、密钥与已打开项目。",
     )
 
     prev_pkgs = {}

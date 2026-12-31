@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -128,14 +129,15 @@ func NewManager(configDir string) *Manager {
 	}
 
 	recKey := RecommendedPackageKey(runtime.GOOS, runtime.GOARCH)
+	transport := buildProxyAwareTransport()
 	m := &Manager{
 		configDir:   configDir,
 		updatesDir:  updatesDir,
 		localVer:    ver,
 		localCommit: commit,
 		localTS:     ts,
-		httpClient:  &http.Client{Timeout: 12 * time.Second},
-		dlClient:    &http.Client{Timeout: 25 * time.Minute},
+		httpClient:  &http.Client{Timeout: 8 * time.Second, Transport: transport},
+		dlClient:    &http.Client{Timeout: 25 * time.Minute, Transport: transport},
 		stopCh:      make(chan struct{}),
 		status: UpdateStatus{
 			LocalVersion:        ver,
@@ -143,7 +145,7 @@ func NewManager(configDir string) *Manager {
 			LocalBuildTimestamp: ts,
 			LocalBuildTimeISO:   iso,
 			PortalURL:           DefaultPortalURL,
-			PollIntervalSeconds: 3600,
+			PollIntervalSeconds: 600,
 			HasUpdate:           false,
 			Reason:              "up_to_date",
 			RecommendedKey:      recKey,
@@ -321,18 +323,39 @@ func buildKeyForManifest(mf *ReleaseManifest) string {
 	return fmt.Sprintf("%s@%s", v, strings.TrimSpace(mf.Commit))
 }
 
-// StartHourlyAutoCheck runs non-blocking periodic checks every interval (1 hour in production)
-// and automatically stages the recommended installer silently in the background when an update is found.
+// StartHourlyAutoCheck runs non-blocking periodic checks (default 10 minutes) with fast initial check,
+// automatic offline retry, and silent background staging whenever an update is detected.
 func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 	if interval <= 0 {
-		interval = time.Hour
+		interval = 10 * time.Minute
 	}
+	m.mu.Lock()
+	m.status.PollIntervalSeconds = int(interval.Seconds())
+	m.mu.Unlock()
+
+	runOnce := func() bool {
+		st, err := m.CheckNow("")
+		if err != nil {
+			return false
+		}
+		if st.HasUpdate {
+			_ = m.EnsureSilentDownload("")
+		}
+		return true
+	}
+
 	go func() {
-		// Initial deferred background check after IDE settles
+		// Initial fast background check 4s after core starts
 		select {
-		case <-time.After(12 * time.Second):
-			if st, err := m.CheckNow(""); err == nil && st.HasUpdate {
-				_ = m.EnsureSilentDownload("")
+		case <-time.After(4 * time.Second):
+			if !runOnce() {
+				// Automatic retry if Wi-Fi/VPN was still warming up at launch
+				select {
+				case <-time.After(20 * time.Second):
+					_ = runOnce()
+				case <-m.stopCh:
+					return
+				}
 			}
 		case <-m.stopCh:
 			return
@@ -343,9 +366,7 @@ func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 		for {
 			select {
 			case <-ticker.C:
-				if st, err := m.CheckNow(""); err == nil && st.HasUpdate {
-					_ = m.EnsureSilentDownload("")
-				}
+				_ = runOnce()
 			case <-m.stopCh:
 				return
 			}
@@ -387,26 +408,62 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 		urls = append(urls, DefaultManifestURLs...)
 	}
 
+	type fetchRes struct {
+		url      string
+		manifest *ReleaseManifest
+		err      error
+	}
+
+	// Fetch all manifest mirrors concurrently so a blocked mirror (e.g. raw.githubusercontent.com in China)
+	// NEVER blocks the check for 12+ seconds once the primary Vercel portal mirror already succeeded!
+	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	defer cancel()
+
+	ch := make(chan fetchRes, len(urls))
+	for _, u := range urls {
+		target := u
+		go func() {
+			mf, err := m.fetchManifest(ctx, target)
+			ch <- fetchRes{url: target, manifest: mf, err: err}
+		}()
+	}
+
 	var best *ReleaseManifest
 	var bestSource string
 	var lastErr error
+	received := 0
+	var graceTimer *time.Timer
+	var graceCh <-chan time.Time
 
-	for _, u := range urls {
-		manifest, err := m.fetchManifest(u)
-		if err != nil {
-			lastErr = err
-			continue
+	for received < len(urls) {
+		select {
+		case res := <-ch:
+			received++
+			if res.err != nil {
+				lastErr = res.err
+				continue
+			}
+			if best == nil {
+				best = res.manifest
+				bestSource = res.url
+				// Once the first mirror succeeds, give remaining mirrors at most 1.5s to return a newer build
+				if received < len(urls) && graceTimer == nil {
+					graceTimer = time.NewTimer(1500 * time.Millisecond)
+					graceCh = graceTimer.C
+				}
+			} else if isNewer, _ := CompareBuilds(best.Version, best.BuildTimestamp, res.manifest.Version, res.manifest.BuildTimestamp); isNewer {
+				best = res.manifest
+				bestSource = res.url
+			}
+		case <-graceCh:
+			cancel()
+			received = len(urls)
+		case <-ctx.Done():
+			received = len(urls)
 		}
-		if best == nil {
-			best = manifest
-			bestSource = u
-			continue
-		}
-		// Pick whichever reachable manifest has the newer (version, buildTimestamp)
-		if isNewer, _ := CompareBuilds(best.Version, best.BuildTimestamp, manifest.Version, manifest.BuildTimestamp); isNewer {
-			best = manifest
-			bestSource = u
-		}
+	}
+	if graceTimer != nil {
+		graceTimer.Stop()
 	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
@@ -506,7 +563,7 @@ func (m *Manager) EnsureSilentDownload(skippedBuildKey string) UpdateStatus {
 	return st
 }
 
-func (m *Manager) fetchManifest(rawURL string) (*ReleaseManifest, error) {
+func (m *Manager) fetchManifest(ctx context.Context, rawURL string) (*ReleaseManifest, error) {
 	reqURL := rawURL
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
 		if !strings.Contains(rawURL, "t=") {
@@ -517,7 +574,7 @@ func (m *Manager) fetchManifest(rawURL string) (*ReleaseManifest, error) {
 			reqURL = fmt.Sprintf("%s%st=%d", rawURL, sep, time.Now().Unix())
 		}
 	}
-	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -79,7 +79,7 @@ func New(initialWorkspace, token, staticDir string) *Server {
 	}
 	updMgr := updater.NewManager(cfgDir)
 	if os.Getenv("MASTERBRAIN_DISABLE_AUTO_UPDATE_POLL") != "1" && os.Getenv("MASTERBRAIN_E2E_CLEAN_BOOT") != "1" {
-		updMgr.StartHourlyAutoCheck(time.Hour)
+		updMgr.StartHourlyAutoCheck(10 * time.Minute)
 	}
 	srv := &Server{
 		Token:     token,
