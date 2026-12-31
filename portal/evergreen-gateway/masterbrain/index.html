@@ -485,10 +485,100 @@
       color: var(--text-dim);
     }
 
+    /* In-Page Direct Download Toast (Zero Google Drive Blank Warning Page) */
+    .dl-toast {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 999;
+      width: min(410px, calc(100vw - 32px));
+      padding: 15px 16px;
+      border-radius: 14px;
+      background: rgba(10, 15, 25, 0.94);
+      border: 1px solid rgba(92, 232, 255, 0.36);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.56), 0 0 24px rgba(92, 232, 255, 0.12);
+      backdrop-filter: blur(16px);
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      opacity: 0;
+      transform: translateY(14px) scale(0.98);
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    .dl-toast.visible {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+    }
+    .dl-toast-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      background: rgba(25, 240, 160, 0.14);
+      border: 1px solid rgba(25, 240, 160, 0.34);
+      color: var(--emerald);
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .dl-toast-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .dl-toast-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .dl-toast-sub {
+      margin-top: 3px;
+      font-size: 11.8px;
+      color: var(--text-sec);
+      line-height: 1.45;
+    }
+    .dl-toast-actions {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 11.5px;
+    }
+    .dl-toast-mirror {
+      color: var(--cyan);
+      font-family: var(--font-mono);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .dl-toast-mirror:hover {
+      color: var(--emerald);
+    }
+    .dl-toast-close {
+      background: transparent;
+      border: none;
+      color: var(--text-dim);
+      font-size: 17px;
+      line-height: 1;
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 6px;
+      transition: color 0.15s, background 0.15s;
+    }
+    .dl-toast-close:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.08);
+    }
+
     @media (max-width: 760px) {
       .metrics { grid-template-columns: repeat(2, 1fr); }
       .grid { grid-template-columns: 1fr; }
       .nav-links .hide-sm { display: none; }
+      .dl-toast { right: 16px; bottom: 16px; }
     }
   </style>
 </head>
@@ -519,7 +609,7 @@
     <section class="hero">
       <div class="badge-pill">
         <span class="dot-live"></span>
-        <span id="hero-version-pill">MASTERBRAIN v2.1.2 · PURE GO · MIT FREE</span>
+        <span id="hero-version-pill">MASTERBRAIN v2.1.3 · PURE GO · MIT FREE</span>
       </div>
       <h1>下一代 &lt;100MB 极简高能<br />AI 原生全栈编译器</h1>
       <p>
@@ -528,7 +618,7 @@
       </p>
 
       <div class="hero-cta-row">
-        <a id="primary-dl-btn" class="btn-primary" href="https://drive.usercontent.google.com/download?id=1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2&export=download&confirm=t">
+        <a id="primary-dl-btn" class="btn-primary" href="/masterbrain/download/win-setup" download="MASTERBRAIN-Setup-2.1.3-win-x64.exe">
           <span id="primary-dl-label">⬇ 下载 MASTERBRAIN 安装包</span>
         </a>
         <a class="btn-secondary" href="https://github.com/ZhifuXue/MASTERBRAIN" target="_blank" rel="noopener">
@@ -537,7 +627,7 @@
       </div>
 
       <div class="build-meta-line">
-        <span>版本: <strong id="meta-version">v2.1.2</strong></span>
+        <span>版本: <strong id="meta-version">v2.1.3</strong></span>
         <span>累计安装: <strong id="meta-install-count" style="color: var(--emerald);">100 人</strong></span>
         <span>构建时间: <strong id="meta-build-time">同步加载中...</strong></span>
         <span>无感升级协议: <strong>语义版本 + 时间戳双校验</strong></span>
@@ -585,14 +675,14 @@
             </div>
             <pre class="mac-cmd-pre" style="max-height:none;font-size:12px;color:#e6f7ff;padding:11px 12px;">curl -fsSL https://evergreen-8b.vercel.app/masterbrain/install.sh | bash</pre>
           </div>
-          <a class="dl-row" id="link-mac-arm64" href="https://drive.usercontent.google.com/download?id=1NNWR_HqkNJTPrP3pa14nZxY-BcVdjhUj&export=download&confirm=t">
+          <a class="dl-row" id="link-mac-arm64" href="/masterbrain/download/mac-arm64" download="MASTERBRAIN-2.1.3-mac-arm64.zip">
             <div>
-              <div class="dl-name" id="name-mac-arm64">MASTERBRAIN-2.1.0-mac-arm64.zip</div>
+              <div class="dl-name" id="name-mac-arm64">MASTERBRAIN-2.1.3-mac-arm64.zip</div>
               <div class="dl-desc" id="size-mac-arm64">Apple Silicon M 系列原生应用包 (~101 MB)</div>
             </div>
-            <span class="dl-btn-pill">下载 .zip</span>
+            <span class="dl-btn-pill">直连下载 .zip</span>
           </a>
-          <a class="dl-row" id="link-macos-cmd-1" href="https://drive.usercontent.google.com/download?id=14X0eMQqB8dv0GDciDvrLA7Ju6uEFHbP7&export=download&confirm=t">
+          <a class="dl-row" id="link-macos-cmd-1" href="/masterbrain/download/macos-installer" download="Install-macOS.command">
             <div>
               <div class="dl-name">Install-macOS.command</div>
               <div class="dl-desc">一键自动解压、清除隔离签名并无损覆盖升级</div>
@@ -646,21 +736,21 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
         <div class="card-top">
           <div>
             <div class="os-title">Windows 10 / 11 (64-bit)</div>
-            <div class="os-sub">原生内置 Win32 ConPTY 终端，免管理员权限直装</div>
+            <div class="os-sub">原生内置 Win32 ConPTY 终端，站内高速直连下载，免跳转免管理员权限</div>
           </div>
           <span class="rec-tag" id="tag-win-x64" style="display:none">当前系统推荐</span>
         </div>
         <div class="dl-actions">
-          <a class="dl-row" id="link-win-setup" href="https://drive.usercontent.google.com/download?id=1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2&export=download&confirm=t">
+          <a class="dl-row" id="link-win-setup" href="/masterbrain/download/win-setup" download="MASTERBRAIN-Setup-2.1.3-win-x64.exe">
             <div>
-              <div class="dl-name" id="name-win-setup">MASTERBRAIN-Setup-2.1.0-win-x64.exe</div>
+              <div class="dl-name" id="name-win-setup">MASTERBRAIN-Setup-2.1.3-win-x64.exe</div>
               <div class="dl-desc" id="size-win-setup">向导安装版 · 支持静默无感覆盖更新 (~122 MB)</div>
             </div>
-            <span class="dl-btn-pill">下载 .exe</span>
+            <span class="dl-btn-pill">直连下载 .exe</span>
           </a>
-          <a class="dl-row" id="link-win-zip" href="https://drive.usercontent.google.com/download?id=1Ve9EO_7lAMqDNCjd0clr9bJT7iQRwGY5&export=download&confirm=t">
+          <a class="dl-row" id="link-win-zip" href="/masterbrain/download/win-zip" download="MASTERBRAIN-2.1.3-win-x64.zip">
             <div>
-              <div class="dl-name" id="name-win-zip">MASTERBRAIN-2.1.0-win-x64.zip</div>
+              <div class="dl-name" id="name-win-zip">MASTERBRAIN-2.1.3-win-x64.zip</div>
               <div class="dl-desc" id="size-win-zip">免安装绿色便携包（含 ~18MB UltraLite 极速启动器）</div>
             </div>
             <span class="dl-btn-pill">便携 .zip</span>
@@ -685,14 +775,14 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
             </div>
             <pre class="mac-cmd-pre" style="max-height:none;font-size:12px;color:#e6f7ff;padding:11px 12px;">curl -fsSL https://evergreen-8b.vercel.app/masterbrain/install.sh | bash</pre>
           </div>
-          <a class="dl-row" id="link-mac-x64" href="https://drive.usercontent.google.com/download?id=10Yq62q_0nIPeCkO6rY57iYMAOXGTiRcX&export=download&confirm=t">
+          <a class="dl-row" id="link-mac-x64" href="/masterbrain/download/mac-x64" download="MASTERBRAIN-2.1.3-mac-x64.zip">
             <div>
-              <div class="dl-name" id="name-mac-x64">MASTERBRAIN-2.1.0-mac-x64.zip</div>
+              <div class="dl-name" id="name-mac-x64">MASTERBRAIN-2.1.3-mac-x64.zip</div>
               <div class="dl-desc" id="size-mac-x64">macOS Intel 64-bit 应用包 (~106 MB)</div>
             </div>
-            <span class="dl-btn-pill">下载 .zip</span>
+            <span class="dl-btn-pill">直连下载 .zip</span>
           </a>
-          <a class="dl-row" id="link-macos-cmd-2" href="https://drive.usercontent.google.com/download?id=14X0eMQqB8dv0GDciDvrLA7Ju6uEFHbP7&export=download&confirm=t">
+          <a class="dl-row" id="link-macos-cmd-2" href="/masterbrain/download/macos-installer" download="Install-macOS.command">
             <div>
               <div class="dl-name">Install-macOS.command</div>
               <div class="dl-desc">一键自动解压、清除隔离签名并无损覆盖升级</div>
@@ -712,9 +802,9 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
           <span class="rec-tag" id="tag-linux" style="display:none">当前系统推荐</span>
         </div>
         <div class="dl-actions">
-          <a class="dl-row" id="link-source" href="https://drive.usercontent.google.com/download?id=1A6xwW2LIU_JmBbQLkWenmbQw2yD3SXQu&export=download&confirm=t">
+          <a class="dl-row" id="link-source" href="/masterbrain/download/source" download="MASTERBRAIN-2.1.3-source.tar.gz">
             <div>
-              <div class="dl-name" id="name-source">MASTERBRAIN-2.1.0-source.tar.gz</div>
+              <div class="dl-name" id="name-source">MASTERBRAIN-2.1.3-source.tar.gz</div>
               <div class="dl-desc" id="size-source">MIT 完整源码归档包 (~1.5 MB)</div>
             </div>
             <span class="dl-btn-pill">源码 .tar.gz</span>
@@ -750,8 +840,51 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
     </footer>
   </div>
 
+  <!-- Sleek In-Page Direct Download Toast -->
+  <div id="dl-toast" class="dl-toast" role="status" aria-live="polite">
+    <div class="dl-toast-icon">⬇</div>
+    <div class="dl-toast-body">
+      <div class="dl-toast-title" id="dl-toast-title">正在直连高速下载安装包…</div>
+      <div class="dl-toast-sub">留在当前页即可，浏览器即将自动保存文件（已跳过 Google 云盘确认页，支持断点续传）。</div>
+      <div class="dl-toast-actions">
+        <a id="dl-toast-mirror" class="dl-toast-mirror" href="/masterbrain/download/win-setup?mirror=drive" target="_blank" rel="noopener">备用 Google 云盘下载 ↗</a>
+      </div>
+    </div>
+    <button type="button" id="dl-toast-close" class="dl-toast-close" aria-label="关闭提示">×</button>
+  </div>
+
   <script>
     (function () {
+      const DIRECT_DL = {
+        'win-setup': '/masterbrain/download/win-setup',
+        'win-zip': '/masterbrain/download/win-zip',
+        'mac-arm64': '/masterbrain/download/mac-arm64',
+        'mac-x64': '/masterbrain/download/mac-x64',
+        'macos-installer': '/masterbrain/download/macos-installer',
+        'source': '/masterbrain/download/source',
+      };
+
+      const resolveDirectUrl = (pkgKey, item) => {
+        const fallback = DIRECT_DL[pkgKey] || '/masterbrain/download/win-setup';
+        if (item && item.portalDownloadUrl) {
+          try {
+            const parsed = new URL(item.portalDownloadUrl, window.location.origin);
+            if (parsed.pathname && parsed.pathname.startsWith('/masterbrain/download/')) {
+              return parsed.pathname;
+            }
+          } catch (e) {}
+        }
+        return fallback;
+      };
+
+      const setDownloadLink = (el, pkgKey, item) => {
+        if (!el) return;
+        el.href = resolveDirectUrl(pkgKey, item);
+        if (item && item.name) {
+          el.setAttribute('download', item.name);
+        }
+      };
+
       const ua = navigator.userAgent || '';
       const platform = (navigator.platform || '').toLowerCase();
       let detected = 'win';
@@ -775,23 +908,23 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
         if (detected === 'mac-arm64') {
           document.getElementById('card-mac-arm64')?.classList.add('recommended');
           document.getElementById('tag-mac-arm64').style.display = 'inline-block';
-          btn.href = pkgs?.['mac-arm64']?.url || document.getElementById('link-mac-arm64').href;
+          setDownloadLink(btn, 'mac-arm64', pkgs?.['mac-arm64']);
           lbl.textContent = '⬇ 下载 macOS 版 (Apple Silicon M 系列 · arm64)';
         } else if (detected === 'mac-x64') {
           document.getElementById('card-mac-x64')?.classList.add('recommended');
           document.getElementById('tag-mac-x64').style.display = 'inline-block';
-          btn.href = pkgs?.['mac-x64']?.url || document.getElementById('link-mac-x64').href;
+          setDownloadLink(btn, 'mac-x64', pkgs?.['mac-x64']);
           lbl.textContent = '⬇ 下载 macOS 版 (Intel x64)';
         } else if (detected === 'linux') {
           document.getElementById('card-linux')?.classList.add('recommended');
           document.getElementById('tag-linux').style.display = 'inline-block';
-          btn.href = pkgs?.['source']?.url || document.getElementById('link-source').href;
+          setDownloadLink(btn, 'source', pkgs?.['source']);
           lbl.textContent = '⬇ 下载 Linux / MIT 纯净源码包';
         } else {
           document.getElementById('card-win-x64')?.classList.add('recommended');
           document.getElementById('tag-win-x64').style.display = 'inline-block';
-          btn.href = pkgs?.['win-x64-setup']?.url || document.getElementById('link-win-setup').href;
-          lbl.textContent = '⬇ 下载 Windows 64-bit 安装包 (.exe)';
+          setDownloadLink(btn, 'win-setup', pkgs?.['win-x64-setup']);
+          lbl.textContent = '⬇ 直连下载 Windows 64-bit 安装包 (.exe)';
         }
       };
 
@@ -834,16 +967,14 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
         }
 
         const p = best.packages || {};
-        if (p['mac-arm64']?.url) document.getElementById('link-mac-arm64').href = p['mac-arm64'].url;
-        if (p['mac-x64']?.url) document.getElementById('link-mac-x64').href = p['mac-x64'].url;
-        if (p['win-x64-setup']?.url) document.getElementById('link-win-setup').href = p['win-x64-setup'].url;
-        if (p['win-x64-portable']?.url) document.getElementById('link-win-zip').href = p['win-x64-portable'].url;
-        if (p['macos-installer-script']?.url) {
-          document.getElementById('link-macos-cmd-1').href = p['macos-installer-script'].url;
-          const cmd2 = document.getElementById('link-macos-cmd-2');
-          if (cmd2) cmd2.href = p['macos-installer-script'].url;
-        }
-        if (p['source']?.url) document.getElementById('link-source').href = p['source'].url;
+        // Always keep same-origin /masterbrain/download/<pkg> proxy links (zero Google Drive blank warning page)
+        setDownloadLink(document.getElementById('link-mac-arm64'), 'mac-arm64', p['mac-arm64']);
+        setDownloadLink(document.getElementById('link-mac-x64'), 'mac-x64', p['mac-x64']);
+        setDownloadLink(document.getElementById('link-win-setup'), 'win-setup', p['win-x64-setup']);
+        setDownloadLink(document.getElementById('link-win-zip'), 'win-zip', p['win-x64-portable']);
+        setDownloadLink(document.getElementById('link-macos-cmd-1'), 'macos-installer', p['macos-installer-script']);
+        setDownloadLink(document.getElementById('link-macos-cmd-2'), 'macos-installer', p['macos-installer-script']);
+        setDownloadLink(document.getElementById('link-source'), 'source', p['source']);
 
         if (p['mac-arm64']?.name) document.getElementById('name-mac-arm64').textContent = p['mac-arm64'].name;
         if (p['mac-x64']?.name) document.getElementById('name-mac-x64').textContent = p['mac-x64'].name;
@@ -880,6 +1011,39 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
           } catch (e) {}
         });
       });
+
+      // ==================== IN-PAGE DIRECT DOWNLOAD TOAST ====================
+      const dlToast = document.getElementById('dl-toast');
+      const dlToastTitle = document.getElementById('dl-toast-title');
+      const dlToastMirror = document.getElementById('dl-toast-mirror');
+      const dlToastClose = document.getElementById('dl-toast-close');
+      let dlToastTimer = null;
+
+      const hideDownloadToast = () => {
+        if (dlToast) dlToast.classList.remove('visible');
+        if (dlToastTimer) {
+          clearTimeout(dlToastTimer);
+          dlToastTimer = null;
+        }
+      };
+
+      const showDownloadToast = (pkgKey, filename) => {
+        if (!dlToast) return;
+        const safePkg = DIRECT_DL[pkgKey] ? pkgKey : 'win-setup';
+        if (dlToastTitle) {
+          dlToastTitle.textContent = '正在直连高速下载 ' + (filename || safePkg);
+        }
+        if (dlToastMirror) {
+          dlToastMirror.href = DIRECT_DL[safePkg] + '?mirror=drive';
+        }
+        dlToast.classList.add('visible');
+        if (dlToastTimer) clearTimeout(dlToastTimer);
+        dlToastTimer = setTimeout(hideDownloadToast, 9000);
+      };
+
+      if (dlToastClose) {
+        dlToastClose.addEventListener('click', hideDownloadToast);
+      }
 
       // ==================== LIVE PERSISTENT INSTALL COUNTER (BASE = 100) ====================
       const STATS_API = '/masterbrain/api/stats';
@@ -958,19 +1122,23 @@ codesign --force --deep --sign - /Applications/MASTERBRAIN.app
       };
 
       const downloadBindings = [
-        ['primary-dl-btn', () => (detected === 'win' ? 'win-setup' : detected === 'linux' ? 'source' : detected)],
-        ['link-mac-arm64', () => 'mac-arm64'],
-        ['link-mac-x64', () => 'mac-x64'],
-        ['link-win-setup', () => 'win-setup'],
-        ['link-win-zip', () => 'win-zip'],
-        ['link-macos-cmd-1', () => 'macos-cmd'],
-        ['link-macos-cmd-2', () => 'macos-cmd'],
-        ['link-source', () => 'source'],
+        ['primary-dl-btn', () => (detected === 'win' ? 'win-setup' : detected === 'linux' ? 'source' : detected), () => (detected === 'win' ? 'win-setup' : detected === 'linux' ? 'source' : detected)],
+        ['link-mac-arm64', () => 'mac-arm64', () => 'mac-arm64'],
+        ['link-mac-x64', () => 'mac-x64', () => 'mac-x64'],
+        ['link-win-setup', () => 'win-setup', () => 'win-setup'],
+        ['link-win-zip', () => 'win-zip', () => 'win-zip'],
+        ['link-macos-cmd-1', () => 'macos-cmd', () => 'macos-installer'],
+        ['link-macos-cmd-2', () => 'macos-cmd', () => 'macos-installer'],
+        ['link-source', () => 'source', () => 'source'],
       ];
-      downloadBindings.forEach(([id, getPlatform]) => {
+      downloadBindings.forEach(([id, getPlatform, getPkgKey]) => {
         const el = document.getElementById(id);
         if (el) {
-          el.addEventListener('click', () => trackInstallClick(getPlatform()));
+          el.addEventListener('click', () => {
+            trackInstallClick(getPlatform());
+            const fname = el.getAttribute('download') || el.querySelector('.dl-name')?.textContent?.trim() || '';
+            showDownloadToast(getPkgKey(), fname);
+          });
         }
       });
     })();

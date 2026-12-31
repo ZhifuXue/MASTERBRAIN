@@ -2762,6 +2762,198 @@ assert.equal(p2.json.total, 102);`
 			t.Fatalf("expected path traversal blocked cleanly, got: %s", outEsc)
 		}
 	})
+
+	t.Run("TC255_PortalDirectDownloadProxyNoInterstitial", func(t *testing.T) {
+		repoRoot := filepath.Clean(filepath.Join("..", "..", ".."))
+
+		// 1. Verify Edge streaming proxy exists with confirm-form bypass & all 6 package keys
+		proxyBytes, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/api/masterbrain-download.js"))
+		if err != nil {
+			t.Fatalf("read masterbrain-download.js: %v", err)
+		}
+		proxyStr := string(proxyBytes)
+		for _, must := range []string{
+			"runtime: 'edge'",
+			"parseDriveConfirmUrl",
+			"Content-Disposition",
+			"attachment",
+			"X-MASTERBRAIN-Proxy",
+			"'win-setup'",
+			"'win-zip'",
+			"'mac-arm64'",
+			"'mac-x64'",
+			"'macos-installer'",
+			"source:",
+		} {
+			if !strings.Contains(proxyStr, must) {
+				t.Fatalf("expected %q in api/masterbrain-download.js", must)
+			}
+		}
+
+		// 2. Verify vercel.json rewrites /masterbrain/download/:pkg to Edge proxy and has zero Google Drive static redirects
+		vcBytes, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/vercel.json"))
+		if err != nil {
+			t.Fatalf("read vercel.json: %v", err)
+		}
+		vcStr := string(vcBytes)
+		if !strings.Contains(vcStr, `"/masterbrain/download/:pkg"`) || !strings.Contains(vcStr, `"/api/masterbrain-download?pkg=:pkg"`) {
+			t.Fatalf("expected /masterbrain/download/:pkg rewrite in vercel.json")
+		}
+		if !strings.Contains(vcStr, `api/masterbrain-download`) {
+			t.Fatalf("expected api/masterbrain-download exemption in vercel.json Cloudflare catch-all")
+		}
+		if strings.Contains(vcStr, `"redirects"`) || strings.Contains(vcStr, `drive.usercontent.google.com`) {
+			t.Fatalf("vercel.json must not redirect /masterbrain/download/* directly to Google Drive interstitial")
+		}
+
+		// 3. Verify portal index.html uses same-origin /masterbrain/download/* + in-page toast and ZERO direct Google Drive links
+		htmlBytes, err := os.ReadFile(filepath.Join(repoRoot, "portal/evergreen-gateway/masterbrain/index.html"))
+		if err != nil {
+			t.Fatalf("read portal index.html: %v", err)
+		}
+		htmlStr := string(htmlBytes)
+		for _, must := range []string{
+			`href="/masterbrain/download/win-setup"`,
+			`href="/masterbrain/download/win-zip"`,
+			`href="/masterbrain/download/mac-arm64"`,
+			`href="/masterbrain/download/mac-x64"`,
+			`href="/masterbrain/download/macos-installer"`,
+			`href="/masterbrain/download/source"`,
+			`id="dl-toast"`,
+			`showDownloadToast`,
+		} {
+			if !strings.Contains(htmlStr, must) {
+				t.Fatalf("expected %q in portal index.html", must)
+			}
+		}
+		if strings.Contains(htmlStr, "drive.usercontent.google.com") {
+			t.Fatalf("portal index.html must not embed direct drive.usercontent.google.com download links")
+		}
+		if strings.Contains(htmlStr, `p['win-x64-setup'].url`) {
+			t.Fatalf("portal index.html must not overwrite download hrefs with manifest Google Drive url")
+		}
+
+		// 4. Execute real Node ESM runtime unit test against api/masterbrain-download.js
+		nodeCheck := `import assert from 'node:assert/strict';
+import handler from './portal/evergreen-gateway/api/masterbrain-download.js';
+
+const origFetch = globalThis.fetch;
+try {
+  // (a) Direct binary Range streaming passthrough
+  globalThis.fetch = async (url, opts) => {
+    assert.ok(String(url).includes('1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2'));
+    assert.equal(opts.headers.get('range'), 'bytes=0-3');
+    return new Response(new Uint8Array([0x4d, 0x5a, 0x90, 0x00]), {
+      status: 206,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="MASTERBRAIN-Setup-2.1.3-win-x64.exe"',
+        'content-length': '4',
+        'content-range': 'bytes 0-3/127905407',
+        'accept-ranges': 'bytes',
+      },
+    });
+  };
+  const r1 = await handler(new Request('https://evergreen-8b.vercel.app/api/masterbrain-download?pkg=win-setup', {
+    method: 'GET',
+    headers: { Range: 'bytes=0-3' },
+  }));
+  assert.equal(r1.status, 206);
+  assert.equal(r1.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(r1.headers.get('x-masterbrain-proxy'), 'edge-direct');
+  assert.ok((r1.headers.get('content-disposition') || '').includes('attachment;'));
+  assert.ok((r1.headers.get('content-disposition') || '').includes('MASTERBRAIN-Setup-2.1.3-win-x64.exe'));
+  const b1 = new Uint8Array(await r1.arrayBuffer());
+  assert.deepEqual([...b1], [0x4d, 0x5a, 0x90, 0x00]);
+
+  // (b) Simulated Google Drive HTML virus-scan warning page -> transparent confirm bypass + cookie forward
+  let calls = 0;
+  globalThis.fetch = async (url, opts) => {
+    calls++;
+    if (calls === 1) {
+      return new Response(
+        '<html><body><form id="download-form" action="https://drive.usercontent.google.com/download" method="get">' +
+        '<input type="hidden" name="id" value="1rRKbrDUPBU59tLBkpO0sM8J-7EyDKra2">' +
+        '<input type="hidden" name="export" value="download">' +
+        '<input type="hidden" name="confirm" value="t">' +
+        '<input type="hidden" name="uuid" value="bypass-uuid-777"></form></body></html>',
+        {
+          status: 200,
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'set-cookie': 'download_warning_test=ok123; Path=/; HttpOnly',
+          },
+        }
+      );
+    }
+    assert.ok(String(url).includes('uuid=bypass-uuid-777'), 'expected confirm uuid in retry URL: ' + url);
+    assert.equal(opts.headers.get('cookie'), 'download_warning_test=ok123');
+    return new Response(new Uint8Array([0x4d, 0x5a, 0x01, 0x02]), {
+      status: 200,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'inline; filename="MASTERBRAIN-Setup-2.1.3-win-x64.exe"',
+        'content-length': '4',
+      },
+    });
+  };
+  const r2 = await handler(new Request('https://evergreen-8b.vercel.app/masterbrain/download/win-setup', { method: 'GET' }));
+  assert.equal(calls, 2);
+  assert.equal(r2.status, 200);
+  assert.equal(r2.headers.get('content-type'), 'application/octet-stream');
+  assert.ok((r2.headers.get('content-disposition') || '').startsWith('attachment;'));
+  const b2 = new Uint8Array(await r2.arrayBuffer());
+  assert.deepEqual([...b2], [0x4d, 0x5a, 0x01, 0x02]);
+
+  // (c) HEAD request with HTML interstitial also resolves cleanly with null body
+  let headCalls = 0;
+  globalThis.fetch = async (url, opts) => {
+    headCalls++;
+    if (headCalls === 1) {
+      assert.equal(opts.method, 'HEAD');
+      return new Response(null, { status: 200, headers: { 'content-type': 'text/html' } });
+    }
+    if (headCalls === 2) {
+      assert.equal(opts.method, 'GET');
+      return new Response('<form action="https://drive.usercontent.google.com/download"><input type="hidden" name="uuid" value="head-u1"></form>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    assert.equal(opts.method, 'HEAD');
+    assert.ok(String(url).includes('uuid=head-u1'));
+    return new Response(null, {
+      status: 200,
+      headers: {
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment; filename="MASTERBRAIN-2.1.3-mac-arm64.zip"',
+        'content-length': '105640516',
+      },
+    });
+  };
+  const rHead = await handler(new Request('https://evergreen-8b.vercel.app/masterbrain/download/mac-arm64', { method: 'HEAD' }));
+  assert.equal(headCalls, 3);
+  assert.equal(rHead.status, 200);
+  assert.equal(rHead.headers.get('content-length'), '105640516');
+  assert.equal((await rHead.arrayBuffer()).byteLength, 0);
+
+  // (d) Explicit ?mirror=drive redirects 302 to Google Drive
+  const rMirror = await handler(new Request('https://evergreen-8b.vercel.app/masterbrain/download/win-setup?mirror=drive'));
+  assert.equal(rMirror.status, 302);
+  assert.ok((rMirror.headers.get('location') || '').includes('drive.usercontent.google.com'));
+
+  // (e) Unknown package returns 404 JSON
+  const r404 = await handler(new Request('https://evergreen-8b.vercel.app/masterbrain/download/does-not-exist'));
+  assert.equal(r404.status, 404);
+} finally {
+  globalThis.fetch = origFetch;
+}`
+		cmd := exec.Command("node", "--input-type=module", "-e", nodeCheck)
+		cmd.Dir = repoRoot
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("masterbrain-download.js runtime unit test failed: %v\n%s", err, string(out))
+		}
+	})
 }
 
 
