@@ -1121,6 +1121,125 @@ ipcMain.handle('ai:openPersistentWebSession', async (_event, payload) => {
   return { ok: true, url };
 });
 
+ipcMain.handle('ai:injectToPersistentWebSession', async (_event, payload) => {
+  const url = typeof payload?.url === 'string' ? payload.url : '';
+  const text = typeof payload?.text === 'string' ? payload.text : '';
+  const autoSend = Boolean(payload?.autoSend);
+  if (!text) return { ok: false, injected: false, sent: false };
+  if (process.env.MASTERBRAIN_E2E_SCRIPT) {
+    return { ok: true, injected: true, sent: autoSend, interceptedByE2E: true };
+  }
+  let targetWin = null;
+  if (url) {
+    try {
+      const origin = new URL(url).origin;
+      const candidate = persistentAiWins.get(origin);
+      if (candidate && !candidate.isDestroyed()) targetWin = candidate;
+    } catch {}
+  }
+  if (!targetWin) {
+    for (const w of persistentAiWins.values()) {
+      if (w && !w.isDestroyed()) {
+        targetWin = w;
+        break;
+      }
+    }
+  }
+  if (!targetWin) return { ok: false, injected: false, sent: false };
+
+  const script = `(() => {
+    const text = ${JSON.stringify(text)};
+    const autoSend = ${JSON.stringify(autoSend)};
+    const isVisible = (el) => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 80 && r.height > 16;
+    };
+    const selectors = [
+      '#prompt-textarea',
+      '#chat-input',
+      '.ProseMirror[contenteditable="true"]',
+      'rich-textarea [contenteditable="true"]',
+      'div[contenteditable="true"][role="textbox"]',
+      'textarea[placeholder]:not([disabled]):not([readonly])',
+      'textarea:not([disabled]):not([readonly])',
+      '[contenteditable="true"]'
+    ];
+    let best = null;
+    let bestArea = 0;
+    for (const sel of selectors) {
+      const nodes = Array.from(document.querySelectorAll(sel));
+      for (const n of nodes) {
+        if (!isVisible(n)) continue;
+        const r = n.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (area > bestArea) {
+          bestArea = area;
+          best = n;
+        }
+      }
+      if (best) break;
+    }
+    if (!best) return { injected: false, sent: false };
+    best.focus();
+    if (best.tagName === 'TEXTAREA') {
+      const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      const nextVal = best.value ? (best.value.trimEnd() + '\\n\\n' + text) : text;
+      if (proto && proto.set) proto.set.call(best, nextVal);
+      else best.value = nextVal;
+      best.dispatchEvent(new Event('input', { bubbles: true }));
+      best.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      const beforeLen = (best.innerText || best.textContent || '').length;
+      try {
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        best.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      } catch {}
+      const afterPasteLen = (best.innerText || best.textContent || '').length;
+      if (afterPasteLen <= beforeLen) {
+        try {
+          document.execCommand('insertText', false, text);
+        } catch {
+          best.textContent = (best.textContent ? best.textContent + '\\n\\n' : '') + text;
+        }
+        best.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+      }
+    }
+    if (!autoSend) return { injected: true, sent: false };
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        const sendSelectors = [
+          'button[data-testid="send-button"]:not([disabled])',
+          'button[aria-label*="Send" i]:not([disabled])',
+          'button[aria-label*="发送"]:not([disabled])',
+          'button[type="submit"]:not([disabled])'
+        ];
+        for (const ssel of sendSelectors) {
+          const btn = Array.from(document.querySelectorAll(ssel)).find((b) => isVisible(b));
+          if (btn) {
+            btn.click();
+            resolve({ injected: true, sent: true });
+            return;
+          }
+        }
+        best.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        resolve({ injected: true, sent: true });
+      }, 140);
+    });
+  })()`;
+
+  try {
+    targetWin.focus();
+    const res = await targetWin.webContents.executeJavaScript(script, true);
+    return { ok: true, injected: Boolean(res?.injected), sent: Boolean(res?.sent) };
+  } catch {
+    return { ok: false, injected: false, sent: false };
+  }
+});
+
 ipcMain.handle('metrics:memory', () => {
   return computePrivateMemoryMB();
 });

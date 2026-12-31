@@ -3104,6 +3104,165 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         `Expected Find-in-Files handoff to auto-search and show ResumeOrderHandler.java:6, got: ${grepText}`,
       );
     });
+
+    // TC-187: DeepSeek DSML Live Workspace Tool Loop (Zero Raw Tag Leak) & Keyless (免Key) Full Project Linkage
+    await step('TC-187', 'DeepSeek V4 DSML Tool Execution (Zero Raw XML Leak) & Keyless Mode Project Panorama Composer', async () => {
+      const http = require('http');
+      const apiRel = 'jdl-eca-api/src/main/java/com/jd/eclp/exception/api/handler/BatchWaybillAddApi.java';
+      const apiAbs = path.join(microWS, apiRel);
+      fs.mkdirSync(path.dirname(apiAbs), { recursive: true });
+      fs.writeFileSync(
+        apiAbs,
+        [
+          'package com.jd.eclp.exception.api.handler;',
+          '',
+          'public interface BatchWaybillAddApi {',
+          '    /** 批量下单核心接口 */',
+          '    String batchAddWaybill(String tenantId, java.util.List<String> orders);',
+          '}',
+          '',
+        ].join('\n'),
+      );
+
+      let dsRound = 0;
+      let dsRound2Body = '';
+      const dsMockSrv = http.createServer((req, res) => {
+        if ((req.url || '').includes('/models')) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'deepseek-v4-flash' }] }));
+          return;
+        }
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          dsRound += 1;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+          if (dsRound === 1) {
+            const parts = [
+              '正在定位批量下单接口...',
+              '<｜DSML｜calls><｜DSML｜invoke name="read_workspace_file">',
+              `<｜DSML｜parameter name="path" string="true">${apiRel}</｜DSML｜parameter>`,
+              '<｜DSML｜parameter name="start_line" string="false">1</｜DSML｜parameter>',
+              '<｜DSML｜parameter name="end_line" string="false">10</｜DSML｜parameter>',
+              '</｜DSML｜invoke></｜DSML｜calls>',
+            ];
+            for (const p of parts) {
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: p } }] })}\n\n`);
+            }
+            res.write('data: [DONE]\n\n');
+            res.end();
+            return;
+          }
+          dsRound2Body = raw;
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '已找到批量下单核心接口：`BatchWaybillAddApi#batchAddWaybill`（第5行）。' } }] })}\n\n`);
+          res.write('data: [DONE]\n\n');
+          res.end();
+        });
+      });
+      await new Promise((resolve) => dsMockSrv.listen(0, '127.0.0.1', resolve));
+      const dsPort = dsMockSrv.address().port;
+      const dsProvId = 'tc187-deepseek-dsml';
+
+      try {
+        await apiCall('/api/ai/providers', 'POST', {
+          id: dsProvId,
+          name: 'DeepSeek V4 E2E Mock',
+          shortName: 'DeepSeekV4Mock',
+          category: 'cloud',
+          mode: 'http',
+          baseUrl: `http://127.0.0.1:${dsPort}`,
+          apiKey: 'sk-tc187-dsml',
+          model: 'deepseek-v4-flash',
+          requiresKey: true,
+        });
+
+        // Reopen AI Hub cleanly so fresh provider list loads
+        const aiOpenAlready = await evalInPage(`Boolean(document.querySelector('[data-testid="ai-linked-workspace"]'))`);
+        if (aiOpenAlready) {
+          await evalInPage(`document.querySelector('[title*="AI 原生编程工作台"]')?.click()`);
+          await sleep(150);
+        }
+        await evalInPage(`document.querySelector('[title*="AI 原生编程工作台"]')?.click()`);
+        await waitForSelector('[data-testid="ai-provider-select"]', 6000);
+        await sleep(250);
+
+        // 1. Select DeepSeek V4 mock provider and ask "帮我找到批量下单的接口是哪个"
+        await evalInPage(`(() => {
+          const sel = document.querySelector('[data-testid="ai-provider-select"]');
+          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+          setter.call(sel, '${dsProvId}');
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+        await sleep(200);
+        await evalInPage(`(() => {
+          const ta = document.querySelector('[data-testid="ai-composer-textarea"]');
+          const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+          setter.call(ta, '帮我找到批量下单的接口是哪个');
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await sleep(120);
+        await evalInPage(`document.querySelector('[data-testid="ai-composer-send-btn"]').click()`);
+
+        // Wait for Round 2 grounded answer to arrive
+        for (let i = 0; i < 40; i++) {
+          const done = await evalInPage(`Array.from(document.querySelectorAll('.ai-msg-assistant')).some((e) => (e.innerText || '').includes('BatchWaybillAddApi#batchAddWaybill'))`);
+          if (done) break;
+          await sleep(150);
+        }
+        const dsCheck = await evalInPage(`({
+          pills: Array.from(document.querySelectorAll('[data-testid="ai-msg-context-pill"]')).map((e) => e.innerText).join(' | '),
+          text: Array.from(document.querySelectorAll('.ai-msg-assistant')).map((e) => e.innerText).join('\\n'),
+        })`);
+        assert(
+          dsRound === 2 && dsRound2Body.includes('batchAddWaybill'),
+          `Expected DeepSeek DSML to execute read_workspace_file and run Round 2 with real Java file contents, got rounds=${dsRound}`,
+        );
+        assert(
+          dsCheck.text.includes('BatchWaybillAddApi#batchAddWaybill') && !dsCheck.text.includes('DSML') && !dsCheck.text.includes('invoke name='),
+          `Expected clean grounded answer with ZERO raw <｜DSML｜> tags in AI chat bubble, got: ${dsCheck.text}`,
+        );
+        assert(
+          dsCheck.pills.includes('工具调用'),
+          `Expected assistant message context pill to record tool calls (工具调用), got: ${dsCheck.pills}`,
+        );
+
+        // 2. Switch to 免Key mode -> verify linked workspace bar, 注入项目全景 button, and bottom project composer
+        await evalInPage(`document.querySelector('[data-testid="ai-mode-desktop-web"]').click()`);
+        await waitForSelector('[data-testid="ai-desktop-web-session"]', 5000);
+        await waitForSelector('[data-testid="ai-web-inject-project-btn"]', 4000);
+        await waitForSelector('[data-testid="ai-web-project-composer"]', 4000);
+
+        const keylessUi = await evalInPage(`({
+          linkedBar: document.querySelector('[data-testid="ai-linked-workspace"]')?.innerText || '',
+          injectDisabled: Boolean(document.querySelector('[data-testid="ai-web-inject-project-btn"]')?.disabled),
+          projActive: Boolean(document.querySelector('[data-testid="ai-web-ctx-project"]')?.classList.contains('active')),
+        })`);
+        const wsFolderName = path.basename(microWS);
+        assert(
+          keylessUi.linkedBar.includes(wsFolderName) && !keylessUi.injectDisabled && keylessUi.projActive,
+          `Expected 免Key mode to show linked project bar (${wsFolderName}), enabled 注入项目全景 button, and active @项目 pill, got: ${JSON.stringify(keylessUi)}`,
+        );
+
+        // 3. Submit project question in 免Key composer -> calls /api/ai/workspace-context-prompt & displays project toast
+        await evalInPage(`(() => {
+          const inp = document.querySelector('[data-testid="ai-web-project-input"]');
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          setter.call(inp, '帮我找到批量下单的接口是哪个');
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        })()`);
+        await sleep(100);
+        await evalInPage(`document.querySelector('[data-testid="ai-web-send-project-btn"]').click()`);
+        await waitForSelector('[data-testid="ai-web-context-toast"]', 5000);
+        const toastText = await evalInPage(`document.querySelector('[data-testid="ai-web-context-toast"]')?.innerText || ''`);
+        assert(
+          toastText.includes(wsFolderName) && toastText.includes('源码文件'),
+          `Expected 免Key project composer toast to confirm ${wsFolderName} + included source files, got: ${toastText}`,
+        );
+      } finally {
+        await apiCall(`/api/ai/providers?id=${encodeURIComponent(dsProvId)}`, 'DELETE').catch(() => {});
+        await new Promise((resolve) => dsMockSrv.close(resolve));
+      }
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }

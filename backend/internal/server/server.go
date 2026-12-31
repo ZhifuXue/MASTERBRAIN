@@ -305,6 +305,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ai/test", s.handleAITest)
 	mux.HandleFunc("/api/ai/stream", s.handleAIStream)
 	mux.HandleFunc("/api/ai/workspace-context", s.handleAIWorkspaceContext)
+	mux.HandleFunc("/api/ai/workspace-context-prompt", s.handleAIWorkspaceContextPrompt)
 	mux.HandleFunc("/api/ai/parse-plan", s.handleAIParsePlan)
 	mux.HandleFunc("/api/ai/apply-plan", s.handleAIApplyPlan)
 	mux.HandleFunc("/api/ai/checkpoints", s.handleAICheckpoints)
@@ -3226,6 +3227,23 @@ func (s *Server) handleAIWorkspaceContext(w http.ResponseWriter, r *http.Request
 	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	writeJSON(w, ai.InspectWorkspaceContext(ws, q))
+}
+
+func (s *Server) handleAIWorkspaceContextPrompt(w http.ResponseWriter, r *http.Request) {
+	var req ai.KeylessContextPromptRequest
+	if r.Method == http.MethodGet {
+		req.Workspace = strings.TrimSpace(r.URL.Query().Get("workspace"))
+		req.Query = strings.TrimSpace(r.URL.Query().Get("q"))
+	} else {
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	if strings.TrimSpace(req.Workspace) == "" {
+		req.Workspace = s.WS.Root()
+	}
+	writeJSON(w, ai.BuildKeylessContextPrompt(req))
 }
 
 func (s *Server) handleGitConfig(w http.ResponseWriter, r *http.Request) {

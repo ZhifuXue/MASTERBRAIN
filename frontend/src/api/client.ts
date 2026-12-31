@@ -7,6 +7,7 @@ export interface JetLiteDesktopBridge {
   openExternal?: (url: string) => Promise<void>;
   openAuthWindow?: (url: string, title?: string) => Promise<void>;
   openPersistentWebSession?: (url: string, title?: string) => Promise<void>;
+  injectToPersistentWebSession?: (url: string, text: string, autoSend?: boolean) => Promise<{ ok: boolean; injected: boolean; sent: boolean }>;
   getMemoryInfo: () => Promise<{ electronMB: number; privateMB?: number; rendererHeapMB?: number }>;
   trimMemory?: () => Promise<{ electronMB: number }>;
   quitForUpdate?: () => Promise<{ ok: boolean }>;

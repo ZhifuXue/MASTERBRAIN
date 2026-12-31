@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('jetlite', {
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   openAuthWindow: (url, title) => ipcRenderer.invoke('ai:openAuthWindow', { url, title }),
   openPersistentWebSession: (url, title) => ipcRenderer.invoke('ai:openPersistentWebSession', { url, title }),
+  injectToPersistentWebSession: (url, text, autoSend = false) =>
+    ipcRenderer.invoke('ai:injectToPersistentWebSession', { url, text, autoSend }),
   getMemoryInfo: () => ipcRenderer.invoke('metrics:memory'),
   trimMemory: () => ipcRenderer.invoke('metrics:trim'),
   quitForUpdate: () => ipcRenderer.invoke('update:quitAndInstall'),

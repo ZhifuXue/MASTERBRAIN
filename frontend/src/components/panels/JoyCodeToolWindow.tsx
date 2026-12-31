@@ -235,22 +235,37 @@ export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = React.memo(({
     const runMode = forceMode || mode;
     const sid = activeSession.id;
 
-    // Build rich contextual payload
-    const ctxParts: string[] = [];
+    // Build structured ContextAttachment payload matching backend ai.PromptRequest
+    const attachments: Array<{ kind: string; title: string; path?: string; content: string }> = [];
     if (activeTab?.path && !chips.some((c) => c.id === 'active-file')) {
-      ctxParts.push(`[Active File: ${activeTab.relPath || activeTab.title}]\n${(activeTab.content || '').slice(0, 6000)}`);
+      attachments.push({
+        kind: 'file',
+        title: activeTab.relPath || activeTab.title || 'Active File',
+        path: activeTab.path,
+        content: (activeTab.content || '').slice(0, 12000),
+      });
     }
     if (selectedText?.trim()) {
-      ctxParts.push(`[Selected Code]\n${selectedText.slice(0, 4000)}`);
+      attachments.push({
+        kind: 'selection',
+        title: 'Selected Code',
+        path: activeTab?.path || '',
+        content: selectedText.slice(0, 6000),
+      });
     }
     for (const c of chips) {
-      ctxParts.push(`[Context: ${c.label}]\n${c.content || ''}`);
+      attachments.push({
+        kind: c.kind === 'git-diff' ? 'git-diff' : c.kind === 'db-schema' ? 'db-schema' : 'file',
+        title: c.label,
+        path: c.path || '',
+        content: c.content || '',
+      });
     }
     const modePrefix =
       runMode === 'plan'
         ? '[JoyCode Plan 模式] 请先输出分步骤实施计划（涉及文件、改造点、风险与验证步骤），等待开发者确认后再输出完整改动代码。\n\n'
         : runMode === 'agent'
-        ? '[JoyCode Agent 模式] 请直接分析工程上下文并给出精准可落地的代码修改方案（使用带文件路径标题的 fenced code block 如 ```ts path/to/file.ts 方便一键 Diff 与应用）。\n\n'
+        ? '[JoyCode Agent 模式] 请直接分析工程上下文并给出精准可落地的代码修改方案（使用带文件路径标题的 fenced code block 如 ```ts:path/to/file.ts 方便一键 Diff 与应用）。\n\n'
         : '[JoyCode Ask 模式] 仅解答与分析代码问题，不修改文件。\n\n';
 
     const userMsg: JoyMessage = {
@@ -294,15 +309,18 @@ export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = React.memo(({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     let acc = '';
+    const toolLogs: string[] = [];
     try {
       await streamSSE(
         '/api/ai/stream',
         {
           providerId: provider.id,
           model: provider.model,
+          action: runMode === 'agent' ? 'visual-edit' : 'chat',
           prompt: modePrefix + promptText,
-          context: ctxParts.join('\n\n'),
           workspace: workspaceRoot,
+          includeProject: Boolean(workspaceRoot),
+          attachments,
         },
         (evt) => {
           if (evt.type === 'chunk' || evt.type === 'text') {
@@ -310,6 +328,13 @@ export const JoyCodeToolWindow: React.FC<JoyCodeToolWindowProps> = React.memo(({
             updateSessionMessages(sid, (prev) =>
               prev.map((m) => (m.id === asstId ? { ...m, text: acc } : m))
             );
+          } else if (evt.type === 'tool') {
+            toolLogs.push(evt.data);
+            if (!acc) {
+              updateSessionMessages(sid, (prev) =>
+                prev.map((m) => (m.id === asstId ? { ...m, text: `🔧 正在检索项目：${toolLogs.join(' → ')}...` } : m))
+              );
+            }
           } else if (evt.type === 'error') {
             acc += `\n[Error] ${evt.data}`;
             updateSessionMessages(sid, (prev) =>

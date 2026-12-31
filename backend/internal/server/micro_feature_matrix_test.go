@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -3106,6 +3107,225 @@ try {
 		}, tok), &grepRes)
 		if grepRes.TotalMatches != 1 || !strings.HasPrefix(fmt.Sprint(grepRes.Matches[0]["relPath"]), "jdl-eca-z-api/") {
 			t.Fatalf("expected plain module includeGlob 'jdl-eca-z-api' to match only inside module, got %#v", grepRes)
+		}
+	})
+
+	t.Run("TC257_DeepSeekDSMLAnthropicToolsAndKeylessProjectContext", func(t *testing.T) {
+		t.Setenv("MASTERBRAIN_CONFIG_DIR", t.TempDir())
+		wsDir := t.TempDir()
+		mkFile := func(rel, content string) {
+			t.Helper()
+			p := filepath.Join(wsDir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Seed 2,620 early alphabetical files BEFORE zzz-api so we replicate a real 2,634-file enterprise Maven repo
+		mkFile("pom.xml", "<project><artifactId>eclp-business-nirvana</artifactId><modules><module>zzz-api</module></modules></project>\n")
+		mkFile("zzz-api/pom.xml", "<project><artifactId>zzz-api</artifactId></project>\n")
+		mkFile("zzz-api/src/main/resources/application.yml", "spring:\n  datasource:\n    password: SuperSecretBatchPwd999\n")
+		for i := 0; i < 2620; i++ {
+			mkFile(fmt.Sprintf("aaa-models/grp-%02d/DummyDto%04d.txt", i/250, i), "dto\n")
+		}
+		// Build a 285-line BatchWaybillAddApi.java so lines 240-279 hold the exact batch order method
+		var apiBuf strings.Builder
+		apiBuf.WriteString("package com.jd.eclp.business.nirvana.api;\npublic interface BatchWaybillAddApi {\n")
+		for ln := 3; ln < 245; ln++ {
+			apiBuf.WriteString(fmt.Sprintf("    // filler line %d\n", ln))
+		}
+		apiBuf.WriteString("    /** 批量下单核心接口 */\n")
+		apiBuf.WriteString("    String batchAddWaybill(String tenantId, java.util.List<String> orders);\n")
+		for ln := 247; ln <= 280; ln++ {
+			apiBuf.WriteString(fmt.Sprintf("    // tail line %d\n", ln))
+		}
+		apiBuf.WriteString("}\n")
+		apiRel := "zzz-api/src/main/java/com/jd/eclp/business/nirvana/api/BatchWaybillAddApi.java"
+		mkFile(apiRel, apiBuf.String())
+
+		srv := server.New(wsDir, tok, "")
+		hLocal := srv.Handler()
+
+		// 1. Keyless Project Context Endpoint on 2,620+ file repo with Chinese query "帮我找到批量下单的接口是哪个"
+		var keylessResp struct {
+			Prompt        string   `json:"prompt"`
+			IncludedFiles []string `json:"includedFiles"`
+			CharCount     int      `json:"charCount"`
+			Summary       struct {
+				WorkspaceName string `json:"workspaceName"`
+				TotalFiles    int    `json:"totalFiles"`
+			} `json:"summary"`
+		}
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/ai/workspace-context-prompt", map[string]any{
+			"workspace":   wsDir,
+			"query":       "帮我找到批量下单的接口是哪个",
+			"pinnedFiles": []string{"zzz-api/pom.xml"},
+			"maxChars":    18000,
+		}, tok), &keylessResp)
+		if keylessResp.Summary.TotalFiles < 2600 {
+			t.Fatalf("expected >= 2600 scanned files (no 1800 cutoff), got %d", keylessResp.Summary.TotalFiles)
+		}
+		if !strings.Contains(keylessResp.Prompt, "BatchWaybillAddApi.java") || !strings.Contains(keylessResp.Prompt, "batchAddWaybill") {
+			t.Fatalf("expected Chinese->English RAG to retrieve BatchWaybillAddApi.java beyond file #2600, included=%v", keylessResp.IncludedFiles)
+		}
+		if strings.Contains(keylessResp.Prompt, "SuperSecretBatchPwd999") {
+			t.Fatalf("expected keyless context prompt to redact datasource password")
+		}
+		if keylessResp.CharCount > 18100 {
+			t.Fatalf("expected keyless context prompt bounded by maxChars, got %d", keylessResp.CharCount)
+		}
+
+		// Helper to parse SSE event stream
+		parseSSE := func(body string) (chunks string, thinkings string, tools []string, errs []string) {
+			for _, line := range strings.Split(body, "\n") {
+				if !strings.HasPrefix(line, "data: ") {
+					continue
+				}
+				var ev struct {
+					Type string `json:"type"`
+					Data string `json:"data"`
+				}
+				if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) == nil {
+					switch ev.Type {
+					case "chunk":
+						chunks += ev.Data
+					case "thinking":
+						thinkings += ev.Data
+					case "tool":
+						tools = append(tools, ev.Data)
+					case "error":
+						errs = append(errs, ev.Data)
+					}
+				}
+			}
+			return
+		}
+
+		// 2. DeepSeek V4 Flash chunk-split <｜DSML｜calls> + read_workspace_file(string="false" 240..279) + search_workspace
+		dsRound := 0
+		var dsRound2Body string
+		dsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			dsRound++
+			w.Header().Set("Content-Type", "text/event-stream")
+			if dsRound == 1 {
+				// Emit exact DeepSeek V4 Flash full-width ｜ DSML markup split across tiny SSE chunks!
+				parts := []string{
+					"<thought>先查 BatchWaybillAddApi</thought>让我查看批量下单接口定义：",
+					"<｜DSML｜",
+					"calls>\n<｜DSML｜invoke name=\"read_workspace_file\">\n",
+					"<｜DSML｜parameter name=\"path\" string=\"true\">" + apiRel + "</｜DSML｜parameter>\n",
+					"<｜DSML｜parameter name=\"start_line\" string=\"false\">240</｜DSML｜parameter>\n",
+					"<｜DSML｜parameter name=\"end_line\" string=\"false\">279</｜DSML｜parameter>\n",
+					"</｜DSML｜invoke>\n<｜DSML｜invoke name=\"search_workspace\">\n",
+					"<｜DSML｜parameter name=\"query\" string=\"true\">batchAddWaybill</｜DSML｜parameter>\n",
+					"</｜DSML｜invoke>\n</｜DSML｜calls>",
+				}
+				for _, p := range parts {
+					b, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": p}}}})
+					fmt.Fprintf(w, "data: %s\n\n", b)
+				}
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			dsRound2Body = string(raw)
+			b, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": "批量下单核心接口位于 `BatchWaybillAddApi#batchAddWaybill`（第246行）。"}}}})
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer dsSrv.Close()
+
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/ai/providers", map[string]any{
+			"id": "tc257-deepseek", "name": "DeepSeek V4 Mock", "mode": "http",
+			"baseUrl": dsSrv.URL, "apiKey": "sk-ds-mock", "model": "deepseek-v4-flash", "requiresKey": true,
+		}, tok), nil)
+
+		dsRR := reqJSON(t, hLocal, http.MethodPost, "/api/ai/stream", map[string]any{
+			"providerId": "tc257-deepseek", "action": "visual-edit", "prompt": "帮我找到批量下单的接口是哪个", "workspace": wsDir,
+		}, tok)
+		dsChunks, dsThink, dsTools, dsErrs := parseSSE(dsRR.Body.String())
+		if len(dsErrs) > 0 || dsRound != 2 {
+			t.Fatalf("expected 2 DeepSeek DSML rounds with 0 errors, rounds=%d errs=%v", dsRound, dsErrs)
+		}
+		if strings.Contains(dsChunks, "DSML") || strings.Contains(dsChunks, "invoke") || strings.Contains(dsChunks, "<thought>") {
+			t.Fatalf("DSML or <thought> markup leaked into user chunks: %q", dsChunks)
+		}
+		if !strings.Contains(dsThink, "BatchWaybillAddApi") {
+			t.Fatalf("expected <thought> routed to thinking channel, got %q", dsThink)
+		}
+		if len(dsTools) != 2 || !strings.Contains(dsTools[0], "240-279") || !strings.Contains(dsTools[1], "batchAddWaybill") {
+			t.Fatalf("expected 2 executed workspace tools (read 240-279 & search batchAddWaybill), got %v", dsTools)
+		}
+		if !strings.Contains(dsRound2Body, "batchAddWaybill(String tenantId") || !strings.Contains(dsChunks, "BatchWaybillAddApi#batchAddWaybill") {
+			t.Fatalf("expected Round 2 grounded in real line 246 content; r2=%s chunks=%q", dsRound2Body, dsChunks)
+		}
+
+		// 3. MiniMax <minimax:tool_call> & Qwen3-Coder <tool_call><function=...> multi-model audit
+		mmRound := 0
+		mmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mmRound++
+			w.Header().Set("Content-Type", "text/event-stream")
+			if mmRound == 1 {
+				txt := `<minimax:tool_call><invoke name="search_workspace"><parameter name="query">batchAddWaybill</parameter></invoke></minimax:tool_call>`
+				b, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": txt}}}})
+				fmt.Fprintf(w, "data: %s\n\n", b)
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			b, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]any{"content": "MiniMax 已定位 BatchWaybillAddApi。"}}}})
+			fmt.Fprintf(w, "data: %s\n\n", b)
+			fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer mmSrv.Close()
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/ai/providers", map[string]any{
+			"id": "tc257-minimax", "name": "MiniMax Mock", "mode": "http",
+			"baseUrl": mmSrv.URL, "apiKey": "sk-mm-mock", "model": "MiniMax-M4", "requiresKey": true,
+		}, tok), nil)
+		mmRR := reqJSON(t, hLocal, http.MethodPost, "/api/ai/stream", map[string]any{
+			"providerId": "tc257-minimax", "action": "chat", "prompt": "找批量下单", "workspace": wsDir,
+		}, tok)
+		mmChunks, _, mmTools, mmErrs := parseSSE(mmRR.Body.String())
+		if len(mmErrs) > 0 || mmRound != 2 || len(mmTools) != 1 || strings.Contains(mmChunks, "minimax:tool_call") || !strings.Contains(mmChunks, "MiniMax 已定位") {
+			t.Fatalf("MiniMax tool loop failed: rounds=%d tools=%v errs=%v chunks=%q", mmRound, mmTools, mmErrs, mmChunks)
+		}
+
+		// 4. Native Anthropic Messages API tool_use -> tool_result multi-round loop
+		anthRound := 0
+		var anthRound2Body string
+		anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, _ := io.ReadAll(r.Body)
+			anthRound++
+			w.Header().Set("Content-Type", "text/event-stream")
+			if anthRound == 1 {
+				if !strings.Contains(string(raw), `"input_schema"`) {
+					http.Error(w, "missing anthropic input_schema tools", 400)
+					return
+				}
+				fmt.Fprint(w, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01\",\"name\":\"read_workspace_file\"}}\n\n")
+				argJSON, _ := json.Marshal(map[string]any{"path": apiRel, "start_line": 244, "end_line": 248})
+				deltaB, _ := json.Marshal(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(argJSON)}})
+				fmt.Fprintf(w, "data: %s\n\n", deltaB)
+				fmt.Fprint(w, "data: {\"type\":\"message_stop\"}\n\n")
+				return
+			}
+			anthRound2Body = string(raw)
+			fmt.Fprint(w, "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Claude 原生工具已确认接口为 BatchWaybillAddApi.batchAddWaybill。\"}}\n\n")
+			fmt.Fprint(w, "data: {\"type\":\"message_stop\"}\n\n")
+		}))
+		defer anthSrv.Close()
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/ai/providers", map[string]any{
+			"id": "anthropic", "name": "Anthropic Mock", "mode": "http",
+			"baseUrl": anthSrv.URL, "apiKey": "sk-ant-mock", "model": "claude-sonnet-5-5", "requiresKey": true,
+		}, tok), nil)
+		anthRR := reqJSON(t, hLocal, http.MethodPost, "/api/ai/stream", map[string]any{
+			"providerId": "anthropic", "action": "chat", "prompt": "批量下单接口", "workspace": wsDir,
+		}, tok)
+		anthChunks, _, anthTools, anthErrs := parseSSE(anthRR.Body.String())
+		if len(anthErrs) > 0 || anthRound != 2 || len(anthTools) != 1 || !strings.Contains(anthRound2Body, `"tool_result"`) || !strings.Contains(anthRound2Body, "batchAddWaybill") || !strings.Contains(anthChunks, "BatchWaybillAddApi.batchAddWaybill") {
+			t.Fatalf("Anthropic native tool loop failed: rounds=%d tools=%v errs=%v r2=%s chunks=%q", anthRound, anthTools, anthErrs, anthRound2Body, anthChunks)
 		}
 	})
 }

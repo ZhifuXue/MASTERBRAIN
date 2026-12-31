@@ -80,6 +80,25 @@ interface AiAssistantPanelProps {
   onProviderSelected?: (providerId: string) => void;
 }
 
+interface KeylessContextPromptResponse {
+  prompt: string;
+  summary: WorkspaceContextInfo;
+  includedFiles: string[];
+  charCount: number;
+}
+
+/** Defensive display cleaner in case a legacy/proxy stream ever leaks raw DSML/XML tool tags */
+function stripStrayToolMarkup(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/<[｜|]DSML[｜|](?:function_calls|calls)>[\s\S]*?(?:<\/[｜|]DSML[｜|](?:function_calls|calls)>|$)/g, '')
+    .replace(/<[｜|]DSML[｜|]invoke[\s\S]*?(?:<\/[｜|]DSML[｜|]invoke>|$)/g, '')
+    .replace(/<minimax:tool_call>[\s\S]*?(?:<\/minimax:tool_call>|$)/g, '')
+    .replace(/<[｜|]?tool_call[｜|]?>[\s\S]*?(?:<\/[｜|]?tool_call[｜|]?>|$)/g, '')
+    .replace(/<function_calls>[\s\S]*?(?:<\/function_calls>|$)/g, '')
+    .trimStart();
+}
+
 /** Lightweight live preview while streaming before backend LCS diff runs */
 function detectStreamingFileHeaders(text: string): string[] {
   const out: string[] = [];
@@ -135,6 +154,9 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [desktopSyncMsg, setDesktopSyncMsg] = useState('');
   const [webSessionUrl, setWebSessionUrl] = useState('');
   const [webContextToast, setWebContextToast] = useState('');
+  const [webProjectPrompt, setWebProjectPrompt] = useState('');
+  const [webProjectSending, setWebProjectSending] = useState(false);
+  const [webAutoSend, setWebAutoSend] = useState(true);
   const webviewRef = useRef<any>(null);
 
   // Live Remote Model Catalog state
@@ -700,8 +722,9 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   };
 
   const renderMessageContent = (m: ChatMessage, isLastStreaming: boolean) => {
+    const cleanContent = stripStrayToolMarkup(m.content);
     if (m.plan && m.plan.changes.length > 0) {
-      const proseOnly = m.content.replace(/```[\s\S]*?```/g, '').trim();
+      const proseOnly = cleanContent.replace(/```[\s\S]*?```/g, '').trim();
       return (
         <>
           {proseOnly && <div style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: 12, lineHeight: 1.55 }}>{proseOnly}</div>}
@@ -710,20 +733,42 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       );
     }
 
-    const streamingFiles = isLastStreaming ? detectStreamingFileHeaders(m.content) : [];
-    const parts = m.content.split(/(```[\s\S]*?```)/g);
+    const streamingFiles = isLastStreaming ? detectStreamingFileHeaders(cleanContent) : [];
+    const parts = cleanContent.split(/(```[\s\S]*?```)/g);
+    const activeTools = m.toolLogs || [];
+    const latestTool = activeTools.length > 0 ? activeTools[activeTools.length - 1] : '';
     return (
       <>
         {isLastStreaming && (
-          <div style={{
-            marginBottom: 7, padding: '6px 9px', borderRadius: 8,
-            border: '1px solid rgba(59,124,246,0.35)', background: 'rgba(59,124,246,0.08)',
-            display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11,
-          }}>
+          <div
+            data-testid="ai-streaming-status"
+            style={{
+              marginBottom: 7, padding: '6px 9px', borderRadius: 8,
+              border: '1px solid rgba(59,124,246,0.35)', background: 'rgba(59,124,246,0.08)',
+              display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11,
+            }}
+          >
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--accent-text)', fontWeight: 600 }}>
               <Sparkles size={11.5} />
-              {m.content ? '✍️ 正在实时流式编写代码，完成后自动生成逐块红绿 Diff...' : (m.thinking ? '🧠 模型深度思考中...' : '📎 正在分析上下文...')}
+              {cleanContent
+                ? (activeTools.length > 0
+                  ? `✍️ 已完成 ${activeTools.length} 次工程检索，正在输出解答...`
+                  : '✍️ 正在实时流式编写回答，完成后自动生成逐块红绿 Diff...')
+                : activeTools.length > 0
+                ? `🔧 正在检索工程源码（第 ${activeTools.length} 步）：${latestTool}`
+                : m.thinking
+                ? '🧠 模型深度思考中...'
+                : '📎 正在分析项目上下文...'}
             </div>
+            {activeTools.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {activeTools.slice(-4).map((t, ti) => (
+                  <span key={`${t}-${ti}`} className="pill pill-blue" style={{ fontSize: 9.5 }}>
+                    🔧 {t}
+                  </span>
+                ))}
+              </div>
+            )}
             {streamingFiles.length > 0 && (
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                 {streamingFiles.map((f) => (
@@ -809,19 +854,40 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   };
 
   const launchNativeDesktopApp = async (appId: string, copyContext = true) => {
-    let copied = false;
+    let copiedDesc = '';
     if (copyContext) {
       let clip = '';
-      if (selectedCode?.trim()) {
-        clip = `当前选中代码 (${activeFile?.relPath || 'selection'}):\n\`\`\`${activeFile?.language || ''}\n${selectedCode}\n\`\`\`\n`;
-      } else if (activeFile?.content) {
-        const trimmed = activeFile.content.length > 16000 ? activeFile.content.slice(0, 16000) + '\n// ... truncated' : activeFile.content;
-        clip = `当前文件 (${activeFile.relPath || activeFile.path}):\n\`\`\`${activeFile.language || ''}\n${trimmed}\n\`\`\`\n`;
+      if (workspaceRoot) {
+        try {
+          const pkt = await api<KeylessContextPromptResponse>('/api/ai/workspace-context-prompt', {
+            method: 'POST',
+            body: JSON.stringify({
+              workspace: workspaceRoot,
+              query: '请结合以上本地项目结构与核心源码协助我分析与开发：',
+              pinnedFiles,
+              activeFilePath: activeFile?.path || '',
+              selection: selectedCode || '',
+            }),
+          });
+          if (pkt?.prompt) {
+            clip = pkt.prompt;
+            copiedDesc = `（已复制项目 ${pkt.summary?.workspaceName || ''} + ${pkt.includedFiles?.length || 0} 个核心文件到剪贴板，按 ⌘V / Ctrl+V 粘贴）`;
+          }
+        } catch {}
+      }
+      if (!clip) {
+        if (selectedCode?.trim()) {
+          clip = `当前选中代码 (${activeFile?.relPath || 'selection'}):\n\`\`\`${activeFile?.language || ''}\n${selectedCode}\n\`\`\`\n`;
+          copiedDesc = '（已复制选中代码到剪贴板，按 ⌘V / Ctrl+V 粘贴）';
+        } else if (activeFile?.content) {
+          const trimmed = activeFile.content.length > 16000 ? activeFile.content.slice(0, 16000) + '\n// ... truncated' : activeFile.content;
+          clip = `当前文件 (${activeFile.relPath || activeFile.path}):\n\`\`\`${activeFile.language || ''}\n${trimmed}\n\`\`\`\n`;
+          copiedDesc = '（已复制当前文件到剪贴板，按 ⌘V / Ctrl+V 粘贴）';
+        }
       }
       if (clip) {
         try {
           await navigator.clipboard.writeText(clip);
-          copied = true;
         } catch {}
       }
     }
@@ -830,59 +896,211 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         method: 'POST',
         body: JSON.stringify({ appId, workspace: workspaceRoot }),
       });
-      setDesktopSyncMsg(
-        `✓ 已唤起本机客户端 (${res.path || appId})${copied ? '，已复制当前代码到剪贴板（按 ⌘V / Ctrl+V 粘贴）' : ''}`,
-      );
+      setDesktopSyncMsg(`✓ 已唤起本机客户端 (${res.path || appId})${copiedDesc}`);
     } catch (err: any) {
       setDesktopSyncMsg(err.message || `未检测到本机 ${appId} 客户端，请改用「免 Key 登录」或安装对应 CLI`);
     }
   };
 
-  const injectContextIntoWebSession = async (kind: 'file' | 'selection' | 'diff') => {
-    let payload = '';
-    if (kind === 'selection' && selectedCode?.trim()) {
-      payload = `当前选中代码 (${activeFile?.relPath || 'selection'}):\n\`\`\`${activeFile?.language || ''}\n${selectedCode}\n\`\`\`\n请帮我分析或修改以上代码：`;
-    } else if (kind === 'file' && activeFile?.content) {
-      const trimmed = activeFile.content.length > 16000 ? activeFile.content.slice(0, 16000) + '\n// ... truncated' : activeFile.content;
-      payload = `当前文件 (${activeFile.relPath || activeFile.path}):\n\`\`\`${activeFile.language || ''}\n${trimmed}\n\`\`\`\n`;
-    } else if (kind === 'diff') {
+  const buildWebViewInjectScript = (text: string, autoSend: boolean) => `(() => {
+    const text = ${JSON.stringify(text)};
+    const autoSend = ${JSON.stringify(autoSend)};
+    const isVisible = (el) => {
+      if (!el) return false;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 80 && r.height > 16;
+    };
+    const selectors = [
+      '#prompt-textarea',
+      '#chat-input',
+      '.ProseMirror[contenteditable="true"]',
+      'rich-textarea [contenteditable="true"]',
+      'div[contenteditable="true"][role="textbox"]',
+      'textarea[placeholder]:not([disabled]):not([readonly])',
+      'textarea:not([disabled]):not([readonly])',
+      '[contenteditable="true"]'
+    ];
+    let best = null;
+    let bestArea = 0;
+    for (const sel of selectors) {
+      const nodes = Array.from(document.querySelectorAll(sel));
+      for (const n of nodes) {
+        if (!isVisible(n)) continue;
+        const r = n.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (area > bestArea) {
+          bestArea = area;
+          best = n;
+        }
+      }
+      if (best) break;
+    }
+    if (!best) return { injected: false, sent: false };
+    best.focus();
+    if (best.tagName === 'TEXTAREA') {
+      const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      const nextVal = best.value ? (best.value.trimEnd() + '\\n\\n' + text) : text;
+      if (proto && proto.set) proto.set.call(best, nextVal);
+      else best.value = nextVal;
+      best.dispatchEvent(new Event('input', { bubbles: true }));
+      best.dispatchEvent(new Event('change', { bubbles: true }));
+    } else {
+      const beforeLen = (best.innerText || best.textContent || '').length;
       try {
-        const d = await api<{ diff: string }>('/api/git/diff-all?staged=false');
-        if (d.diff?.trim()) {
-          payload = `当前 Git 变更 Diff:\n\`\`\`diff\n${d.diff.slice(0, 16000)}\n\`\`\`\n请帮我 Review 以上改动：`;
+        const dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        best.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      } catch {}
+      const afterPasteLen = (best.innerText || best.textContent || '').length;
+      if (afterPasteLen <= beforeLen) {
+        try {
+          document.execCommand('insertText', false, text);
+        } catch {
+          best.textContent = (best.textContent ? best.textContent + '\\n\\n' : '') + text;
+        }
+        best.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+      }
+    }
+    if (!autoSend) return { injected: true, sent: false };
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        const sendSelectors = [
+          'button[data-testid="send-button"]:not([disabled])',
+          'button[aria-label*="Send" i]:not([disabled])',
+          'button[aria-label*="发送"]:not([disabled])',
+          'button[type="submit"]:not([disabled])'
+        ];
+        for (const ssel of sendSelectors) {
+          const btn = Array.from(document.querySelectorAll(ssel)).find((b) => isVisible(b));
+          if (btn) {
+            btn.click();
+            resolve({ injected: true, sent: true });
+            return;
+          }
+        }
+        best.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+        resolve({ injected: true, sent: true });
+      }, 140);
+    });
+  })()`;
+
+  const injectContextIntoWebSession = async (
+    kind: 'project' | 'file' | 'selection' | 'diff' | 'custom-prompt',
+    opts?: { query?: string; autoSend?: boolean },
+  ) => {
+    setWebProjectSending(true);
+    try {
+      let payload = '';
+      let contextTag = '';
+      const autoSend = Boolean(opts?.autoSend);
+
+      if (kind === 'project' || kind === 'custom-prompt') {
+        const q = (opts?.query || '').trim();
+        if (kind === 'custom-prompt' && (!workspaceRoot || !attachProject)) {
+          payload = q;
+          contextTag = '问题';
+        } else if (workspaceRoot) {
+          let gitDiffText = '';
+          if (attachGitDiff) {
+            try {
+              const d = await api<{ diff: string }>('/api/git/diff-all?staged=false');
+              gitDiffText = d?.diff || '';
+            } catch {}
+          }
+          const pkt = await api<KeylessContextPromptResponse>('/api/ai/workspace-context-prompt', {
+            method: 'POST',
+            body: JSON.stringify({
+              workspace: workspaceRoot,
+              query: q || '请先基于以上项目结构与核心源码，总结本项目是做什么的、包含哪些模块以及核心入口在哪里：',
+              pinnedFiles,
+              activeFilePath: attachFile ? (activeFile?.path || '') : '',
+              selection: attachSelection ? (selectedCode || '') : '',
+              gitDiff: gitDiffText,
+            }),
+          });
+          payload = pkt?.prompt || q;
+          const pName = pkt?.summary?.workspaceName || wsContext?.workspaceName || '当前项目';
+          const fCnt = pkt?.includedFiles?.length || 0;
+          contextTag = fCnt > 0 ? `${pName} (${fCnt} 个源码文件)` : pName;
+        }
+      } else if (kind === 'selection' && selectedCode?.trim()) {
+        payload = `当前选中代码 (${activeFile?.relPath || 'selection'}):\n\`\`\`${activeFile?.language || ''}\n${selectedCode}\n\`\`\`\n请帮我分析或修改以上代码：`;
+        contextTag = '选中代码';
+      } else if (kind === 'file' && activeFile?.content) {
+        const trimmed = activeFile.content.length > 16000 ? activeFile.content.slice(0, 16000) + '\n// ... truncated' : activeFile.content;
+        payload = `当前文件 (${activeFile.relPath || activeFile.path}):\n\`\`\`${activeFile.language || ''}\n${trimmed}\n\`\`\`\n`;
+        contextTag = activeFile.relPath || '当前文件';
+      } else if (kind === 'diff') {
+        try {
+          const d = await api<{ diff: string }>('/api/git/diff-all?staged=false');
+          if (d.diff?.trim()) {
+            payload = `当前 Git 变更 Diff:\n\`\`\`diff\n${d.diff.slice(0, 16000)}\n\`\`\`\n请帮我 Review 以上改动：`;
+            contextTag = 'Git Diff';
+          }
+        } catch {}
+      }
+
+      if (!payload) {
+        setWebContextToast(kind === 'project' ? '请先在左侧打开本地项目目录' : '当前没有可发送的代码内容');
+        setTimeout(() => setWebContextToast(''), 2600);
+        return;
+      }
+
+      // Always mirror to clipboard as a zero-loss fallback
+      try {
+        await navigator.clipboard.writeText(payload);
+      } catch {}
+
+      let injected = false;
+      let sent = false;
+      try {
+        if (webviewRef.current && typeof webviewRef.current.executeJavaScript === 'function') {
+          const r = await webviewRef.current.executeJavaScript(buildWebViewInjectScript(payload, autoSend));
+          if (r && typeof r === 'object') {
+            injected = Boolean(r.injected);
+            sent = Boolean(r.sent);
+          } else {
+            injected = Boolean(r);
+          }
         }
       } catch {}
-    }
-    if (!payload) {
-      setWebContextToast('当前没有可发送的代码内容');
-      setTimeout(() => setWebContextToast(''), 2200);
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(payload);
-    } catch {}
-    let injected = false;
-    try {
-      if (webviewRef.current && typeof webviewRef.current.executeJavaScript === 'function') {
-        injected = await webviewRef.current.executeJavaScript(`(() => {
-          const text = ${JSON.stringify(payload)};
-          const el = document.querySelector('textarea:not([disabled]), [contenteditable="true"][role="textbox"], div[contenteditable="true"]');
-          if (!el) return false;
-          el.focus();
-          if (el.tagName === 'TEXTAREA') {
-            const proto = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
-            if (proto && proto.set) proto.set.call(el, text);
-            else el.value = text;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            return true;
+
+      // If embedded webview isn't mounted/logged-in or user popped out a standalone persistent window, inject there too!
+      if (!injected && window.jetlite?.injectToPersistentWebSession) {
+        try {
+          const r = await window.jetlite.injectToPersistentWebSession(activeWebUrl, payload, autoSend);
+          if (r?.injected) {
+            injected = true;
+            sent = Boolean(r.sent);
           }
-          document.execCommand('insertText', false, text);
-          return true;
-        })()`);
+        } catch {}
       }
-    } catch {}
-    setWebContextToast(injected ? '✓ 已直接填入 AI 对话框（按回车发送）' : '✓ 已复制到剪贴板，点击对话框按 ⌘V 粘贴');
-    setTimeout(() => setWebContextToast(''), 3000);
+
+      if (injected) {
+        setWebContextToast(
+          sent
+            ? `✓ 已携带 ${contextTag} 发送至免Key AI`
+            : `✓ 已携带 ${contextTag} 填入输入框（按回车发送）`,
+        );
+      } else {
+        setWebContextToast(`✓ 已打包 ${contextTag} 到剪贴板（点击输入框按 ⌘V / Ctrl+V 粘贴）`);
+      }
+      setTimeout(() => setWebContextToast(''), 4200);
+    } catch (err: any) {
+      setWebContextToast(`注入失败: ${err?.message || '请重试'}`);
+      setTimeout(() => setWebContextToast(''), 3200);
+    } finally {
+      setWebProjectSending(false);
+    }
+  };
+
+  const submitWebProjectQuestion = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? webProjectPrompt).trim();
+    if (!q || webProjectSending) return;
+    if (!overrideQuery) setWebProjectPrompt('');
+    await injectContextIntoWebSession('custom-prompt', { query: q, autoSend: webAutoSend });
   };
 
   const mergedModelOptions = useMemo(() => {
@@ -1623,14 +1841,24 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             </button>
           </div>
 
-          {/* 1-Click Send IDE Code Context to Web AI Bar */}
+          {/* 1-Click Send IDE Project & Code Context to Web AI Bar */}
           <div style={{ padding: '5px 8px', borderBottom: '1px solid var(--border)', background: 'var(--bg-panel)', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', fontSize: 10.5 }}>
-            <span style={{ color: 'var(--text-muted)' }}>发送代码:</span>
+            <button
+              type="button"
+              data-testid="ai-web-inject-project-btn"
+              className={`btn btn-sm ${workspaceRoot ? 'btn-primary' : ''}`}
+              disabled={!workspaceRoot || webProjectSending}
+              style={{ height: 22, padding: '0 7px', fontSize: 10.5 }}
+              title="智能提取左侧项目目录树、技术栈与关键源码，一键注入免Key对话框（自动脱敏密码）"
+              onClick={() => injectContextIntoWebSession('project', { autoSend: false })}
+            >
+              <FolderOpen size={10.5} /> {webProjectSending ? '提取中...' : '注入项目全景'}
+            </button>
             <button
               type="button"
               className="btn btn-sm"
-              disabled={!activeFile}
-              style={{ height: 21, padding: '0 6px', fontSize: 10.5 }}
+              disabled={!activeFile || webProjectSending}
+              style={{ height: 22, padding: '0 6px', fontSize: 10.5 }}
               onClick={() => injectContextIntoWebSession('file')}
             >
               <FileCode2 size={10.5} color="var(--accent-text)" /> 当前文件
@@ -1638,8 +1866,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             <button
               type="button"
               className="btn btn-sm"
-              disabled={!selectedCode?.trim()}
-              style={{ height: 21, padding: '0 6px', fontSize: 10.5 }}
+              disabled={!selectedCode?.trim() || webProjectSending}
+              style={{ height: 22, padding: '0 6px', fontSize: 10.5 }}
               onClick={() => injectContextIntoWebSession('selection')}
             >
               <Copy size={10.5} color="var(--cyan)" /> 选中代码
@@ -1647,13 +1875,19 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             <button
               type="button"
               className="btn btn-sm"
-              style={{ height: 21, padding: '0 6px', fontSize: 10.5 }}
+              disabled={webProjectSending}
+              style={{ height: 22, padding: '0 6px', fontSize: 10.5 }}
               onClick={() => injectContextIntoWebSession('diff')}
             >
               <FileDiff size={10.5} color="var(--green-bright)" /> Git Diff
             </button>
             {webContextToast && (
-              <span style={{ color: 'var(--green-bright)', fontWeight: 600, marginLeft: 'auto' }}>{webContextToast}</span>
+              <span
+                data-testid="ai-web-context-toast"
+                style={{ color: 'var(--green-bright)', fontWeight: 600, marginLeft: 'auto', fontSize: 10.5 }}
+              >
+                {webContextToast}
+              </span>
             )}
           </div>
 
@@ -1665,10 +1899,10 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               allowpopups: 'true',
               useragent:
                 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
-              style: { flex: 1, width: '100%', height: '100%', border: 'none', background: '#0b0f17' },
+              style: { flex: 1, minHeight: 0, width: '100%', height: '100%', border: 'none', background: '#0b0f17' },
             })
           ) : (
-            <div style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 10, color: 'var(--text-secondary)', fontSize: 12 }}>
+            <div style={{ flex: 1, padding: 16, display: 'flex', flexDirection: 'column', gap: 10, color: 'var(--text-secondary)', fontSize: 12 }}>
               <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
                 免 API Key 持久化登录会话（{activeWebUrl}）
               </div>
@@ -1680,6 +1914,114 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               </button>
             </div>
           )}
+
+          {/* Keyless Project-Grounded Composer: auto-retrieves relevant project files for any question and injects/sends directly */}
+          <div
+            data-testid="ai-web-project-composer"
+            style={{
+              borderTop: '1px solid var(--border-strong)',
+              background: 'var(--bg-panel)',
+              padding: '7px 8px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', fontSize: 10.5 }}>
+              <button
+                type="button"
+                data-testid="ai-web-ctx-project"
+                className={`ctx-chip ${attachProject && workspaceRoot ? 'active' : ''}`}
+                disabled={!workspaceRoot}
+                onClick={() => setAttachProject((v) => !v)}
+                title="提问时按关键词自动检索左侧工程目录树与核心源码并带入免Key对话"
+              >
+                <FolderOpen size={10} /> @项目
+              </button>
+              {pinnedFiles.map((rel) => (
+                <span
+                  key={rel}
+                  className="pill pill-green mono"
+                  style={{ fontSize: 9.5, padding: '1px 5px', display: 'inline-flex', alignItems: 'center', gap: 3, maxWidth: 165 }}
+                  title={rel}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {rel.split('/').pop()}
+                  </span>
+                  <button
+                    type="button"
+                    style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                    onClick={() => setPinnedFiles((prev) => prev.filter((x) => x !== rel))}
+                    title="移除引用"
+                  >
+                    <X size={9} />
+                  </button>
+                </span>
+              ))}
+              {workspaceRoot && (
+                <button
+                  type="button"
+                  data-testid="ai-web-ask-overview-btn"
+                  className="btn btn-ghost btn-sm"
+                  disabled={webProjectSending}
+                  style={{ height: 19, padding: '0 6px', fontSize: 10, color: 'var(--cyan)' }}
+                  onClick={() => submitWebProjectQuestion('这个项目是做什么的？请结合项目目录结构和核心源码给出清晰模块架构说明。')}
+                >
+                  <Sparkles size={9.5} /> 解读整个项目
+                </button>
+              )}
+              <label
+                style={{
+                  marginLeft: 'auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 10,
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                  userSelect: 'none',
+                }}
+                title="勾选后填入网页输入框并自动触发发送；取消则仅填入输入框供修改"
+              >
+                <input
+                  type="checkbox"
+                  checked={webAutoSend}
+                  onChange={(e) => setWebAutoSend(e.target.checked)}
+                />
+                自动发送
+              </label>
+            </div>
+            <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+              <input
+                className="input"
+                data-testid="ai-web-project-input"
+                style={{ flex: 1, height: 28, fontSize: 11.5 }}
+                placeholder={
+                  workspaceRoot
+                    ? `关联「${wsContext?.workspaceName || '当前项目'}」提问，自动检索相关源码发给免Key AI...`
+                    : '输入问题并直接发送到免Key AI...'
+                }
+                value={webProjectPrompt}
+                onChange={(e) => setWebProjectPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    submitWebProjectQuestion();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                data-testid="ai-web-send-project-btn"
+                className="btn btn-primary btn-sm"
+                disabled={!webProjectPrompt.trim() || webProjectSending}
+                style={{ height: 28, padding: '0 10px', fontSize: 11, flexShrink: 0 }}
+                onClick={() => submitWebProjectQuestion()}
+              >
+                <Send size={11} /> {webProjectSending ? '检索中...' : (attachProject && workspaceRoot ? '带项目发送' : '发送')}
+              </button>
+            </div>
+          </div>
         </div>
       ) : (
       <>

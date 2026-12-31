@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type ProviderConfig struct {
@@ -1322,7 +1323,7 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 
 	if prov.Mode == "http" {
 		if isAnthropicProvider(prov) {
-			m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
+			m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, workspaceForTools, send)
 		} else {
 			m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, workspaceForTools, send)
 		}
@@ -1347,7 +1348,7 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	if bin == "" {
 		if prov.effectiveAPIKey() != "" && prov.BaseURL != "" {
 			if isAnthropicProvider(prov) {
-				m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, send)
+				m.streamAnthropic(r.Context(), prov, req.History, sysPrompt, fullPrompt, workspaceForTools, send)
 			} else {
 				m.streamHTTP(r.Context(), prov, req.History, sysPrompt, fullPrompt, workspaceForTools, send)
 			}
@@ -1356,13 +1357,13 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 		hint := ""
 		switch prov.ID {
 		case "claude":
-			hint = "安装 Claude Code CLI (`npm i -g @anthropic-ai/claude-code`) 或填写 Anthropic API Key，也可点右上角「免Key登录」直接登录 claude.ai。"
+			hint = "安装 Claude Code CLI (`npm i -g @anthropic-ai/claude-code`) 或填写 Anthropic API Key，也可点右上角「免Key」直接登录 claude.ai。"
 		case "codex":
-			hint = "安装 Codex Desktop / CLI (`npm i -g @openai/codex && codex login`) 或填写 OpenAI API Key，也可点右上角「免Key登录」直接登录 ChatGPT。"
+			hint = "安装 Codex Desktop / CLI (`npm i -g @openai/codex && codex login`) 或填写 OpenAI API Key，也可点右上角「免Key」直接登录 ChatGPT。"
 		case "antigravity":
-			hint = "安装 Antigravity Desktop / `agy` / Gemini CLI (`npm i -g @google/gemini-cli`) 或填写 Gemini API Key，也可点右上角「免Key登录」。"
+			hint = "安装 Antigravity Desktop / `agy` / Gemini CLI (`npm i -g @google/gemini-cli`) 或填写 Gemini API Key，也可点右上角「免Key」。"
 		default:
-			hint = fmt.Sprintf("请安装 `%s` 并登录一次，或切换其他云端模型 / 「免Key登录」。", prov.Command)
+			hint = fmt.Sprintf("请安装 `%s` 并登录一次，或切换其他云端模型 / 「免Key」。", prov.Command)
 		}
 		send("error", fmt.Sprintf("未找到本机 `%s` CLI 或桌面内置引擎。\n\n%s", prov.Command, hint))
 		send("done", "")
@@ -1378,6 +1379,7 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	args := make([]string, 0, len(prov.ArgsTemplate)+4)
 	replacedPrompt := false
 	useStdin := prov.UseStdin
+	avoidHugeArgv := runtime.GOOS == "windows" && len(fullPrompt) > 12000
 
 	switch {
 	case prov.ID == "claude" || binBase == "claude":
@@ -1397,13 +1399,25 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 		if selectedModel != "" && strings.HasPrefix(strings.ToLower(selectedModel), "gemini") {
 			args = append(args, "-m", selectedModel)
 		}
-		args = append(args, "-p", fullPrompt)
-		replacedPrompt = true
-		useStdin = false
+		if avoidHugeArgv {
+			// Prevent Windows 32KB CreateProcess command-line overflow by passing full prompt on stdin
+			args = append(args, "-p", req.Prompt)
+			replacedPrompt = true
+			useStdin = true
+		} else {
+			args = append(args, "-p", fullPrompt)
+			replacedPrompt = true
+			useStdin = false
+		}
 	default:
 		for _, a := range prov.ArgsTemplate {
 			if strings.Contains(a, "{{prompt}}") {
-				args = append(args, strings.ReplaceAll(a, "{{prompt}}", fullPrompt))
+				if avoidHugeArgv {
+					args = append(args, strings.ReplaceAll(a, "{{prompt}}", req.Prompt))
+					useStdin = true
+				} else {
+					args = append(args, strings.ReplaceAll(a, "{{prompt}}", fullPrompt))
+				}
 				replacedPrompt = true
 			} else {
 				args = append(args, a)
@@ -1461,18 +1475,37 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 	go func() {
 		defer wg.Done()
 		buf := make([]byte, 2048)
-		inThink := false
+		var pending []byte
+		filter := newInlineMarkupFilter(send)
 		for {
 			n, err := stdout.Read(buf)
 			if n > 0 {
-				cleaned := reANSI.ReplaceAllString(string(buf[:n]), "")
-				if cleaned != "" {
-					mu.Lock()
-					emitTextWithThinkTags(cleaned, &inThink, send)
-					mu.Unlock()
+				pending = append(pending, buf[:n]...)
+				// Preserve trailing incomplete multi-byte UTF-8 sequence across chunk boundaries
+				validEnd := len(pending)
+				for validEnd > 0 && validEnd > len(pending)-utf8.UTFMax {
+					if utf8.Valid(pending[:validEnd]) {
+						break
+					}
+					validEnd--
+				}
+				if validEnd > 0 {
+					cleaned := reANSI.ReplaceAllString(string(pending[:validEnd]), "")
+					pending = append([]byte(nil), pending[validEnd:]...)
+					if cleaned != "" {
+						mu.Lock()
+						filter.Write(cleaned)
+						mu.Unlock()
+					}
 				}
 			}
 			if err != nil {
+				mu.Lock()
+				if len(pending) > 0 {
+					filter.Write(reANSI.ReplaceAllString(string(pending), ""))
+				}
+				filter.Flush()
+				mu.Unlock()
 				return
 			}
 		}
@@ -1506,7 +1539,7 @@ func isAnthropicProvider(prov *ProviderConfig) bool {
 	return strings.Contains(strings.ToLower(prov.BaseURL), "api.anthropic.com")
 }
 
-func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, history []ChatTurn, sysPrompt string, fullPrompt string, send func(evt, text string)) {
+func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, history []ChatTurn, sysPrompt string, fullPrompt string, workspaceRoot string, send func(evt, text string)) {
 	apiKey := prov.effectiveAPIKey()
 	if apiKey == "" {
 		send("error", fmt.Sprintf("请先配置 %s 的 Anthropic API Key，或安装并登录本机 Claude Code CLI。", prov.Name))
@@ -1517,7 +1550,7 @@ func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, his
 	if base == "" {
 		base = "https://api.anthropic.com/v1"
 	}
-	messages := make([]map[string]string, 0, len(history)+1)
+	messages := make([]map[string]interface{}, 0, len(history)+6)
 	start := 0
 	if len(history) > 10 {
 		start = len(history) - 10
@@ -1528,82 +1561,198 @@ func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, his
 			if len(c) > 8000 {
 				c = c[:8000]
 			}
-			messages = append(messages, map[string]string{"role": h.Role, "content": c})
+			messages = append(messages, map[string]interface{}{"role": h.Role, "content": c})
 		}
 	}
-	messages = append(messages, map[string]string{"role": "user", "content": fullPrompt})
+	messages = append(messages, map[string]interface{}{"role": "user", "content": fullPrompt})
 
 	model := strings.TrimSpace(prov.Model)
 	if model == "" {
 		model = "claude-sonnet-4-6"
 	}
 	if strings.TrimSpace(sysPrompt) == "" {
-		sysPrompt = systemPromptForAction("", false)
+		sysPrompt = systemPromptForAction("", workspaceRoot != "")
 	}
-	payload := map[string]interface{}{
-		"model":      model,
-		"max_tokens": 8192,
-		"stream":     true,
-		"system":     sysPrompt,
-		"messages":   messages,
-	}
-	bodyBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/messages", bytes.NewReader(bodyBytes))
-	if err != nil {
-		send("error", err.Error())
-		send("done", "")
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
 
 	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Do(req)
-	if err != nil {
-		send("error", "Anthropic HTTP request failed: "+err.Error())
-		send("done", "")
-		return
-	}
-	defer resp.Body.Close()
+	useTools := workspaceRoot != ""
+	toolsDef := workspaceToolDefinitionsAnthropic()
 
-	if resp.StatusCode >= 400 {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		send("error", fmt.Sprintf("Anthropic 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
-		send("done", "")
-		return
-	}
+	const maxToolRounds = 6
+	for round := 0; round < maxToolRounds; round++ {
+		payload := map[string]interface{}{
+			"model":      model,
+			"max_tokens": 8192,
+			"stream":     true,
+			"system":     sysPrompt,
+			"messages":   messages,
+		}
+		if useTools && round < maxToolRounds-1 {
+			payload["tools"] = toolsDef
+		}
+		bodyBytes, _ := json.Marshal(payload)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/messages", bytes.NewReader(bodyBytes))
+		if err != nil {
+			send("error", err.Error())
+			send("done", "")
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-api-key", apiKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
 
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
+		resp, err := client.Do(req)
+		if err != nil {
+			send("error", "Anthropic HTTP request failed: "+err.Error())
+			send("done", "")
+			return
 		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		var ev struct {
-			Type  string `json:"type"`
-			Delta struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				Thinking string `json:"thinking"`
-			} `json:"delta"`
-		}
-		if json.Unmarshal([]byte(data), &ev) != nil {
-			continue
-		}
-		if ev.Type == "content_block_delta" {
-			if ev.Delta.Thinking != "" {
-				send("thinking", ev.Delta.Thinking)
+
+		if resp.StatusCode >= 400 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if useTools && round == 0 && (resp.StatusCode == 400 || resp.StatusCode == 422) {
+				useTools = false
+				round--
+				continue
 			}
-			if ev.Delta.Text != "" {
-				send("chunk", ev.Delta.Text)
+			send("error", fmt.Sprintf("Anthropic 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(b))))
+			send("done", "")
+			return
+		}
+
+		var roundText strings.Builder
+		filter := newInlineMarkupFilter(send)
+		type anthropicToolBlock struct {
+			ID   string
+			Name string
+			Args strings.Builder
+		}
+		activeBlocks := map[int]*anthropicToolBlock{}
+		var orderedBlocks []*anthropicToolBlock
+
+		sc := bufio.NewScanner(resp.Body)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" || data == "[DONE]" {
+				continue
+			}
+			var ev struct {
+				Type         string `json:"type"`
+				Index        int    `json:"index"`
+				ContentBlock struct {
+					Type string `json:"type"`
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"content_block"`
+				Delta struct {
+					Type        string `json:"type"`
+					Text        string `json:"text"`
+					Thinking    string `json:"thinking"`
+					PartialJSON string `json:"partial_json"`
+				} `json:"delta"`
+			}
+			if json.Unmarshal([]byte(data), &ev) != nil {
+				continue
+			}
+			switch ev.Type {
+			case "content_block_start":
+				if ev.ContentBlock.Type == "tool_use" && ev.ContentBlock.Name != "" {
+					blk := &anthropicToolBlock{
+						ID:   ev.ContentBlock.ID,
+						Name: ev.ContentBlock.Name,
+					}
+					if blk.ID == "" {
+						blk.ID = fmt.Sprintf("toolu_%d_%d", round, ev.Index)
+					}
+					activeBlocks[ev.Index] = blk
+					orderedBlocks = append(orderedBlocks, blk)
+				}
+			case "content_block_delta":
+				if ev.Delta.Thinking != "" {
+					send("thinking", ev.Delta.Thinking)
+				}
+				if ev.Delta.Text != "" {
+					roundText.WriteString(ev.Delta.Text)
+					filter.Write(ev.Delta.Text)
+				}
+				if ev.Delta.PartialJSON != "" {
+					if blk, ok := activeBlocks[ev.Index]; ok {
+						blk.Args.WriteString(ev.Delta.PartialJSON)
+					}
+				}
 			}
 		}
+		filter.Flush()
+		resp.Body.Close()
+
+		if workspaceRoot == "" {
+			break
+		}
+
+		// Native Anthropic tool_use blocks
+		if len(orderedBlocks) > 0 {
+			assistantBlocks := make([]map[string]interface{}, 0, len(orderedBlocks)+1)
+			if prose := filter.CleanProse(); prose != "" {
+				assistantBlocks = append(assistantBlocks, map[string]interface{}{"type": "text", "text": prose})
+			}
+			userToolResults := make([]map[string]interface{}, 0, len(orderedBlocks))
+			for _, blk := range orderedBlocks {
+				var inputObj map[string]interface{}
+				rawArgs := strings.TrimSpace(blk.Args.String())
+				if rawArgs == "" {
+					rawArgs = "{}"
+				}
+				if json.Unmarshal([]byte(rawArgs), &inputObj) != nil || inputObj == nil {
+					inputObj = map[string]interface{}{}
+				}
+				assistantBlocks = append(assistantBlocks, map[string]interface{}{
+					"type":  "tool_use",
+					"id":    blk.ID,
+					"name":  blk.Name,
+					"input": inputObj,
+				})
+				toolOut, label := ExecuteWorkspaceTool(workspaceRoot, blk.Name, rawArgs)
+				send("tool", label)
+				userToolResults = append(userToolResults, map[string]interface{}{
+					"type":        "tool_result",
+					"tool_use_id": blk.ID,
+					"content":     toolOut,
+				})
+			}
+			messages = append(messages,
+				map[string]interface{}{"role": "assistant", "content": assistantBlocks},
+				map[string]interface{}{"role": "user", "content": userToolResults},
+			)
+			continue
+		}
+
+		// Fallback: parse text-embedded XML/DSML tool calls if an Anthropic-compat proxy emitted them in text
+		textCalls := parseTextToolCalls(roundText.String())
+		if len(textCalls) == 0 {
+			break
+		}
+		var obs strings.Builder
+		obs.WriteString("=== Workspace Tool Execution Results ===\n")
+		for _, tc := range textCalls {
+			toolOut, label := ExecuteWorkspaceTool(workspaceRoot, tc.Name, tc.ArgsJSON)
+			send("tool", label)
+			obs.WriteString(fmt.Sprintf("\n[Tool: %s(%s)]\n%s\n", tc.Name, tc.ArgsJSON, toolOut))
+		}
+		obs.WriteString("\nBased on these real workspace tool results, answer the user's original question directly and concisely (cite exact file paths, classes, methods, and line numbers).")
+		asstContent := filter.CleanProse()
+		if asstContent == "" {
+			asstContent = "I have invoked the workspace inspection tools."
+		}
+		messages = append(messages,
+			map[string]interface{}{"role": "assistant", "content": asstContent},
+			map[string]interface{}{"role": "user", "content": obs.String()},
+		)
 	}
 	send("done", "")
 }
@@ -1622,7 +1771,7 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 	}
 	apiKey := prov.effectiveAPIKey()
 	if prov.RequiresKey && apiKey == "" {
-		send("error", fmt.Sprintf("请先登录并配置 %s 的 API Key（点击上方「快速登录 / 获取 Key」即可 10 秒接入）。", prov.Name))
+		send("error", fmt.Sprintf("请先登录并配置 %s 的 API Key（点击上方「免Key」或「快速登录 / 获取 Key」即可 10 秒接入）。", prov.Name))
 		send("done", "")
 		return
 	}
@@ -1630,7 +1779,7 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 	if strings.TrimSpace(sysPrompt) == "" {
 		sysPrompt = systemPromptForAction("", workspaceRoot != "")
 	}
-	messages := make([]map[string]interface{}, 0, len(history)+6)
+	messages := make([]map[string]interface{}, 0, len(history)+8)
 	messages = append(messages, map[string]interface{}{
 		"role":    "system",
 		"content": sysPrompt,
@@ -1656,7 +1805,7 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 	useTools := workspaceRoot != "" && modelSupportsWorkspaceTools(prov)
 	toolsDef := workspaceToolDefinitionsOpenAI()
 
-	const maxToolRounds = 4
+	const maxToolRounds = 6
 	for round := 0; round < maxToolRounds; round++ {
 		payload := map[string]interface{}{
 			"model":    prov.Model,
@@ -1689,9 +1838,10 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 		if resp.StatusCode >= 400 {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
-			// Automatic zero-breakage fallback if a provider/model rejects OpenAI tools schema
+			// Automatic zero-breakage fallback if a provider/proxy rejects OpenAI tools schema or role:"tool"
 			if useTools && (resp.StatusCode == 400 || resp.StatusCode == 422) {
 				useTools = false
+				messages = flattenToolMessagesToObservation(messages)
 				round--
 				continue
 			}
@@ -1701,6 +1851,8 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 		}
 
 		var roundText strings.Builder
+		var roundThinking strings.Builder
+		filter := newInlineMarkupFilter(send)
 		var toolCalls []*streamedToolCall
 		ensureTool := func(idx int) *streamedToolCall {
 			if idx < 0 {
@@ -1733,11 +1885,12 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 			if err := json.NewDecoder(resp.Body).Decode(&full); err == nil && len(full.Choices) > 0 {
 				msg := full.Choices[0].Message
 				if msg.ReasoningContent != "" {
+					roundThinking.WriteString(msg.ReasoningContent)
 					send("thinking", msg.ReasoningContent)
 				}
 				if msg.Content != "" {
 					roundText.WriteString(msg.Content)
-					send("chunk", msg.Content)
+					filter.Write(msg.Content)
 				}
 				for i, tc := range msg.ToolCalls {
 					entry := ensureTool(i)
@@ -1746,11 +1899,11 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 					entry.Args.WriteString(tc.Function.Arguments)
 				}
 			}
+			filter.Flush()
 			resp.Body.Close()
 		} else {
 			sc := bufio.NewScanner(resp.Body)
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-			inThinkTag := false
 			for sc.Scan() {
 				line := strings.TrimSpace(sc.Text())
 				if !strings.HasPrefix(line, "data:") {
@@ -1789,10 +1942,13 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 				}
 				ch := chunk.Choices[0]
 				if rc := ch.Delta.ReasoningContent; rc != "" {
+					roundThinking.WriteString(rc)
 					send("thinking", rc)
 				} else if rc := ch.Delta.Reasoning; rc != "" {
+					roundThinking.WriteString(rc)
 					send("thinking", rc)
 				} else if rc := ch.Message.ReasoningContent; rc != "" {
+					roundThinking.WriteString(rc)
 					send("thinking", rc)
 				}
 				for _, tc := range ch.Delta.ToolCalls {
@@ -1815,13 +1971,18 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 					continue
 				}
 				roundText.WriteString(txt)
-				// Route inline <think>...</think> tags (MiniMax-M1 / DeepSeek R1 / QwQ) into thinking channel cleanly
-				emitTextWithThinkTags(txt, &inThinkTag, send)
+				// Route <think>...</think> into thinking channel & suppress raw DSML/XML tool tags cleanly
+				filter.Write(txt)
 			}
+			filter.Flush()
 			resp.Body.Close()
 		}
 
-		// Filter valid tool calls; if none, streaming is complete!
+		if workspaceRoot == "" {
+			break
+		}
+
+		// 1. Standard OpenAI structured delta.tool_calls
 		var validCalls []*streamedToolCall
 		for idx, tc := range toolCalls {
 			if strings.TrimSpace(tc.Name) != "" {
@@ -1831,67 +1992,108 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 				validCalls = append(validCalls, tc)
 			}
 		}
-		if len(validCalls) == 0 || workspaceRoot == "" {
-			break
+		if len(validCalls) > 0 {
+			asstToolCalls := make([]map[string]interface{}, 0, len(validCalls))
+			for _, tc := range validCalls {
+				asstToolCalls = append(asstToolCalls, map[string]interface{}{
+					"id":   tc.ID,
+					"type": "function",
+					"function": map[string]interface{}{
+						"name":      tc.Name,
+						"arguments": tc.Args.String(),
+					},
+				})
+			}
+			asstMsg := map[string]interface{}{
+				"role":       "assistant",
+				"content":    filter.CleanProse(),
+				"tool_calls": asstToolCalls,
+			}
+			// Preserve reasoning_content for DeepSeek V3.2 / V4 / thinking-mode tool loops
+			if rt := roundThinking.String(); rt != "" {
+				asstMsg["reasoning_content"] = rt
+			}
+			messages = append(messages, asstMsg)
+			for _, tc := range validCalls {
+				toolOut, label := ExecuteWorkspaceTool(workspaceRoot, tc.Name, tc.Args.String())
+				send("tool", label)
+				messages = append(messages, map[string]interface{}{
+					"role":         "tool",
+					"tool_call_id": tc.ID,
+					"name":         tc.Name,
+					"content":      toolOut,
+				})
+			}
+			continue
 		}
 
-		// Execute safe read-only workspace tools and feed real project files back to the LLM
-		asstToolCalls := make([]map[string]interface{}, 0, len(validCalls))
-		for _, tc := range validCalls {
-			asstToolCalls = append(asstToolCalls, map[string]interface{}{
-				"id":   tc.ID,
-				"type": "function",
-				"function": map[string]interface{}{
-					"name":      tc.Name,
-					"arguments": tc.Args.String(),
-				},
-			})
+		// 2. Text-embedded tool calls (DeepSeek V4 Flash <｜DSML｜calls>, Qwen/MiniMax <tool_call>, XML <function_calls>)
+		textCalls := parseTextToolCalls(roundText.String())
+		if len(textCalls) == 0 {
+			break
 		}
-		messages = append(messages, map[string]interface{}{
-			"role":       "assistant",
-			"content":    roundText.String(),
-			"tool_calls": asstToolCalls,
-		})
-		for _, tc := range validCalls {
-			toolOut, label := ExecuteWorkspaceTool(workspaceRoot, tc.Name, tc.Args.String())
+		var obs strings.Builder
+		obs.WriteString("=== Workspace Tool Execution Results ===\n")
+		for _, tc := range textCalls {
+			toolOut, label := ExecuteWorkspaceTool(workspaceRoot, tc.Name, tc.ArgsJSON)
 			send("tool", label)
-			messages = append(messages, map[string]interface{}{
-				"role":         "tool",
-				"tool_call_id": tc.ID,
-				"name":         tc.Name,
-				"content":      toolOut,
-			})
+			obs.WriteString(fmt.Sprintf("\n[Tool: %s(%s)]\n%s\n", tc.Name, tc.ArgsJSON, toolOut))
+		}
+		obs.WriteString("\nNow continue and directly answer the user's original question in clear Chinese/Markdown grounded in the actual file contents above (cite exact file paths, interface/class/method names, and line numbers). Only invoke another tool if critical details are still missing.")
+
+		hadProse := filter.CleanProse() != ""
+		asstProse := filter.CleanProse()
+		if asstProse == "" {
+			asstProse = "正在查询项目源码以定位相关实现。"
+		}
+		messages = append(messages,
+			map[string]interface{}{"role": "assistant", "content": asstProse},
+			map[string]interface{}{"role": "user", "content": obs.String()},
+		)
+		// Add a clean newline separator in UI if round 1 streamed visible prose before calling tools
+		if hadProse {
+			send("chunk", "\n\n")
 		}
 	}
 	send("done", "")
 }
 
-func emitTextWithThinkTags(txt string, inThink *bool, send func(evt, text string)) {
-	for len(txt) > 0 {
-		if *inThink {
-			if idx := strings.Index(txt, "</think>"); idx >= 0 {
-				if idx > 0 {
-					send("thinking", txt[:idx])
-				}
-				*inThink = false
-				txt = txt[idx+len("</think>"):]
-			} else {
-				send("thinking", txt)
-				return
-			}
-		} else {
-			if idx := strings.Index(txt, "<think>"); idx >= 0 {
-				if idx > 0 {
-					send("chunk", txt[:idx])
-				}
-				*inThink = true
-				txt = txt[idx+len("<think>"):]
-			} else {
-				send("chunk", txt)
-				return
-			}
+// flattenToolMessagesToObservation rewrites OpenAI assistant(tool_calls) + role:"tool" messages
+// into universally compatible assistant + user observation messages when an upstream proxy returns HTTP 400/422.
+func flattenToolMessagesToObservation(msgs []map[string]interface{}) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(msgs))
+	for _, m := range msgs {
+		role, _ := m["role"].(string)
+		if role == "tool" {
+			name, _ := m["name"].(string)
+			content, _ := m["content"].(string)
+			out = append(out, map[string]interface{}{
+				"role":    "user",
+				"content": fmt.Sprintf("[Workspace Tool Result: %s]\n%s\n\nPlease answer the user's question directly based on this result.", name, content),
+			})
+			continue
 		}
+		if role == "assistant" && m["tool_calls"] != nil {
+			prose, _ := m["content"].(string)
+			if strings.TrimSpace(prose) == "" {
+				prose = "正在查询项目源码以定位相关实现。"
+			}
+			out = append(out, map[string]interface{}{
+				"role":    "assistant",
+				"content": prose,
+			})
+			continue
+		}
+		out = append(out, m)
 	}
+	return out
+}
+
+func emitTextWithThinkTags(txt string, inThink *bool, send func(evt, text string)) {
+	f := &inlineMarkupFilter{send: send, inThink: *inThink}
+	f.Write(txt)
+	f.Flush()
+	*inThink = f.inThink
 }
 
 type ModelsResult struct {

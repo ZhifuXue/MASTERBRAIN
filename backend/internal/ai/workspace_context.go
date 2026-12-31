@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -347,6 +348,39 @@ func isOverviewPrompt(prompt string) bool {
 	return false
 }
 
+var zhDomainSynonyms = map[string][]string{
+	"批量": {"batch"},
+	"下单": {"order", "waybill", "create", "add"},
+	"订单": {"order", "waybill"},
+	"运单": {"waybill", "order"},
+	"接口": {"api", "controller", "rpc", "facade", "service", "endpoint"},
+	"服务": {"service", "provider", "rpc"},
+	"取消": {"cancel", "abort"},
+	"退款": {"refund"},
+	"支付": {"pay", "payment"},
+	"登录": {"login", "auth", "token"},
+	"权限": {"auth", "perm", "role"},
+	"库存": {"stock", "inventory"},
+	"物流": {"logistics", "waybill", "delivery", "track"},
+	"轨迹": {"track", "trace"},
+	"回调": {"callback", "notify", "webhook"},
+	"定时": {"job", "task", "schedule", "cron"},
+	"任务": {"task", "job", "worker"},
+	"消息": {"msg", "message", "mq", "consumer", "producer"},
+	"队列": {"queue", "mq", "kafka", "rocketmq"},
+	"配置": {"config", "properties", "yml"},
+	"数据库": {"dao", "mapper", "repo", "sql"},
+	"查询": {"query", "get", "find", "search", "list"},
+	"创建": {"create", "add", "insert", "save"},
+	"新增": {"add", "create", "insert"},
+	"删除": {"delete", "remove"},
+	"修改": {"update", "modify", "edit"},
+	"校验": {"check", "validate", "verify"},
+	"异常": {"exception", "error", "handler"},
+	"重试": {"retry", "resume"},
+	"恢复": {"resume", "recover"},
+}
+
 func extractQueryTokens(prompt string) []string {
 	var tokens []string
 	seen := map[string]bool{}
@@ -357,6 +391,16 @@ func extractQueryTokens(prompt string) []string {
 		}
 		seen[t] = true
 		tokens = append(tokens, t)
+	}
+
+	// Expand high-signal Chinese software engineering keywords into English code identifiers
+	for zh, syns := range zhDomainSynonyms {
+		if strings.Contains(prompt, zh) {
+			addTok(zh)
+			for _, s := range syns {
+				addTok(s)
+			}
+		}
 	}
 
 	// Split ASCII identifiers and CJK runs cleanly
@@ -380,7 +424,7 @@ func extractQueryTokens(prompt string) []string {
 				addTok(s)
 			}
 			// Extract 2-char bigrams for CJK matching against comments/docs
-			for i := 0; i+2 <= len(cjkRun) && len(tokens) < 20; i++ {
+			for i := 0; i+2 <= len(cjkRun) && len(tokens) < 28; i++ {
 				addTok(string(cjkRun[i : i+2]))
 			}
 		}
@@ -402,8 +446,8 @@ func extractQueryTokens(prompt string) []string {
 	}
 	flushASCII()
 	flushCJK()
-	if len(tokens) > 16 {
-		tokens = tokens[:16]
+	if len(tokens) > 24 {
+		tokens = tokens[:24]
 	}
 	return tokens
 }
@@ -450,7 +494,7 @@ func InspectWorkspaceContext(workspaceRoot string, query string) WorkspaceContex
 	if cleanRoot == "" || cleanRoot == "." {
 		return WorkspaceContextSummary{}
 	}
-	files, total := scanWorkspaceFiles(cleanRoot, 1500)
+	files, total := scanWorkspaceFiles(cleanRoot, 6000)
 	stack, modules := detectStackAndModules(cleanRoot, files)
 	qLow := strings.ToLower(strings.TrimSpace(query))
 	var filtered []string
@@ -472,8 +516,89 @@ func InspectWorkspaceContext(workspaceRoot string, query string) WorkspaceContex
 	}
 }
 
+// readQueryFocusedSnippet reads a file within maxBytes, preserving both the file header (package/class
+// declaration) and the highest-scoring query-matched method window when the target code sits deep in a large file.
+func readQueryFocusedSnippet(root, rel string, maxBytes int, tokens []string) (string, bool) {
+	if maxBytes <= 0 {
+		maxBytes = 3600
+	}
+	if len(tokens) == 0 {
+		return readSafeSnippet(root, rel, maxBytes)
+	}
+	full, ok := readSafeSnippet(root, rel, 64*1024)
+	if !ok {
+		return "", false
+	}
+	if len(full) <= maxBytes {
+		return full, true
+	}
+
+	lines := strings.Split(full, "\n")
+
+	// Build header prefix (first ~30% of budget, up to 1100 bytes)
+	headCap := maxBytes / 3
+	if headCap > 1100 {
+		headCap = 1100
+	}
+	var headBuf strings.Builder
+	headEnd := 0
+	for i, ln := range lines {
+		if headBuf.Len()+len(ln)+1 > headCap && i > 0 {
+			break
+		}
+		headBuf.WriteString(ln)
+		headBuf.WriteByte('\n')
+		headEnd = i + 1
+	}
+
+	// Score lines strictly beyond headEnd so class-level headers never mask deep method implementations
+	bestLine := -1
+	bestScore := 0
+	for i := headEnd; i < len(lines); i++ {
+		low := strings.ToLower(lines[i])
+		sc := 0
+		for _, tok := range tokens {
+			if len(tok) >= 2 && strings.Contains(low, tok) {
+				sc++
+			}
+		}
+		if sc > bestScore {
+			bestScore = sc
+			bestLine = i
+		}
+	}
+
+	// If no deep match beyond headEnd, fall back to plain prefix up to maxBytes
+	if bestLine < headEnd || bestScore == 0 {
+		cut := full[:maxBytes]
+		if idx := strings.LastIndex(cut, "\n"); idx > maxBytes/2 {
+			cut = cut[:idx]
+		}
+		return cut + "\n... [truncated]", true
+	}
+
+	winStart := bestLine - 15
+	if winStart < headEnd {
+		winStart = headEnd
+	}
+	var sb strings.Builder
+	sb.WriteString(headBuf.String())
+	if winStart > headEnd {
+		sb.WriteString(fmt.Sprintf("... [lines %d-%d omitted; focused on query match around line %d] ...\n", headEnd+1, winStart, bestLine+1))
+	}
+	for i := winStart; i < len(lines); i++ {
+		lineStr := fmt.Sprintf("%d: %s\n", i+1, lines[i])
+		if sb.Len()+len(lineStr) > maxBytes {
+			sb.WriteString("... [truncated]")
+			break
+		}
+		sb.WriteString(lineStr)
+	}
+	return sb.String(), true
+}
+
 // BuildWorkspaceContext constructs a fast, token-budgeted project context packet from workspaceRoot
-// so every AI model (HTTP or CLI) immediately understands the real project open in the left tree.
+// so every AI model (HTTP, Anthropic, CLI, or Keyless WebView) immediately understands the real open project.
 func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []string) *WorkspaceContextPacket {
 	cleanRoot := filepath.Clean(strings.TrimSpace(workspaceRoot))
 	if cleanRoot == "" || cleanRoot == "." {
@@ -483,7 +608,7 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 		return nil
 	}
 
-	files, totalFiles := scanWorkspaceFiles(cleanRoot, 2500)
+	files, totalFiles := scanWorkspaceFiles(cleanRoot, 6000)
 	stack, modules := detectStackAndModules(cleanRoot, files)
 	wsName := filepath.Base(cleanRoot)
 
@@ -544,7 +669,7 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 
 	// 2. Core project documentation & build descriptors (README, pom.xml, sub-module pom.xml, package.json, go.mod, Dockerfile)
 	coreCandidates := []string{
-		"readme.md", "readme.zh.md", "readme_cn.md", "readme.txt",
+		"readme.md", "readme.zh.md", "readme_cn.md", "readme.txt", "readme",
 		"pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
 		"package.json", "go.mod", "pyproject.toml", "requirements.txt", "cargo.toml",
 		"dockerfile", "docker-compose.yml", "docker-compose.yaml",
@@ -554,7 +679,7 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 			addFile(rel)
 		}
 	}
-	// Sub-module descriptors (critical for Maven/Gradle/Monorepo like qztaskcenter -> qz-task/pom.xml, qz-task-api/pom.xml)
+	// Sub-module descriptors (critical for Maven/Gradle/Monorepo like qztaskcenter / eclp.business.nirvana)
 	subDescCount := 0
 	for _, f := range files {
 		if subDescCount >= 5 {
@@ -589,12 +714,12 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 	overview := isOverviewPrompt(prompt) || len(tokens) == 0
 
 	type scoredFile struct {
-		rel   string
-		score int
+		rel      string
+		score    int
+		priority int
 	}
-	var scored []scoredFile
-	contentScanBudget := 220
-
+	// Pre-rank source files by path/name match & architectural priority so content scanning hits API/Service files first
+	candidates := make([]scoredFile, 0, len(files))
 	for _, f := range files {
 		if !isSourceCodeExt(f) {
 			continue
@@ -607,20 +732,38 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 		base := strings.ToLower(filepath.Base(f))
 		for _, tok := range tokens {
 			if strings.Contains(base, tok) {
-				sc += 18
+				sc += 20
 			} else if strings.Contains(lf, tok) {
-				sc += 9
+				sc += 10
 			}
 		}
+		prio := keySourcePriority(f)
 		if overview {
-			sc += keySourcePriority(f)
+			sc += prio
 		}
-		// Light content scan on top non-test source files when user has specific tokens
+		candidates = append(candidates, scoredFile{rel: f, score: sc, priority: prio})
+	}
+
+	// Sort candidates so path-matched & Api/Controller/Service files are content-scanned first!
+	sort.Slice(candidates, func(i, j int) bool {
+		pi := candidates[i].score*2 + candidates[i].priority
+		pj := candidates[j].score*2 + candidates[j].priority
+		if pi != pj {
+			return pi > pj
+		}
+		return candidates[i].rel < candidates[j].rel
+	})
+
+	var scored []scoredFile
+	contentScanBudget := 800
+	for i := range candidates {
+		c := candidates[i]
+		lf := strings.ToLower(c.rel)
 		if len(tokens) > 0 && contentScanBudget > 0 && !strings.Contains(lf, "/test/") {
-			abs := filepath.Join(cleanRoot, filepath.FromSlash(f))
+			abs := filepath.Join(cleanRoot, filepath.FromSlash(c.rel))
 			if info, err := os.Stat(abs); err == nil && !info.IsDir() && info.Size() > 0 && info.Size() <= 96*1024 {
 				contentScanBudget--
-				if raw, ok := readSafeSnippet(cleanRoot, f, 24*1024); ok {
+				if raw, ok := readSafeSnippet(cleanRoot, c.rel, 24*1024); ok {
 					lowText := strings.ToLower(raw)
 					hits := 0
 					for _, tok := range tokens {
@@ -629,13 +772,13 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 						}
 					}
 					if hits > 0 {
-						sc += hits * 10
+						c.score += hits * 12
 					}
 				}
 			}
 		}
-		if sc > 0 {
-			scored = append(scored, scoredFile{rel: f, score: sc})
+		if c.score > 0 {
+			scored = append(scored, c)
 		}
 	}
 
@@ -645,7 +788,7 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 		}
 		return scored[i].rel < scored[j].rel
 	})
-	maxDynamic := 6
+	maxDynamic := 8
 	for i := 0; i < len(scored) && i < maxDynamic; i++ {
 		addFile(scored[i].rel)
 	}
@@ -699,7 +842,7 @@ func BuildWorkspaceContext(workspaceRoot, prompt string, alreadyAttachedPaths []
 		if perFileCap < 400 {
 			break
 		}
-		txt, ok := readSafeSnippet(cleanRoot, rel, perFileCap)
+		txt, ok := readQueryFocusedSnippet(cleanRoot, rel, perFileCap, tokens)
 		if !ok {
 			continue
 		}
@@ -810,8 +953,15 @@ func ExecuteWorkspaceTool(workspaceRoot, name, rawArgs string) (result string, d
 	}
 	intArg := func(k string) int {
 		if v, ok := args[k]; ok && v != nil {
-			if f, ok := v.(float64); ok {
-				return int(f)
+			switch tv := v.(type) {
+			case float64:
+				return int(tv)
+			case int:
+				return tv
+			case string:
+				if n, err := strconv.Atoi(strings.TrimSpace(tv)); err == nil {
+					return n
+				}
 			}
 		}
 		return 0
@@ -858,7 +1008,11 @@ func ExecuteWorkspaceTool(workspaceRoot, name, rawArgs string) (result string, d
 				break
 			}
 		}
-		return sb.String(), "读取 " + rel
+		label := "读取 " + rel
+		if startLine > 1 || endLine < len(lines) {
+			label = fmt.Sprintf("读取 %s:%d-%d", rel, startLine, endLine)
+		}
+		return sb.String(), label
 
 	case "search_workspace":
 		q := strArg("query")
@@ -867,7 +1021,7 @@ func ExecuteWorkspaceTool(workspaceRoot, name, rawArgs string) (result string, d
 			return "Error: query is required", "search"
 		}
 		qLow := strings.ToLower(q)
-		files, _ := scanWorkspaceFiles(workspaceRoot, 1800)
+		files, _ := scanWorkspaceFiles(workspaceRoot, 6000)
 		var hits []string
 		for _, rel := range files {
 			if prefix != "" && !strings.HasPrefix(strings.ToLower(rel), strings.ToLower(prefix)) {
@@ -888,12 +1042,12 @@ func ExecuteWorkspaceTool(workspaceRoot, name, rawArgs string) (result string, d
 						trimmed = trimmed[:160] + "…"
 					}
 					hits = append(hits, fmt.Sprintf("%s:%d: %s", rel, idx+1, trimmed))
-					if len(hits) >= 35 {
+					if len(hits) >= 40 {
 						break
 					}
 				}
 			}
-			if len(hits) >= 35 {
+			if len(hits) >= 40 {
 				break
 			}
 		}
@@ -905,7 +1059,7 @@ func ExecuteWorkspaceTool(workspaceRoot, name, rawArgs string) (result string, d
 	case "list_workspace_files":
 		dir := strings.Trim(strings.TrimPrefix(filepath.ToSlash(strArg("dir")), "./"), "/")
 		pattern := strings.ToLower(strArg("pattern"))
-		files, total := scanWorkspaceFiles(workspaceRoot, 2000)
+		files, total := scanWorkspaceFiles(workspaceRoot, 6000)
 		var matched []string
 		for _, rel := range files {
 			if dir != "" && rel != dir && !strings.HasPrefix(rel, dir+"/") {
@@ -915,7 +1069,7 @@ func ExecuteWorkspaceTool(workspaceRoot, name, rawArgs string) (result string, d
 				continue
 			}
 			matched = append(matched, rel)
-			if len(matched) >= 120 {
+			if len(matched) >= 150 {
 				break
 			}
 		}
@@ -927,6 +1081,23 @@ func ExecuteWorkspaceTool(workspaceRoot, name, rawArgs string) (result string, d
 		return header + strings.Join(matched, "\n"), label
 	}
 	return "Error: unknown tool " + name, name
+}
+
+func workspaceToolDefinitionsAnthropic() []map[string]interface{} {
+	openAI := workspaceToolDefinitionsOpenAI()
+	out := make([]map[string]interface{}, 0, len(openAI))
+	for _, t := range openAI {
+		fn, _ := t["function"].(map[string]interface{})
+		if fn == nil {
+			continue
+		}
+		out = append(out, map[string]interface{}{
+			"name":         fn["name"],
+			"description":  fn["description"],
+			"input_schema": fn["parameters"],
+		})
+	}
+	return out
 }
 
 func modelSupportsWorkspaceTools(prov *ProviderConfig) bool {
@@ -941,4 +1112,130 @@ func modelSupportsWorkspaceTools(prov *ProviderConfig) bool {
 		}
 	}
 	return true
+}
+
+// KeylessContextPromptRequest requests a ready-to-inject project-grounded prompt
+// for Keyless WebView AI sessions (DeepSeek / Doubao / Claude / ChatGPT / Kimi / Qwen / Gemini / MiniMax)
+// and native Desktop AI apps.
+type KeylessContextPromptRequest struct {
+	Workspace      string   `json:"workspace"`
+	Query          string   `json:"query"`
+	PinnedFiles    []string `json:"pinnedFiles,omitempty"`
+	ActiveFilePath string   `json:"activeFilePath,omitempty"`
+	Selection      string   `json:"selection,omitempty"`
+	GitDiff        string   `json:"gitDiff,omitempty"`
+	MaxChars       int      `json:"maxChars,omitempty"`
+}
+
+type KeylessContextPromptResponse struct {
+	Prompt        string                  `json:"prompt"`
+	Summary       WorkspaceContextSummary `json:"summary"`
+	IncludedFiles []string                `json:"includedFiles"`
+	CharCount     int                     `json:"charCount"`
+}
+
+// BuildKeylessContextPrompt constructs a compact, secret-redacted, query-aware RAG project prompt
+// so Keyless WebView AI and native Desktop AI apps have the exact same project awareness as API mode.
+func BuildKeylessContextPrompt(req KeylessContextPromptRequest) *KeylessContextPromptResponse {
+	cleanRoot := filepath.Clean(strings.TrimSpace(req.Workspace))
+	if cleanRoot == "" || cleanRoot == "." {
+		return &KeylessContextPromptResponse{Prompt: strings.TrimSpace(req.Query), CharCount: len(strings.TrimSpace(req.Query))}
+	}
+	maxChars := req.MaxChars
+	if maxChars <= 0 || maxChars > 48000 {
+		maxChars = 24000
+	}
+
+	var explicitAttached []string
+	var extraBlocks strings.Builder
+	var extraFiles []string
+
+	if strings.TrimSpace(req.Selection) != "" {
+		sel := req.Selection
+		if len(sel) > 6000 {
+			sel = sel[:6000] + "\n... [truncated]"
+		}
+		extraBlocks.WriteString("\n--- User Selected Code ---\n```\n" + sel + "\n```\n")
+	}
+
+	// Read explicitly pinned files & active file first (highest priority, secret-redacted)
+	seenExtra := map[string]bool{}
+	addPinned := func(p string, capBytes int) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		_, rel, ok := resolveWorkspaceSafePath(cleanRoot, p)
+		if !ok || seenExtra[strings.ToLower(rel)] {
+			return
+		}
+		seenExtra[strings.ToLower(rel)] = true
+		explicitAttached = append(explicitAttached, rel)
+		if snippet, ok := readSafeSnippet(cleanRoot, rel, capBytes); ok {
+			extraBlocks.WriteString(fmt.Sprintf("\n[Pinned File: %s]\n%s\n", rel, snippet))
+			extraFiles = append(extraFiles, rel)
+		}
+	}
+	for _, pf := range req.PinnedFiles {
+		addPinned(pf, 4500)
+	}
+	if req.ActiveFilePath != "" {
+		addPinned(req.ActiveFilePath, 4500)
+	}
+	if strings.TrimSpace(req.GitDiff) != "" {
+		diff := req.GitDiff
+		if len(diff) > 6000 {
+			diff = diff[:6000] + "\n... [truncated]"
+		}
+		extraBlocks.WriteString("\n--- Working Tree Git Diff ---\n```diff\n" + diff + "\n```\n")
+	}
+
+	pkt := BuildWorkspaceContext(cleanRoot, req.Query, explicitAttached)
+	var out strings.Builder
+	var summary WorkspaceContextSummary
+	var included []string
+	included = append(included, extraFiles...)
+
+	if pkt != nil {
+		summary = pkt.Summary
+		included = append(included, pkt.Summary.IncludedFiles...)
+		summary.IncludedFiles = included
+		out.WriteString(pkt.Prompt)
+	}
+	if extraBlocks.Len() > 0 {
+		out.WriteString(extraBlocks.String())
+	}
+
+	q := strings.TrimSpace(req.Query)
+	if q != "" {
+		out.WriteString("\n=== 我的问题 / 需求 ===\n")
+		out.WriteString(q)
+		out.WriteString("\n\n（请严格基于上述真实项目目录与源码回答，指出准确的文件路径、类名、方法名与行号。）")
+	} else {
+		out.WriteString("\n（以上是我当前在 MASTERBRAIN IDE 中打开的本地工程上下文，请记住这些模块与源码结构，接下来我会基于该项目继续提问。）")
+	}
+
+	finalStr := out.String()
+	if len(finalStr) > maxChars {
+		// Preserve the user's question at the tail while trimming middle context safely
+		tail := ""
+		if idx := strings.LastIndex(finalStr, "\n=== 我的问题 / 需求 ==="); idx > 0 {
+			tail = finalStr[idx:]
+			headBudget := maxChars - len(tail) - 64
+			if headBudget < 2000 {
+				headBudget = 2000
+			}
+			if headBudget < idx {
+				finalStr = finalStr[:headBudget] + "\n... [context trimmed to fit web chat limit]\n" + tail
+			}
+		} else {
+			finalStr = finalStr[:maxChars] + "\n... [truncated]"
+		}
+	}
+
+	return &KeylessContextPromptResponse{
+		Prompt:        finalStr,
+		Summary:       summary,
+		IncludedFiles: included,
+		CharCount:     len(finalStr),
+	}
 }
