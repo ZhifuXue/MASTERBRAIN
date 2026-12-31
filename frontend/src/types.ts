@@ -595,12 +595,16 @@ export interface UpdateStatus {
   checkError?: string;
   downloadState: 'idle' | 'downloading' | 'ready' | 'error' | string;
   downloadKey?: string;
+  downloadedBuildKey?: string;
   downloadedBytes: number;
   totalBytes: number;
   progressPct: number;
   downloadedPath?: string;
   verifiedSha256: boolean;
   downloadError?: string;
+  silentAutoDownload?: boolean;
+  silentDownloadActive?: boolean;
+  readyToRestart?: boolean;
   preservedDir: string;
 }
 

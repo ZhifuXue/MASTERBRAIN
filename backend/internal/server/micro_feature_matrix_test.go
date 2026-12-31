@@ -3,6 +3,8 @@ package server_test
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"jetlite-core/internal/ai"
 	"jetlite-core/internal/db"
@@ -3326,6 +3329,162 @@ try {
 		anthChunks, _, anthTools, anthErrs := parseSSE(anthRR.Body.String())
 		if len(anthErrs) > 0 || anthRound != 2 || len(anthTools) != 1 || !strings.Contains(anthRound2Body, `"tool_result"`) || !strings.Contains(anthRound2Body, "batchAddWaybill") || !strings.Contains(anthChunks, "BatchWaybillAddApi.batchAddWaybill") {
 			t.Fatalf("Anthropic native tool loop failed: rounds=%d tools=%v errs=%v r2=%s chunks=%q", anthRound, anthTools, anthErrs, anthRound2Body, anthChunks)
+		}
+	})
+
+	t.Run("TC258_SilentBackgroundUpdateDownloadVerifyAndReadyToRestart", func(t *testing.T) {
+		cfgDir := t.TempDir()
+		t.Setenv("MASTERBRAIN_CONFIG_DIR", cfgDir)
+		wsDir := t.TempDir()
+		srv := server.New(wsDir, tok, "")
+		hLocal := srv.Handler()
+		srv.Updater.SetLocalIdentityForTest("2.1.5", 1798706940)
+
+		var initSt struct {
+			RecommendedKey     string `json:"recommendedKey"`
+			SilentAutoDownload bool   `json:"silentAutoDownload"`
+		}
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodGet, "/api/update/status", nil, tok), &initSt)
+		if !initSt.SilentAutoDownload || initSt.RecommendedKey == "" {
+			t.Fatalf("expected silentAutoDownload=true and non-empty recommendedKey, got %+v", initSt)
+		}
+
+		payloadV1 := []byte("MASTERBRAIN-SILENT-PACKAGE-V2.9.0-BINARY-CONTENT")
+		sumV1 := sha256.Sum256(payloadV1)
+		shaV1 := hex.EncodeToString(sumV1[:])
+
+		payloadV2 := []byte("MASTERBRAIN-SILENT-PACKAGE-V2.9.1-NEWER-BINARY-CONTENT")
+		sumV2 := sha256.Sum256(payloadV2)
+		shaV2 := hex.EncodeToString(sumV2[:])
+
+		var curVer = "2.9.0"
+		var curTS int64 = 1900001000
+		var curName = "MASTERBRAIN-2.9.0-update.bin"
+		var curSHA = shaV1
+		var curPayload = payloadV1
+		var failPortal atomic.Bool
+		failPortal.Store(true)
+		var portalHits atomic.Int32
+		var directHits atomic.Int32
+
+		var mockSrv *httptest.Server
+		mockSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/portal-dl":
+				portalHits.Add(1)
+				if failPortal.Load() {
+					http.Error(w, "edge transient 503", http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(curPayload)
+			case "/direct-dl":
+				directHits.Add(1)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(curPayload)
+			default:
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"app":              "MASTERBRAIN",
+					"version":          curVer,
+					"buildTimestamp":   curTS,
+					"buildTimeISO":     "2027-01-01T00:00:00Z",
+					"portalUrl":        mockSrv.URL,
+					"preserveUserData": true,
+					"notes":            "Silent background upgrade test",
+					"packages": map[string]any{
+						initSt.RecommendedKey: map[string]any{
+							"name":              curName,
+							"portalDownloadUrl": mockSrv.URL + "/portal-dl",
+							"url":               mockSrv.URL + "/direct-dl",
+							"sizeBytes":         len(curPayload),
+							"sha256":            curSHA,
+						},
+					},
+				})
+			}
+		}))
+		defer mockSrv.Close()
+
+		type updState struct {
+			HasUpdate          bool   `json:"hasUpdate"`
+			DownloadState      string `json:"downloadState"`
+			DownloadedBuildKey string `json:"downloadedBuildKey"`
+			DownloadedPath     string `json:"downloadedPath"`
+			VerifiedSHA256     bool   `json:"verifiedSha256"`
+			ReadyToRestart     bool   `json:"readyToRestart"`
+		}
+
+		// 1. Check triggers automatic silent background download (portal 503 -> transparent direct fallback!)
+		var st1 updState
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/update/check", map[string]any{
+			"manifestUrl": mockSrv.URL + "/manifest.json",
+		}, tok), &st1)
+		if !st1.HasUpdate || (st1.DownloadState != "downloading" && st1.DownloadState != "ready") {
+			t.Fatalf("expected silent background download auto-started on check, got %+v", st1)
+		}
+
+		// Wait for silent download + SHA-256 verification to reach readyToRestart=true
+		var ready1 updState
+		for i := 0; i < 60; i++ {
+			mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodGet, "/api/update/status", nil, tok), &ready1)
+			if ready1.DownloadState == "ready" {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !ready1.ReadyToRestart || !ready1.VerifiedSHA256 || ready1.DownloadedBuildKey != "2.9.0@1900001000" {
+			t.Fatalf("expected readyToRestart=true & verifiedSha256=true for 2.9.0@1900001000, got %+v", ready1)
+		}
+		if portalHits.Load() < 1 || directHits.Load() != 1 {
+			t.Fatalf("expected portal fallback to direct URL (portal=%d direct=%d)", portalHits.Load(), directHits.Load())
+		}
+
+		// 2. Re-checking SAME build must reuse staged verified file with ZERO duplicate download
+		var recheck updState
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/update/check", map[string]any{
+			"manifestUrl": mockSrv.URL + "/manifest.json",
+		}, tok), &recheck)
+		if !recheck.ReadyToRestart || directHits.Load() != 1 {
+			t.Fatalf("expected idempotent reuse of verified staged installer without re-download, got %+v directHits=%d", recheck, directHits.Load())
+		}
+
+		// 3. Publish newer v2.9.1: passing skippedBuildKey suppresses silent download!
+		curVer = "2.9.1"
+		curTS = 1900002000
+		curName = "MASTERBRAIN-2.9.1-update.bin"
+		curSHA = shaV2
+		curPayload = payloadV2
+		failPortal.Store(false)
+		prevPortalHits := portalHits.Load()
+
+		var skippedSt updState
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/update/check", map[string]any{
+			"manifestUrl":     mockSrv.URL + "/manifest.json",
+			"skippedBuildKey": "2.9.1@1900002000",
+		}, tok), &skippedSt)
+		if skippedSt.ReadyToRestart || skippedSt.DownloadState != "idle" || portalHits.Load() != prevPortalHits {
+			t.Fatalf("expected skipped build not to download or stay ready, got %+v", skippedSt)
+		}
+
+		// 4. Checking v2.9.1 without skip downloads via fast portal mirror and purges old v2.9.0 file!
+		var st2 updState
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/update/check", map[string]any{
+			"manifestUrl": mockSrv.URL + "/manifest.json",
+		}, tok), &st2)
+		var ready2 updState
+		for i := 0; i < 60; i++ {
+			mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodGet, "/api/update/status", nil, tok), &ready2)
+			if ready2.DownloadState == "ready" {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if !ready2.ReadyToRestart || ready2.DownloadedBuildKey != "2.9.1@1900002000" || portalHits.Load() != prevPortalHits+1 {
+			t.Fatalf("expected v2.9.1 staged via portal mirror, got %+v portalHits=%d", ready2, portalHits.Load())
+		}
+		if _, err := os.Stat(ready1.DownloadedPath); !os.IsNotExist(err) {
+			t.Fatalf("expected superseded v2.9.0 installer %s to be auto-deleted (zero disk garbage)", ready1.DownloadedPath)
 		}
 	})
 }

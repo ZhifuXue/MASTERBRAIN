@@ -4149,7 +4149,9 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ManifestURL string `json:"manifestUrl"`
+		ManifestURL     string `json:"manifestUrl"`
+		AutoDownload    *bool  `json:"autoDownload"`
+		SkippedBuildKey string `json:"skippedBuildKey"`
 	}
 	_ = decodeJSON(r, &body)
 	st, err := s.Updater.CheckNow(body.ManifestURL)
@@ -4157,6 +4159,13 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		// Return 200 with structured checkError so offline IDEs degrade gracefully without console errors
 		writeJSON(w, st)
 		return
+	}
+	autoDL := true
+	if body.AutoDownload != nil {
+		autoDL = *body.AutoDownload
+	}
+	if err == nil && st.HasUpdate && autoDL {
+		st = s.Updater.EnsureSilentDownload(body.SkippedBuildKey)
 	}
 	writeJSON(w, st)
 }

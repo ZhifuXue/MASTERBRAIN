@@ -56,7 +56,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
     try {
       const res = await api<UpdateStatus>('/api/update/check', {
         method: 'POST',
-        body: JSON.stringify({}),
+        body: JSON.stringify({ autoDownload: true }),
       });
       syncStatus(res);
     } catch (e: any) {
@@ -105,6 +105,8 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
   const recKey = status?.recommendedKey || 'win-x64-setup';
   const recPkg = latest?.packages?.[recKey];
   const portalUrl = status?.portalUrl || 'https://evergreen-8b.vercel.app/masterbrain';
+  const isReadyToRestart = Boolean(status?.hasUpdate && status?.downloadState === 'ready' && (status?.readyToRestart || status?.verifiedSha256));
+  const isDownloading = status?.downloadState === 'downloading';
 
   const openPortal = () => {
     if (window.jetlite?.openExternal) {
@@ -154,12 +156,21 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
     }
   };
 
-  const reasonLabel =
-    status?.reason === 'new_version'
-      ? '发现新版本（版本号升级）'
-      : status?.reason === 'newer_build_timestamp'
-        ? '发现全新构建包（同版本号 · 构建时间戳更新）'
-        : '当前已是最新构建版本';
+  const reasonLabel = isReadyToRestart
+    ? `新版本 v${latest?.version || ''} 安装包已就绪，重启后立即生效`
+    : isDownloading && status?.hasUpdate
+      ? `正在后台静默拉取新版本 v${latest?.version || ''}...`
+      : status?.reason === 'new_version'
+        ? '发现新版本（版本号升级）'
+        : status?.reason === 'newer_build_timestamp'
+          ? '发现全新构建包（同版本号 · 构建时间戳更新）'
+          : '当前已是最新构建版本';
+
+  const headerPillLabel = isReadyToRestart
+    ? '静默下载已完成 · 重启即可生效'
+    : isDownloading
+      ? '后台静默拉取中'
+      : '每小时自动静默巡检';
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -171,9 +182,17 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
       >
         <div className="modal-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Rocket size={15} color="var(--accent-text)" />
-            <span style={{ fontWeight: 600, fontSize: 13 }}>更新中心</span>
-            <span className="pill mono" style={{ fontSize: 10 }}>每小时自动检查</span>
+            <Rocket size={15} color={isReadyToRestart ? 'var(--green-bright)' : 'var(--accent-text)'} />
+            <span style={{ fontWeight: 600, fontSize: 13 }}>
+              {isReadyToRestart ? '更新已就绪 · 请重启应用' : '更新中心'}
+            </span>
+            <span
+              className={`pill mono ${isReadyToRestart ? 'pill-green' : ''}`}
+              data-testid="update-mode-pill"
+              style={{ fontSize: 10 }}
+            >
+              {headerPillLabel}
+            </span>
           </div>
           <button className="btn btn-ghost btn-sm" onClick={onClose}>
             <X size={14} />
@@ -187,7 +206,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             style={{
               padding: '10px 12px',
               borderRadius: 8,
-              border: `1px solid ${status?.hasUpdate ? 'rgba(63, 178, 115, 0.36)' : 'var(--border-strong)'}`,
+              border: `1px solid ${status?.hasUpdate ? 'rgba(63, 178, 115, 0.42)' : 'var(--border-strong)'}`,
               background: status?.hasUpdate ? 'var(--green-soft)' : 'var(--bg-panel-alt)',
               display: 'flex',
               alignItems: 'center',
@@ -206,7 +225,11 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
                   {reasonLabel}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 1 }}>
-                  版本号与构建时间戳双重比对{status?.lastCheckedAt ? ` · 上次 ${fmtTs(undefined, status.lastCheckedAt)}` : ''}
+                  {isReadyToRestart
+                    ? '安装包已在后台静默拉取并通过 SHA-256 校验 · 重启后自动覆盖并恢复所有项目与标签页'
+                    : isDownloading
+                      ? '可放心关闭窗口继续编码，安装包下载并校验完成后将自动弹窗提醒您重启'
+                      : `版本号与构建时间戳双重比对${status?.lastCheckedAt ? ` · 上次 ${fmtTs(undefined, status.lastCheckedAt)}` : ''}`}
                 </div>
               </div>
             </div>
@@ -214,7 +237,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             <button
               className="btn btn-sm"
               data-testid="update-check-now-btn"
-              disabled={checking}
+              disabled={checking || isDownloading}
               onClick={handleCheckNow}
               style={{ flexShrink: 0 }}
             >
@@ -257,6 +280,33 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             </div>
           )}
 
+          {/* Staged & SHA-256 Verified Ready Banner */}
+          {isReadyToRestart && (
+            <div
+              data-testid="update-ready-staged-banner"
+              style={{
+                padding: '9px 12px',
+                borderRadius: 8,
+                background: 'rgba(63, 178, 115, 0.10)',
+                border: '1px solid rgba(63, 178, 115, 0.36)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                fontSize: 11.5,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                <CheckCircle2 size={14} color="var(--green-bright)" style={{ flexShrink: 0 }} />
+                <span style={{ color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  安装包已静默就绪：<strong className="mono">{recPkg?.name || status?.downloadKey || recKey}</strong>
+                  {recPkg?.sizeBytes ? ` (${fmtBytesMB(recPkg.sizeBytes)})` : ''}
+                </span>
+              </div>
+              <span className="pill pill-green mono" style={{ fontSize: 9.5, flexShrink: 0 }}>SHA-256 已校验</span>
+            </div>
+          )}
+
           {/* Zero-Data-Loss Non-Destructive Shield */}
           <div
             data-testid="update-preserve-guarantee"
@@ -273,15 +323,15 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
           >
             <ShieldCheck size={14} color="var(--accent-text)" style={{ flexShrink: 0 }} />
             <span style={{ color: 'var(--text-primary)' }}>
-              <strong>100% 无感升级与配置状态保护</strong>（保留 <code className="mono" style={{ fontSize: 11 }}>{status?.preservedDir || '~/.jetlite'}</code> 与当前会话）
+              <strong>100% 无感升级与配置状态保护</strong>（保留 <code className="mono" style={{ fontSize: 11 }}>{status?.preservedDir || '~/.jetlite'}</code> 与当前会话，升级后自动清理旧安装包）
             </span>
           </div>
 
           {/* Download Progress Bar */}
-          {status?.downloadState === 'downloading' && (
+          {isDownloading && (
             <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border-strong)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 6 }}>
-                <span>正在拉取更新包 ({recPkg?.name || recKey})...</span>
+                <span>正在后台静默拉取更新包 ({recPkg?.name || recKey})...</span>
                 <span className="mono">
                   {status.progressPct}% ({fmtBytesMB(status.downloadedBytes)}{status.totalBytes ? ` / ${fmtBytesMB(status.totalBytes)}` : ''})
                 </span>
@@ -320,7 +370,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             </button>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-              {status?.hasUpdate && status?.downloadState !== 'downloading' && (
+              {status?.hasUpdate && !isDownloading && (
                 <>
                   <button
                     type="button"
@@ -335,7 +385,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
                       }
                       onClose();
                     }}
-                    title="本次不再自动弹窗提醒该构建（发布更新的版本或新构建时仍会自动弹窗）"
+                    title="本次不再自动弹窗提醒该构建（发布更新的版本或新构建时仍会静默下载并弹窗）"
                   >
                     跳过此版本
                   </button>
@@ -345,11 +395,20 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
                     data-testid="update-remind-later-btn"
                     onClick={onClose}
                   >
-                    稍后提醒
+                    {isReadyToRestart ? '稍后重启' : '稍后提醒'}
                   </button>
                 </>
               )}
-              {status?.downloadState === 'ready' ? (
+              {isDownloading ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  data-testid="update-hide-downloading-btn"
+                  onClick={onClose}
+                >
+                  后台静默下载（关闭窗口）
+                </button>
+              ) : status?.downloadState === 'ready' ? (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -358,22 +417,20 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
                   onClick={handleApplySeamless}
                 >
                   <Rocket size={12} />
-                  {applying ? '正在保存状态并升级...' : '立即无感升级并恢复现场'}
+                  {applying ? '正在保存状态并重启...' : '立即重启并升级'}
                 </button>
               ) : (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
                   data-testid="update-download-apply-btn"
-                  disabled={status?.downloadState === 'downloading' || !latest}
+                  disabled={!latest}
                   onClick={handleStartDownload}
                 >
                   <DownloadCloud size={12} />
-                  {status?.downloadState === 'downloading'
-                    ? '正在后台拉取...'
-                    : status?.hasUpdate
-                      ? `一键拉取更新包 (${fmtBytesMB(recPkg?.sizeBytes) || recKey})`
-                      : '重新拉取最新安装包'}
+                  {status?.hasUpdate
+                    ? `一键拉取更新包 (${fmtBytesMB(recPkg?.sizeBytes) || recKey})`
+                    : '重新拉取最新安装包'}
                 </button>
               )}
             </div>

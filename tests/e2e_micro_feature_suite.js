@@ -3263,6 +3263,96 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         await new Promise((resolve) => dsMockSrv.close(resolve));
       }
     });
+
+    // TC-188: Live End-to-End Silent Upgrade Pipeline (Go Core Background Download + SHA-256 -> Electron Auto Restart Popup)
+    await step('TC-188', 'Live Silent Auto-Update: Go Backend Background Download + SHA-256 Verify -> Electron Auto Restart Popup', async () => {
+      const http = require('http');
+      const crypto = require('crypto');
+      const curUpd = await apiCall('/api/update/status');
+      const recKey = curUpd?.recommendedKey || 'source';
+      const pkgBytes = Buffer.from('MASTERBRAIN-TC188-LIVE-SILENT-UPDATE-PAYLOAD-' + 'X'.repeat(32768));
+      const pkgSha = crypto.createHash('sha256').update(pkgBytes).digest('hex');
+
+      let pkgDlCount = 0;
+      const updSrv = http.createServer((req, res) => {
+        if ((req.url || '').startsWith('/pkg.bin')) {
+          pkgDlCount += 1;
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(pkgBytes.length) });
+          // Slight 250ms delay so downloading -> ready state transition is observable in UI!
+          setTimeout(() => res.end(pkgBytes), 250);
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          app: 'MASTERBRAIN',
+          version: '9.9.9',
+          buildTimestamp: 1999999999,
+          buildTimeISO: '2033-05-18T03:33:19Z',
+          commit: 'tc188ok',
+          portalUrl: 'https://evergreen-8b.vercel.app/masterbrain',
+          preserveUserData: true,
+          notes: 'TC-188 live silent background upgrade verification',
+          packages: {
+            [recKey]: {
+              name: 'MASTERBRAIN-9.9.9-silent-test.bin',
+              portalDownloadUrl: `http://127.0.0.1:${updSrv.address().port}/pkg.bin`,
+              url: `http://127.0.0.1:${updSrv.address().port}/pkg.bin`,
+              sizeBytes: pkgBytes.length,
+              sha256: pkgSha,
+            },
+          },
+        }));
+      });
+      await new Promise((resolve) => updSrv.listen(0, '127.0.0.1', resolve));
+      const updPort = updSrv.address().port;
+
+      try {
+        await evalInPage(`window.localStorage.removeItem('masterbrain:skippedUpdateKey')`);
+        // Close any open modal before testing proactive popup
+        await evalInPage(`document.querySelectorAll('.modal-backdrop').length && window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await sleep(150);
+
+        // 1. Trigger live /api/update/check against local mock manifest -> Go backend auto-starts silent download!
+        const checkSt = await apiCall('/api/update/check', 'POST', {
+          manifestUrl: `http://127.0.0.1:${updPort}/manifest.json`,
+          autoDownload: true,
+        });
+        assert(
+          checkSt?.hasUpdate === true && (checkSt?.downloadState === 'downloading' || checkSt?.downloadState === 'ready'),
+          `Expected live /api/update/check to auto-start silent background download, got: ${JSON.stringify(checkSt)}`,
+        );
+
+        // Feed initial downloading status into App -> MUST NOT pop up prematurely, MUST start background status watcher!
+        await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(checkSt)} }))`);
+        if (checkSt.downloadState === 'downloading') {
+          await sleep(100);
+          const premature = await evalInPage(`document.querySelectorAll('[data-testid="update-center-modal"]').length`);
+          assert(premature === 0, `Expected NO premature modal while live backend is downloading, got ${premature}`);
+        }
+
+        // 2. Wait for App's background status watcher to observe backend completion (readyToRestart=true) and auto-pop restart modal!
+        await waitForSelector('[data-testid="update-center-modal"]', 8000);
+        await waitForSelector('[data-testid="update-ready-staged-banner"]', 4000);
+        await waitForSelector('[data-testid="update-apply-restart-btn"]', 4000);
+
+        const finalSt = await apiCall('/api/update/status');
+        const modalTxt = await evalInPage(`document.querySelector('[data-testid="update-center-modal"]')?.innerText || ''`);
+        assert(
+          pkgDlCount === 1 && finalSt?.readyToRestart === true && finalSt?.verifiedSha256 === true,
+          `Expected single verified silent download with readyToRestart=true, got dlCount=${pkgDlCount} st=${JSON.stringify(finalSt)}`,
+        );
+        assert(
+          modalTxt.includes('v9.9.9') && modalTxt.includes('SHA-256 已校验') && modalTxt.includes('立即重启并升级'),
+          `Expected live auto-popped restart modal for v9.9.9 with SHA-256 verification and restart button, got: ${modalTxt}`,
+        );
+
+        // Dismiss cleanly via "稍后重启"
+        await evalInPage(`document.querySelector('[data-testid="update-remind-later-btn"]')?.click()`);
+        await sleep(180);
+      } finally {
+        await new Promise((resolve) => updSrv.close(resolve));
+      }
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }

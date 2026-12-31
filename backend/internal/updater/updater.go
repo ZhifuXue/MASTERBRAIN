@@ -74,15 +74,19 @@ type UpdateStatus struct {
 	CheckError          string           `json:"checkError,omitempty"`
 
 	// Download & staging progress
-	DownloadState   string `json:"downloadState"` // "idle" | "downloading" | "ready" | "error"
-	DownloadKey     string `json:"downloadKey,omitempty"`
-	DownloadedBytes int64  `json:"downloadedBytes"`
-	TotalBytes      int64  `json:"totalBytes"`
-	ProgressPct     int    `json:"progressPct"`
-	DownloadedPath  string `json:"downloadedPath,omitempty"`
-	VerifiedSHA256  bool   `json:"verifiedSha256"`
-	DownloadError   string `json:"downloadError,omitempty"`
-	PreservedDir    string `json:"preservedDir"`
+	DownloadState        string `json:"downloadState"` // "idle" | "downloading" | "ready" | "error"
+	DownloadKey          string `json:"downloadKey,omitempty"`
+	DownloadedBuildKey   string `json:"downloadedBuildKey,omitempty"`
+	DownloadedBytes      int64  `json:"downloadedBytes"`
+	TotalBytes           int64  `json:"totalBytes"`
+	ProgressPct          int    `json:"progressPct"`
+	DownloadedPath       string `json:"downloadedPath,omitempty"`
+	VerifiedSHA256       bool   `json:"verifiedSha256"`
+	DownloadError        string `json:"downloadError,omitempty"`
+	SilentAutoDownload   bool   `json:"silentAutoDownload"`
+	SilentDownloadActive bool   `json:"silentDownloadActive"`
+	ReadyToRestart       bool   `json:"readyToRestart"`
+	PreservedDir         string `json:"preservedDir"`
 }
 
 type ApplyResult struct {
@@ -97,17 +101,20 @@ type ApplyResult struct {
 }
 
 type Manager struct {
-	mu          sync.RWMutex
-	configDir   string
-	updatesDir  string
-	localVer    string
-	localCommit string
-	localTS     int64
-	status      UpdateStatus
-	httpClient  *http.Client
-	dlClient    *http.Client
-	stopCh      chan struct{}
-	stopOnce    sync.Once
+	mu                  sync.RWMutex
+	configDir           string
+	updatesDir          string
+	localVer            string
+	localCommit         string
+	localTS             int64
+	status              UpdateStatus
+	downloadingBuildKey string
+	lastSilentFailKey   string
+	lastSilentFailAt    time.Time
+	httpClient          *http.Client
+	dlClient            *http.Client
+	stopCh              chan struct{}
+	stopOnce            sync.Once
 }
 
 func NewManager(configDir string) *Manager {
@@ -141,6 +148,7 @@ func NewManager(configDir string) *Manager {
 			Reason:              "up_to_date",
 			RecommendedKey:      recKey,
 			DownloadState:       "idle",
+			SilentAutoDownload:  os.Getenv("MASTERBRAIN_DISABLE_AUTO_DOWNLOAD") != "1",
 			PreservedDir:        configDir,
 		},
 	}
@@ -302,7 +310,19 @@ func CompareBuilds(localVer string, localTS int64, remoteVer string, remoteTS in
 	return false, "up_to_date"
 }
 
-// StartHourlyAutoCheck runs non-blocking periodic checks every interval (1 hour in production).
+func buildKeyForManifest(mf *ReleaseManifest) string {
+	if mf == nil {
+		return ""
+	}
+	v := strings.TrimSpace(mf.Version)
+	if mf.BuildTimestamp > 0 {
+		return fmt.Sprintf("%s@%d", v, mf.BuildTimestamp)
+	}
+	return fmt.Sprintf("%s@%s", v, strings.TrimSpace(mf.Commit))
+}
+
+// StartHourlyAutoCheck runs non-blocking periodic checks every interval (1 hour in production)
+// and automatically stages the recommended installer silently in the background when an update is found.
 func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 	if interval <= 0 {
 		interval = time.Hour
@@ -311,7 +331,9 @@ func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 		// Initial deferred background check after IDE settles
 		select {
 		case <-time.After(12 * time.Second):
-			_, _ = m.CheckNow("")
+			if st, err := m.CheckNow(""); err == nil && st.HasUpdate {
+				_ = m.EnsureSilentDownload("")
+			}
 		case <-m.stopCh:
 			return
 		}
@@ -321,7 +343,9 @@ func (m *Manager) StartHourlyAutoCheck(interval time.Duration) {
 		for {
 			select {
 			case <-ticker.C:
-				_, _ = m.CheckNow("")
+				if st, err := m.CheckNow(""); err == nil && st.HasUpdate {
+					_ = m.EnsureSilentDownload("")
+				}
 			case <-m.stopCh:
 				return
 			}
@@ -408,16 +432,97 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 	hasUpd, reason := CompareBuilds(m.localVer, m.localTS, best.Version, best.BuildTimestamp)
 	m.status.HasUpdate = hasUpd
 	m.status.Reason = reason
+
+	targetKey := buildKeyForManifest(best)
+	if !hasUpd {
+		m.status.ReadyToRestart = false
+	} else if m.status.DownloadState == "ready" {
+		// Reuse already verified package if it matches the latest build and still exists on disk;
+		// otherwise reset so a newer build can be downloaded silently.
+		if m.status.DownloadedBuildKey == targetKey && m.status.VerifiedSHA256 && m.status.DownloadedPath != "" {
+			if st, err := os.Stat(m.status.DownloadedPath); err == nil && !st.IsDir() {
+				m.status.ReadyToRestart = true
+			} else {
+				m.status.DownloadState = "idle"
+				m.status.DownloadedPath = ""
+				m.status.DownloadedBuildKey = ""
+				m.status.VerifiedSHA256 = false
+				m.status.ReadyToRestart = false
+			}
+		} else {
+			m.status.DownloadState = "idle"
+			m.status.DownloadedPath = ""
+			m.status.DownloadedBuildKey = ""
+			m.status.VerifiedSHA256 = false
+			m.status.ReadyToRestart = false
+		}
+	} else {
+		m.status.ReadyToRestart = false
+	}
+
 	return m.status, nil
 }
 
+// EnsureSilentDownload idempotently starts a non-blocking background download of the recommended installer
+// when an unskipped newer update is available. It never errors if the manifest lacks the platform key.
+func (m *Manager) EnsureSilentDownload(skippedBuildKey string) UpdateStatus {
+	m.mu.RLock()
+	if !m.status.SilentAutoDownload || !m.status.HasUpdate || m.status.LatestManifest == nil {
+		st := m.status
+		m.mu.RUnlock()
+		return st
+	}
+	targetKey := buildKeyForManifest(m.status.LatestManifest)
+	if targetKey == "" || (strings.TrimSpace(skippedBuildKey) != "" && targetKey == strings.TrimSpace(skippedBuildKey)) {
+		st := m.status
+		m.mu.RUnlock()
+		return st
+	}
+	if m.status.ReadyToRestart && m.status.DownloadedBuildKey == targetKey {
+		st := m.status
+		m.mu.RUnlock()
+		return st
+	}
+	if m.status.DownloadState == "downloading" && m.downloadingBuildKey == targetKey {
+		st := m.status
+		m.mu.RUnlock()
+		return st
+	}
+	if m.lastSilentFailKey == targetKey && time.Since(m.lastSilentFailAt) < 10*time.Minute {
+		st := m.status
+		m.mu.RUnlock()
+		return st
+	}
+	recKey := m.status.RecommendedKey
+	asset, ok := m.status.LatestManifest.Packages[recKey]
+	if !ok || (strings.TrimSpace(asset.PortalDownloadURL) == "" && strings.TrimSpace(asset.URL) == "") {
+		st := m.status
+		m.mu.RUnlock()
+		return st
+	}
+	m.mu.RUnlock()
+
+	st, _ := m.downloadPackageInternal(recKey, false, true)
+	return st
+}
+
 func (m *Manager) fetchManifest(rawURL string) (*ReleaseManifest, error) {
-	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	reqURL := rawURL
+	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
+		if !strings.Contains(rawURL, "t=") {
+			sep := "?"
+			if strings.Contains(rawURL, "?") {
+				sep = "&"
+			}
+			reqURL = fmt.Sprintf("%s%st=%d", rawURL, sep, time.Now().Unix())
+		}
+	}
+	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Cache-Control", "no-cache")
-	req.Header.Set("User-Agent", "MASTERBRAIN-Updater/2.0")
+	req.Header.Set("User-Agent", "MASTERBRAIN-Updater/2.1")
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
@@ -450,6 +555,10 @@ var idAttrRe = regexp.MustCompile(`name="id"\s+value="([^"]+)"`)
 // DownloadPackage downloads the requested installer into ~/.jetlite/updates/<filename>
 // without touching any user config or workspace files, verifying SHA-256 integrity.
 func (m *Manager) DownloadPackage(pkgKey string, synchronous bool) (UpdateStatus, error) {
+	return m.downloadPackageInternal(pkgKey, synchronous, false)
+}
+
+func (m *Manager) downloadPackageInternal(pkgKey string, synchronous bool, silent bool) (UpdateStatus, error) {
 	m.mu.Lock()
 	if m.status.DownloadState == "downloading" {
 		st := m.status
@@ -475,10 +584,11 @@ func (m *Manager) DownloadPackage(pkgKey string, synchronous bool) (UpdateStatus
 	}
 
 	asset, ok := manifest.Packages[pkgKey]
-	if !ok || strings.TrimSpace(asset.URL) == "" {
+	if !ok || (strings.TrimSpace(asset.URL) == "" && strings.TrimSpace(asset.PortalDownloadURL) == "") {
 		return m.Status(), fmt.Errorf("package %q not found in manifest", pkgKey)
 	}
 
+	targetKey := buildKeyForManifest(manifest)
 	safeName := filepath.Base(strings.TrimSpace(asset.Name))
 	if safeName == "" || safeName == "." || safeName == "/" {
 		safeName = fmt.Sprintf("MASTERBRAIN-%s-%s.pkg", manifest.Version, pkgKey)
@@ -486,6 +596,11 @@ func (m *Manager) DownloadPackage(pkgKey string, synchronous bool) (UpdateStatus
 	destPath := filepath.Join(m.updatesDir, safeName)
 
 	m.mu.Lock()
+	if m.status.DownloadState == "downloading" {
+		st := m.status
+		m.mu.Unlock()
+		return st, nil
+	}
 	m.status.DownloadState = "downloading"
 	m.status.DownloadKey = pkgKey
 	m.status.DownloadedBytes = 0
@@ -494,6 +609,9 @@ func (m *Manager) DownloadPackage(pkgKey string, synchronous bool) (UpdateStatus
 	m.status.DownloadError = ""
 	m.status.VerifiedSHA256 = false
 	m.status.DownloadedPath = ""
+	m.status.SilentDownloadActive = silent
+	m.status.ReadyToRestart = false
+	m.downloadingBuildKey = targetKey
 	stCopy := m.status
 	m.mu.Unlock()
 
@@ -501,15 +619,26 @@ func (m *Manager) DownloadPackage(pkgKey string, synchronous bool) (UpdateStatus
 		err := m.performBinaryDownload(asset, destPath)
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		m.status.SilentDownloadActive = false
+		m.downloadingBuildKey = ""
 		if err != nil {
 			m.status.DownloadState = "error"
 			m.status.DownloadError = err.Error()
+			m.status.ReadyToRestart = false
+			if silent {
+				m.lastSilentFailKey = targetKey
+				m.lastSilentFailAt = time.Now()
+			}
 			return err
 		}
 		m.status.DownloadState = "ready"
 		m.status.ProgressPct = 100
 		m.status.DownloadedPath = destPath
+		m.status.DownloadedBuildKey = targetKey
 		m.status.VerifiedSHA256 = true
+		m.status.DownloadError = ""
+		m.lastSilentFailKey = ""
+		m.status.ReadyToRestart = m.status.HasUpdate && buildKeyForManifest(m.status.LatestManifest) == targetKey
 		return nil
 	}
 
@@ -528,7 +657,33 @@ func (m *Manager) performBinaryDownload(asset PackageAsset, destPath string) err
 	partPath := destPath + ".part"
 	_ = os.Remove(partPath)
 
-	resp, err := m.openDownloadStream(asset.URL)
+	// Prefer same-origin Edge portal proxy (fast & virus-interstitial-free) and automatically fall back to direct URL
+	candidates := make([]string, 0, 2)
+	if p := strings.TrimSpace(asset.PortalDownloadURL); p != "" {
+		candidates = append(candidates, p)
+	}
+	if u := strings.TrimSpace(asset.URL); u != "" && (len(candidates) == 0 || candidates[0] != u) {
+		candidates = append(candidates, u)
+	}
+	if len(candidates) == 0 {
+		return errors.New("package has no download URL")
+	}
+
+	var lastErr error
+	for _, dlURL := range candidates {
+		_ = os.Remove(partPath)
+		if err := m.downloadSingleMirror(dlURL, asset, partPath); err == nil {
+			_ = os.Remove(destPath)
+			return os.Rename(partPath, destPath)
+		} else {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+func (m *Manager) downloadSingleMirror(targetURL string, asset PackageAsset, partPath string) error {
+	resp, err := m.openDownloadStream(targetURL)
 	if err != nil {
 		return err
 	}
@@ -614,6 +769,10 @@ func (m *Manager) performBinaryDownload(asset PackageAsset, destPath string) err
 		_ = os.Remove(partPath)
 		return err
 	}
+	if written == 0 {
+		_ = os.Remove(partPath)
+		return errors.New("downloaded installer file is empty")
+	}
 
 	if expected := strings.ToLower(strings.TrimSpace(asset.SHA256)); expected != "" {
 		actual := hex.EncodeToString(hasher.Sum(nil))
@@ -623,8 +782,7 @@ func (m *Manager) performBinaryDownload(asset PackageAsset, destPath string) err
 		}
 	}
 
-	_ = os.Remove(destPath)
-	return os.Rename(partPath, destPath)
+	return nil
 }
 
 func (m *Manager) openDownloadStream(targetURL string) (*http.Response, error) {
@@ -632,7 +790,7 @@ func (m *Manager) openDownloadStream(targetURL string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "MASTERBRAIN-Updater/2.0")
+	req.Header.Set("User-Agent", "MASTERBRAIN-Updater/2.1")
 	resp, err := m.dlClient.Do(req)
 	if err != nil {
 		return nil, err

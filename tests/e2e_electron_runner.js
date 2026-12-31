@@ -1302,10 +1302,10 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
       }
     });
 
-    // TC-105: Proactive Auto-Update Modal Popup on Update Detection + Skip Version & Newer Build Re-Prompt
-    await step('TC-105', 'Proactive Auto-Update Popup on New Build Detection + Skip Version & Newer Build Re-Prompt', async () => {
+    // TC-105: Silent Background Auto-Update (No Premature Popup While Downloading -> Auto Popup Ready-to-Restart + Skip & Newer Build)
+    await step('TC-105', 'Silent Auto-Update: Quiet Background Download -> Proactive Ready-to-Restart Popup + Skip & Newer Build Re-Prompt', async () => {
       await evalInPage(`window.localStorage.removeItem('masterbrain:skippedUpdateKey')`);
-      const makeUpdatePayload = (ts) => ({
+      const makeUpdatePayload = (ts, dlState = 'ready', pct = 100) => ({
         localVersion: '2.0.0',
         localCommit: 'local00',
         localBuildTimestamp: 1700000000,
@@ -1315,11 +1315,15 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
         hasUpdate: true,
         reason: 'newer_build_timestamp',
         recommendedKey: 'mac-arm64',
-        downloadState: 'idle',
-        downloadedBytes: 0,
-        totalBytes: 0,
-        progressPct: 0,
-        verifiedSha256: false,
+        downloadState: dlState,
+        downloadedBuildKey: dlState === 'ready' ? `2.1.0@${ts}` : '',
+        downloadedBytes: dlState === 'ready' ? 98000000 : Math.round((98000000 * pct) / 100),
+        totalBytes: 98000000,
+        progressPct: pct,
+        verifiedSha256: dlState === 'ready',
+        silentAutoDownload: true,
+        silentDownloadActive: dlState === 'downloading',
+        readyToRestart: dlState === 'ready',
         preservedDir: '~/.jetlite',
         latestManifest: {
           app: 'MASTERBRAIN',
@@ -1329,7 +1333,7 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
           commit: 'newbuild1',
           portalUrl: 'https://evergreen-8b.vercel.app/masterbrain',
           preserveUserData: true,
-          notes: 'Proactive update test release',
+          notes: 'Silent background upgrade test release',
           packages: {
             'mac-arm64': {
               name: 'MASTERBRAIN-2.1.0-mac-arm64.zip',
@@ -1341,31 +1345,58 @@ async function run({ app, mainWindow, corePort, sessionToken, computePrivateMemo
         },
       });
 
-      // 1. Simulate background update check discovering a new build -> Update modal MUST pop up proactively!
-      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900000000))} }))`);
+      // 1. While silent download is in progress (downloading 48%) -> modal MUST NOT pop up prematurely!
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900000000, 'downloading', 48))} }))`);
+      await sleep(260);
+      const prematurePopups = await evalInPage(`document.querySelectorAll('[data-testid="update-center-modal"]').length`);
+      const dlPillText = await evalInPage(`document.querySelector('[data-testid="topbar-update-btn"]')?.innerText || ''`);
+      if (prematurePopups !== 0) {
+        throw new Error(`Expected ZERO popup while silent background download is still running, found ${prematurePopups}`);
+      }
+      if (!dlPillText.includes('静默下载') || !dlPillText.includes('48%')) {
+        throw new Error(`Expected topbar update pill to subtly show silent download progress (48%), got: ${dlPillText}`);
+      }
+
+      // 2. Once background download finishes & SHA-256 verifies (readyToRestart=true) -> Restart modal MUST proactively pop up!
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900000000, 'ready', 100))} }))`);
       await waitForSelector('[data-testid="update-center-modal"]', 5000);
+      await waitForSelector('[data-testid="update-ready-staged-banner"]', 4000);
+      await waitForSelector('[data-testid="update-apply-restart-btn"]', 4000);
       await waitForSelector('[data-testid="update-skip-version-btn"]', 4000);
       await waitForSelector('[data-testid="update-remind-later-btn"]', 4000);
 
-      // 2. Click "跳过此版本" -> modal closes and SAME build does not re-pop
+      const readyCopy = await evalInPage(`({
+        cta: document.querySelector('[data-testid="update-apply-restart-btn"]')?.innerText || '',
+        later: document.querySelector('[data-testid="update-remind-later-btn"]')?.innerText || '',
+        staged: document.querySelector('[data-testid="update-ready-staged-banner"]')?.innerText || '',
+      })`);
+      if (!readyCopy.cta.includes('重启') || !readyCopy.later.includes('稍后重启') || !readyCopy.staged.includes('SHA-256')) {
+        throw new Error(`Expected ready-to-restart modal copy with SHA-256 badge & restart CTA, got: ${JSON.stringify(readyCopy)}`);
+      }
+
+      // 3. Click "跳过此版本" -> modal closes and SAME build does not re-pop
       await evalInPage(`document.querySelector('[data-testid="update-skip-version-btn"]').click()`);
       await sleep(200);
       const closedAfterSkip = await evalInPage(`document.querySelectorAll('[data-testid="update-center-modal"]').length`);
       if (closedAfterSkip !== 0) {
         throw new Error(`Expected update modal closed after Skip This Version, found ${closedAfterSkip}`);
       }
-      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900000000))} }))`);
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900000000, 'ready', 100))} }))`);
       await sleep(250);
       const stayedQuiet = await evalInPage(`document.querySelectorAll('[data-testid="update-center-modal"]').length`);
       if (stayedQuiet !== 0) {
         throw new Error(`Expected skipped build to stay quiet without re-popping, found ${stayedQuiet}`);
       }
 
-      // 3. When an EVEN NEWER build timestamp arrives -> MUST proactively pop up again!
-      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900003600))} }))`);
+      // 4. When an EVEN NEWER build completes silent download -> MUST proactively pop up again!
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', { detail: ${JSON.stringify(makeUpdatePayload(1900003600, 'ready', 100))} }))`);
       await waitForSelector('[data-testid="update-center-modal"]', 5000);
       await evalInPage(`document.querySelector('[data-testid="update-remind-later-btn"]').click()`);
       await sleep(180);
+      const readyTopbar = await evalInPage(`document.querySelector('[data-testid="topbar-update-btn"]')?.innerText || ''`);
+      if (!readyTopbar.includes('重启升级')) {
+        throw new Error(`Expected topbar button to highlight ready-to-restart state after Remind Later, got: ${readyTopbar}`);
+      }
       await evalInPage(`window.localStorage.removeItem('masterbrain:skippedUpdateKey')`);
     });
 

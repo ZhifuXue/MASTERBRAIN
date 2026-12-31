@@ -537,10 +537,22 @@ export const App: React.FC = () => {
 
   const promptedUpdateKeyRef = useRef<string>('');
   const pendingUpdatePopupRef = useRef<string>('');
+  const silentDownloadRequestedKeyRef = useRef<string>('');
 
   const getUpdateBuildKey = (st: UpdateStatus | null | undefined): string => {
     if (!st?.hasUpdate || !st.latestManifest) return '';
     return `${st.latestManifest.version || ''}@${st.latestManifest.buildTimestamp || st.latestManifest.commit || ''}`;
+  };
+
+  const isUpdateReadyToRestart = (st: UpdateStatus | null | undefined): boolean =>
+    Boolean(st?.hasUpdate && st.downloadState === 'ready' && (st.readyToRestart || st.verifiedSha256));
+
+  const getSkippedUpdateKey = (): string => {
+    try {
+      return window.localStorage.getItem('masterbrain:skippedUpdateKey') || '';
+    } catch {
+      return '';
+    }
   };
 
   const handleDetectedUpdate = (st: UpdateStatus | null | undefined) => {
@@ -548,13 +560,32 @@ export const App: React.FC = () => {
     setUpdateStatus(st);
     const key = getUpdateBuildKey(st);
     if (!key) return;
-    let skipped = '';
-    try {
-      skipped = window.localStorage.getItem('masterbrain:skippedUpdateKey') || '';
-    } catch {}
-    if (key === skipped || key === promptedUpdateKeyRef.current) return;
+    const skipped = getSkippedUpdateKey();
+    if (key === skipped) return;
+
+    // Silent Upgrade Policy: NEVER interrupt the user while downloading or idle.
+    // Silently pull & SHA-256 verify the installer in the background first; ONLY pop up once ReadyToRestart!
+    if (!isUpdateReadyToRestart(st)) {
+      if (
+        st.downloadState === 'idle' &&
+        st.silentAutoDownload !== false &&
+        silentDownloadRequestedKeyRef.current !== key &&
+        st.latestManifest?.packages?.[st.recommendedKey]
+      ) {
+        silentDownloadRequestedKeyRef.current = key;
+        api<UpdateStatus>('/api/update/download', {
+          method: 'POST',
+          body: JSON.stringify({ packageKey: st.recommendedKey }),
+        })
+          .then((next) => setUpdateStatus(next))
+          .catch(() => {});
+      }
+      return;
+    }
+
+    if (key === promptedUpdateKeyRef.current) return;
     promptedUpdateKeyRef.current = key;
-    // If another modal is currently open, defer proactive popup until it closes so we never interrupt typing
+    // If another modal is currently open, defer restart popup until it closes so we never interrupt typing
     if (document.querySelector('.modal-backdrop')) {
       pendingUpdatePopupRef.current = key;
       return;
@@ -562,8 +593,8 @@ export const App: React.FC = () => {
     setShowUpdateModal(true);
   };
 
-  // Automatic 1-hour (3600s) background dual-comparison update check (pauses cleanly when hidden/asleep)
-  // Proactively pops up UpdateCenterModal whenever a newer version or newer build timestamp is detected!
+  // Automatic 1-hour (3600s) background dual-comparison silent update check (pauses cleanly when hidden/asleep).
+  // Downloads & verifies the installer silently in the background, then pops up UpdateCenterModal to prompt restart!
   useEffect(() => {
     let lastCheckedAt = 0;
     let inFlight = false;
@@ -575,7 +606,10 @@ export const App: React.FC = () => {
       try {
         const st = await api<UpdateStatus>('/api/update/check', {
           method: 'POST',
-          body: JSON.stringify({}),
+          body: JSON.stringify({
+            autoDownload: true,
+            skippedBuildKey: getSkippedUpdateKey(),
+          }),
         });
         lastCheckedAt = Date.now();
         handleDetectedUpdate(st);
@@ -605,6 +639,23 @@ export const App: React.FC = () => {
       window.removeEventListener('mb:update-detected', onExternalUpdate);
     };
   }, []);
+
+  // Quietly monitor silent background download progress until installer is SHA-256 verified & ready to restart
+  useEffect(() => {
+    if (!updateStatus?.hasUpdate || updateStatus.downloadState !== 'downloading') return;
+    let alive = true;
+    const poll = setInterval(async () => {
+      try {
+        const st = await api<UpdateStatus>('/api/update/status');
+        if (!alive) return;
+        handleDetectedUpdate(st);
+      } catch {}
+    }, 2200);
+    return () => {
+      alive = false;
+      clearInterval(poll);
+    };
+  }, [updateStatus?.hasUpdate, updateStatus?.downloadState]);
 
   // Flush any deferred proactive update modal as soon as all other modals close
   useEffect(() => {
@@ -3927,23 +3978,35 @@ export const App: React.FC = () => {
             )}
           </div>
 
-          {/* Unmistakable Dedicated Update Button — refined glass pill with live status */}
+          {/* Unmistakable Dedicated Update Button — refined glass pill with live silent-update status */}
           <button
             type="button"
             data-testid="topbar-update-btn"
             onClick={() => setShowUpdateModal(true)}
-            title="打开 MASTERBRAIN 检查更新与无感热升级中心（自动清理旧安装包，100% 保留配置与项目状态）"
+            title="打开 MASTERBRAIN 检查更新与静默无感热升级中心（后台自动拉取并校验，重启即生效，100% 保留配置与项目状态）"
             style={{
               height: 28,
               padding: '0 10px',
               borderRadius: 8,
-              border: updateStatus?.hasUpdate
-                ? '1px solid rgba(82, 211, 148, 0.55)'
-                : '1px solid var(--border-strong)',
-              background: updateStatus?.hasUpdate
-                ? 'linear-gradient(135deg, rgba(56, 184, 120, 0.24), rgba(66, 130, 246, 0.14))'
-                : 'var(--bg-panel)',
-              color: updateStatus?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)',
+              border: isUpdateReadyToRestart(updateStatus)
+                ? '1px solid rgba(82, 211, 148, 0.62)'
+                : updateStatus?.hasUpdate && updateStatus.downloadState === 'downloading'
+                  ? '1px solid rgba(75, 133, 247, 0.52)'
+                  : updateStatus?.hasUpdate
+                    ? '1px solid rgba(82, 211, 148, 0.55)'
+                    : '1px solid var(--border-strong)',
+              background: isUpdateReadyToRestart(updateStatus)
+                ? 'linear-gradient(135deg, rgba(56, 184, 120, 0.28), rgba(66, 130, 246, 0.16))'
+                : updateStatus?.hasUpdate && updateStatus.downloadState === 'downloading'
+                  ? 'linear-gradient(135deg, rgba(59, 124, 246, 0.22), rgba(79, 192, 207, 0.10))'
+                  : updateStatus?.hasUpdate
+                    ? 'linear-gradient(135deg, rgba(56, 184, 120, 0.24), rgba(66, 130, 246, 0.14))'
+                    : 'var(--bg-panel)',
+              color: updateStatus?.hasUpdate && updateStatus.downloadState === 'downloading'
+                ? 'var(--accent-text)'
+                : updateStatus?.hasUpdate
+                  ? 'var(--green-bright)'
+                  : 'var(--text-primary)',
               fontSize: 11.5,
               fontWeight: updateStatus?.hasUpdate ? 600 : 500,
               display: 'inline-flex',
@@ -3952,13 +4015,25 @@ export const App: React.FC = () => {
               cursor: 'pointer',
               whiteSpace: 'nowrap',
               flexShrink: 0,
-              boxShadow: updateStatus?.hasUpdate
-                ? '0 0 14px rgba(56, 184, 120, 0.22), inset 0 1px 0 rgba(255,255,255,0.1)'
-                : 'inset 0 1px 0 rgba(255,255,255,0.04)',
+              boxShadow: isUpdateReadyToRestart(updateStatus)
+                ? '0 0 16px rgba(56, 184, 120, 0.28), inset 0 1px 0 rgba(255,255,255,0.12)'
+                : updateStatus?.hasUpdate
+                  ? '0 0 12px rgba(56, 184, 120, 0.18), inset 0 1px 0 rgba(255,255,255,0.08)'
+                  : 'inset 0 1px 0 rgba(255,255,255,0.04)',
               transition: 'border-color 0.14s, background 0.14s, transform 0.1s',
             }}
           >
-            {updateStatus?.hasUpdate ? (
+            {isUpdateReadyToRestart(updateStatus) ? (
+              <>
+                <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--green-bright)', boxShadow: '0 0 8px var(--green-bright)', animation: 'pulseGlow 1.8s ease-in-out infinite' }} />
+                <span>发现新版本 · 重启升级</span>
+              </>
+            ) : updateStatus?.hasUpdate && updateStatus.downloadState === 'downloading' ? (
+              <>
+                <DownloadCloud size={12.5} color="var(--accent-text)" />
+                <span>发现新版本 · 静默下载 {updateStatus.progressPct || 1}%</span>
+              </>
+            ) : updateStatus?.hasUpdate ? (
               <>
                 <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--green-bright)', boxShadow: '0 0 8px var(--green-bright)', animation: 'pulseGlow 1.8s ease-in-out infinite' }} />
                 <span>发现新版本 · 立即更新</span>
@@ -6960,23 +7035,45 @@ export const App: React.FC = () => {
             data-testid="status-update-btn"
             style={{
               cursor: 'pointer',
-              ...(updateStatus?.hasUpdate
+              ...(isUpdateReadyToRestart(updateStatus)
                 ? {
                     color: 'var(--green-bright)',
                     background: 'var(--green-soft)',
-                    border: '1px solid rgba(63, 178, 115, 0.36)',
+                    border: '1px solid rgba(63, 178, 115, 0.44)',
                     padding: '1px 7px',
                     borderRadius: 999,
                     fontWeight: 700,
                   }
-                : {}),
+                : updateStatus?.hasUpdate && updateStatus.downloadState === 'downloading'
+                  ? {
+                      color: 'var(--accent-text)',
+                      background: 'var(--accent-soft)',
+                      border: '1px solid rgba(59, 124, 246, 0.36)',
+                      padding: '1px 7px',
+                      borderRadius: 999,
+                      fontWeight: 600,
+                    }
+                  : updateStatus?.hasUpdate
+                    ? {
+                        color: 'var(--green-bright)',
+                        background: 'var(--green-soft)',
+                        border: '1px solid rgba(63, 178, 115, 0.36)',
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        fontWeight: 700,
+                      }
+                    : {}),
             }}
             onClick={() => setShowUpdateModal(true)}
-            title={`MASTERBRAIN 无感热更新中心（每 1 小时自动比对版本号 + 构建时间戳，覆盖升级自动清理旧安装包并 100% 保留配置与打开项目状态）${updateStatus?.localCommit ? ` · Build ${updateStatus.localCommit}` : ''}`}
+            title={`MASTERBRAIN 静默无感热更新中心（每 1 小时后台自动巡检并拉取安装包，校验完成后弹窗提醒重启；覆盖升级自动清理旧安装包并 100% 保留配置与打开项目状态）${updateStatus?.localCommit ? ` · Build ${updateStatus.localCommit}` : ''}`}
           >
-            {updateStatus?.hasUpdate
-              ? '⬆ 发现新版本 · 点击更新'
-              : `v${updateStatus?.localVersion || __MASTERBRAIN_VERSION__}${updateStatus?.localCommit ? ` (${updateStatus.localCommit.slice(0, 7)})` : ''} · 检查更新`}
+            {isUpdateReadyToRestart(updateStatus)
+              ? '⬆ 新版本已就绪 · 点击重启'
+              : updateStatus?.hasUpdate && updateStatus.downloadState === 'downloading'
+                ? `⬇ 静默下载新版本 ${updateStatus.progressPct || 1}%`
+                : updateStatus?.hasUpdate
+                  ? '⬆ 发现新版本 · 点击更新'
+                  : `v${updateStatus?.localVersion || __MASTERBRAIN_VERSION__}${updateStatus?.localCommit ? ` (${updateStatus.localCommit.slice(0, 7)})` : ''} · 检查更新`}
           </span>
           <span
             className="mem-indicator"
