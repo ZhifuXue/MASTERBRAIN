@@ -18,6 +18,9 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"jetlite-core/internal/netproxy"
+	"jetlite-core/internal/sysproc"
 )
 
 type ProviderConfig struct {
@@ -791,7 +794,9 @@ func findCLIPath(cmdName string) string {
 func probeVersion(bin string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "--version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, bin, "--version")
+	sysproc.HideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return ""
 	}
@@ -1072,7 +1077,7 @@ func (m *Manager) TestProvider(ctx context.Context, cfg ProviderConfig) TestResu
 	isAnthropic := isAnthropicProvider(&cfg)
 	tCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	client := &http.Client{Timeout: 12 * time.Second}
+	client := netproxy.NewClient(12 * time.Second)
 	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 
 	setAuthHeaders := func(r *http.Request) {
@@ -1438,6 +1443,7 @@ func (m *Manager) StreamPrompt(w http.ResponseWriter, r *http.Request, req Promp
 		execArgs = append([]string{"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bin}, args...)
 	}
 	cmd := exec.CommandContext(ctx, execBin, execArgs...)
+	sysproc.HideWindow(cmd)
 	if req.Workspace != "" {
 		if st, err := os.Stat(req.Workspace); err == nil && st.IsDir() {
 			cmd.Dir = req.Workspace
@@ -1574,7 +1580,7 @@ func (m *Manager) streamAnthropic(ctx context.Context, prov *ProviderConfig, his
 		sysPrompt = systemPromptForAction("", workspaceRoot != "")
 	}
 
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := netproxy.NewClient(5 * time.Minute)
 	useTools := workspaceRoot != ""
 	toolsDef := workspaceToolDefinitionsAnthropic()
 
@@ -1801,7 +1807,7 @@ func (m *Manager) streamHTTP(ctx context.Context, prov *ProviderConfig, history 
 	messages = append(messages, map[string]interface{}{"role": "user", "content": fullPrompt})
 
 	endpoint := strings.TrimRight(prov.BaseURL, "/") + "/chat/completions"
-	client := &http.Client{Timeout: 5 * time.Minute}
+	client := netproxy.NewClient(5 * time.Minute)
 	useTools := workspaceRoot != "" && modelSupportsWorkspaceTools(prov)
 	toolsDef := workspaceToolDefinitionsOpenAI()
 

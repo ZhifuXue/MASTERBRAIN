@@ -74,7 +74,9 @@ func probeToolVersion(bin string, versionArgs ...string) string {
 		versionArgs = []string{"--version"}
 	}
 	cmdBin, cmdArgs := ResolveExecutable(bin, versionArgs)
-	out, err := exec.CommandContext(ctx, cmdBin, cmdArgs...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, cmdBin, cmdArgs...)
+	configureProcessGroup(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil && len(out) == 0 {
 		return ""
 	}

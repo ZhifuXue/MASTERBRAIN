@@ -90,6 +90,8 @@ if ! git diff --cached --quiet; then
   git commit -m "chore(release): v${APP_VERSION} release-manifest.json (buildTimestamp=$BUILD_TS)"
   git push origin main
 fi
+# Purge jsDelivr CDN edge cache immediately so China direct mirrors serve the brand-new manifest right away
+curl -fsSL --max-time 8 "https://purge.jsdelivr.net/gh/ZhifuXue/MASTERBRAIN@main/release-manifest.json" >/dev/null 2>&1 || true
 
 echo "==> [4/4] Syncing v${APP_VERSION} deliverables to dedicated Google Drive folder..."
 if [ -f "$HOME/.masterbrain-gdrive.env" ]; then
@@ -105,7 +107,14 @@ gdrive_sync_file() {
   while [ "$attempt" -le 8 ]; do
     if "$GDRIVE" mutate update "$id" "$file"; then
       if [ -n "$new_name" ]; then
-        "$GDRIVE" mutate rename "$id" "$new_name" || true
+        local r_attempt=1
+        while [ "$r_attempt" -le 5 ]; do
+          if "$GDRIVE" mutate rename "$id" "$new_name"; then
+            break
+          fi
+          sleep $((r_attempt * 8))
+          r_attempt=$((r_attempt + 1))
+        done
       fi
       return 0
     fi

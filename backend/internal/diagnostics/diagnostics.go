@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"jetlite-core/internal/sysproc"
 	"jetlite-core/internal/workspace"
 )
 
@@ -222,6 +223,7 @@ func checkPython(abs, rel, content string) []Diagnostic {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, bin, "check", "--output-format", "json", "--stdin-filename", abs, "-")
+		sysproc.HideWindow(cmd)
 		cmd.Stdin = strings.NewReader(content)
 		out, _ := cmd.Output()
 		var ruffItems []struct {
@@ -264,6 +266,7 @@ except SyntaxError as e:
     print(json.dumps([{"line": e.lineno or 1, "column": e.offset or 1, "message": f"SyntaxError: {e.msg}"}]))
 `
 		cmd := exec.CommandContext(ctx, bin, "-c", script)
+		sysproc.HideWindow(cmd)
 		cmd.Env = append(os.Environ(), "PYTHONUTF8=1", "PYTHONIOENCODING=utf-8")
 		cmd.Stdin = strings.NewReader(content)
 		out, err := cmd.Output()
@@ -307,6 +310,7 @@ func checkJava(abs, rel, content string) []Diagnostic {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "-proc:none", "-d", tmpDir, tmpFile)
+	sysproc.HideWindow(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	_ = cmd.Run()
@@ -343,6 +347,7 @@ func checkGo(abs, rel, wsRoot string) []Diagnostic {
 		cmd = exec.CommandContext(ctx, bin, "vet", ".")
 		cmd.Dir = filepath.Dir(abs)
 	}
+	sysproc.HideWindow(cmd)
 	out, _ := cmd.CombinedOutput()
 	base := filepath.Base(abs)
 	var diags []Diagnostic
@@ -378,6 +383,7 @@ func checkJS(abs, rel, content string) []Diagnostic {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--check", tmp.Name())
+	sysproc.HideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return []Diagnostic{}

@@ -50,13 +50,26 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
     onStatusChange?.(next);
   };
 
+  const resolveLiveProxyPayload = async () => {
+    try {
+      if (window.jetlite?.resolveProxy) {
+        const res = await window.jetlite.resolveProxy('https://evergreen-8b.vercel.app/masterbrain/manifest.json');
+        if (res && typeof res.resolved === 'boolean') {
+          return { proxyUrl: res.proxyUrl || '', proxyResolved: res.resolved };
+        }
+      }
+    } catch {}
+    return {};
+  };
+
   const handleCheckNow = async () => {
     setChecking(true);
     setFeedback('');
     try {
+      const proxyPayload = await resolveLiveProxyPayload();
       const res = await api<UpdateStatus>('/api/update/check', {
         method: 'POST',
-        body: JSON.stringify({ autoDownload: true }),
+        body: JSON.stringify({ autoDownload: true, ...proxyPayload }),
       });
       syncStatus(res);
     } catch (e: any) {
@@ -107,6 +120,7 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
   const portalUrl = status?.portalUrl || 'https://evergreen-8b.vercel.app/masterbrain';
   const isReadyToRestart = Boolean(status?.hasUpdate && status?.downloadState === 'ready' && (status?.readyToRestart || status?.verifiedSha256));
   const isDownloading = status?.downloadState === 'downloading';
+  const hasCheckError = Boolean(status?.checkError && !latest);
 
   const openPortal = () => {
     if (window.jetlite?.openExternal) {
@@ -122,9 +136,10 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
       if (onBeforeApplyFlush) {
         await onBeforeApplyFlush();
       }
+      const proxyPayload = await resolveLiveProxyPayload();
       const st = await api<UpdateStatus>('/api/update/download', {
         method: 'POST',
-        body: JSON.stringify({ packageKey: recKey }),
+        body: JSON.stringify({ packageKey: recKey, ...proxyPayload }),
       });
       syncStatus(st);
     } catch (e: any) {
@@ -139,15 +154,20 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
       if (onBeforeApplyFlush) {
         await onBeforeApplyFlush();
       }
+      const useHostLauncher = Boolean(window.jetlite?.quitForUpdate);
       const res = await api<UpdateApplyResult>('/api/update/apply', {
         method: 'POST',
-        body: JSON.stringify({ dryRun: false }),
+        body: JSON.stringify({ dryRun: false, launchByHost: useHostLauncher }),
       });
       setFeedback(res.message);
       if (res.relaunching && window.jetlite?.quitForUpdate) {
         setTimeout(() => {
-          window.jetlite?.quitForUpdate?.();
-        }, 450);
+          window.jetlite?.quitForUpdate?.({
+            scriptPath: res.scriptPath,
+            launchByHost: Boolean(res.launchByHost),
+            strategy: res.strategy,
+          });
+        }, 300);
       }
     } catch (e: any) {
       setFeedback(`应用更新失败: ${e?.message || e}`);
@@ -160,11 +180,13 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
     ? `新版本 v${latest?.version || ''} 安装包已就绪，重启后立即生效`
     : isDownloading && status?.hasUpdate
       ? `正在后台静默拉取新版本 v${latest?.version || ''}...`
-      : status?.reason === 'new_version'
-        ? '发现新版本（版本号升级）'
-        : status?.reason === 'newer_build_timestamp'
-          ? '发现全新构建包（同版本号 · 构建时间戳更新）'
-          : '当前已是最新构建版本';
+      : hasCheckError
+        ? '检查更新失败（无法连接更新源）'
+        : status?.reason === 'new_version'
+          ? '发现新版本（版本号升级）'
+          : status?.reason === 'newer_build_timestamp'
+            ? '发现全新构建包（同版本号 · 构建时间戳更新）'
+            : '当前已是最新构建版本';
 
   const pollMins = Math.max(1, Math.round((status?.pollIntervalSeconds || 600) / 60));
   const pollLabel = pollMins >= 60 ? `每 ${Math.round(pollMins / 60)} 小时自动静默巡检` : `每 ${pollMins} 分钟自动静默巡检`;
@@ -173,7 +195,9 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
     ? '静默下载已完成 · 重启即可生效'
     : isDownloading
       ? '后台静默拉取中'
-      : pollLabel;
+      : hasCheckError
+        ? '更新源连接受限'
+        : pollLabel;
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -206,11 +230,22 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
           {/* Status Banner */}
           <div
             data-testid="update-reason-badge"
+            data-status={hasCheckError ? 'error' : status?.hasUpdate ? 'available' : 'up_to_date'}
             style={{
               padding: '10px 12px',
               borderRadius: 8,
-              border: `1px solid ${status?.hasUpdate ? 'rgba(63, 178, 115, 0.42)' : 'var(--border-strong)'}`,
-              background: status?.hasUpdate ? 'var(--green-soft)' : 'var(--bg-panel-alt)',
+              border: `1px solid ${
+                hasCheckError
+                  ? 'rgba(247, 201, 72, 0.42)'
+                  : status?.hasUpdate
+                    ? 'rgba(63, 178, 115, 0.42)'
+                    : 'var(--border-strong)'
+              }`,
+              background: hasCheckError
+                ? 'rgba(247, 201, 72, 0.08)'
+                : status?.hasUpdate
+                  ? 'var(--green-soft)'
+                  : 'var(--bg-panel-alt)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -218,13 +253,25 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-              {status?.hasUpdate ? (
+              {hasCheckError ? (
+                <AlertTriangle size={16} color="var(--yellow)" />
+              ) : status?.hasUpdate ? (
                 <Sparkles size={16} color="var(--green-bright)" />
               ) : (
                 <CheckCircle2 size={16} color="var(--accent-text)" />
               )}
               <div>
-                <div style={{ fontWeight: 600, fontSize: 12.5, color: status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)' }}>
+                <div
+                  style={{
+                    fontWeight: 600,
+                    fontSize: 12.5,
+                    color: hasCheckError
+                      ? 'var(--yellow)'
+                      : status?.hasUpdate
+                        ? 'var(--green-bright)'
+                        : 'var(--text-primary)',
+                  }}
+                >
                   {reasonLabel}
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 1 }}>
@@ -232,7 +279,9 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
                     ? '安装包已在后台静默拉取并通过 SHA-256 校验 · 重启后自动覆盖并恢复所有项目与标签页'
                     : isDownloading
                       ? '可放心关闭窗口继续编码，安装包下载并校验完成后将自动弹窗提醒您重启'
-                      : `版本号与构建时间戳双重比对${status?.lastCheckedAt ? ` · 上次 ${fmtTs(undefined, status.lastCheckedAt)}` : ''}`}
+                      : hasCheckError
+                        ? '已自动尝试多线路镜像（Vercel + jsDelivr + GitHub）；若网络受限，可检查系统代理后重试或打开下方官方下载门户'
+                        : `版本号与构建时间戳双重比对${status?.lastCheckedAt ? ` · 上次 ${fmtTs(undefined, status.lastCheckedAt)}` : ''}`}
                 </div>
               </div>
             </div>
@@ -265,13 +314,28 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
 
             <div style={{ padding: '10px 12px', borderRadius: 8, background: 'var(--bg-panel-alt)', border: '1px solid var(--border-strong)' }}>
               <div style={{ fontSize: 10.5, color: 'var(--accent-text)' }}>最新版本</div>
-              <div className="mono" style={{ fontSize: 15, fontWeight: 600, marginTop: 3, color: status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)' }}>
-                {latest ? `v${latest.version}` : checking ? '同步中...' : `v${status?.localVersion || __MASTERBRAIN_VERSION__}`}
+              <div
+                data-testid="update-latest-version-val"
+                className="mono"
+                style={{
+                  fontSize: 15,
+                  fontWeight: 600,
+                  marginTop: 3,
+                  color: hasCheckError ? 'var(--yellow)' : status?.hasUpdate ? 'var(--green-bright)' : 'var(--text-primary)',
+                }}
+              >
+                {latest
+                  ? `v${latest.version}`
+                  : checking
+                    ? '同步中...'
+                    : hasCheckError
+                      ? '暂未获取'
+                      : `v${status?.localVersion || __MASTERBRAIN_VERSION__}`}
                 {latest?.commit ? <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>({latest.commit.slice(0, 7)})</span> : null}
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-secondary)', marginTop: 3, display: 'flex', alignItems: 'center', gap: 5 }}>
                 <Clock size={11} />
-                <span>{latest ? fmtTs(latest.buildTimestamp, latest.buildTimeISO) : '待获取'}</span>
+                <span>{latest ? fmtTs(latest.buildTimestamp, latest.buildTimeISO) : hasCheckError ? '网络连接受限' : '待获取'}</span>
               </div>
             </div>
           </div>
@@ -353,8 +417,23 @@ export const UpdateCenterModal: React.FC<UpdateCenterModalProps> = ({
           )}
 
           {(status?.checkError || status?.downloadError || feedback) && (
-            <div style={{ padding: '8px 12px', borderRadius: 8, background: 'rgba(247, 201, 72, 0.08)', border: '1px solid rgba(247, 201, 72, 0.28)', fontSize: 11.5, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
-              <AlertTriangle size={13} color="var(--yellow)" style={{ flexShrink: 0 }} />
+            <div
+              data-testid="update-error-detail"
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                background: 'rgba(247, 201, 72, 0.08)',
+                border: '1px solid rgba(247, 201, 72, 0.28)',
+                fontSize: 11.5,
+                color: 'var(--text-primary)',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 8,
+                wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
+              }}
+            >
+              <AlertTriangle size={13} color="var(--yellow)" style={{ flexShrink: 0, marginTop: 2 }} />
               <span>{feedback || status?.downloadError || status?.checkError}</span>
             </div>
           )}

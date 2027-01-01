@@ -89,16 +89,17 @@ func resolveWindowsShellCommand(initCmd string) string {
 
 	isCmd := strings.HasSuffix(strings.ToLower(shell), "cmd.exe")
 	quotedShell := syscall.EscapeArg(shell)
+	psUtf8 := "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; [Console]::InputEncoding=[System.Text.Encoding]::UTF8; chcp 65001 > $null"
 	if strings.TrimSpace(initCmd) != "" {
 		if isCmd {
 			return quotedShell + ` /K "chcp 65001 >nul && ` + initCmd + `"`
 		}
-		return quotedShell + " -NoLogo -NoExit -Command " + syscall.EscapeArg(initCmd)
+		return quotedShell + " -NoLogo -NoExit -Command " + syscall.EscapeArg(psUtf8+"; "+initCmd)
 	}
 	if isCmd {
 		return quotedShell + " /K chcp 65001 >nul"
 	}
-	return quotedShell + " -NoLogo"
+	return quotedShell + " -NoLogo -NoExit -Command " + syscall.EscapeArg(psUtf8)
 }
 
 func startConPTY(cmdLine, cwd string, env []string, cols, rows uint16) (
@@ -311,6 +312,7 @@ func serveWindowsPipeFallback(ws *websocket.Conn, workDir, initCmd string, env [
 	}
 
 	cmd := exec.Command(shell, args...)
+	configureProcessGroup(cmd)
 	cmd.Dir = workDir
 	cmd.Env = env
 
@@ -330,9 +332,7 @@ func serveWindowsPipeFallback(ws *websocket.Conn, workDir, initCmd string, env [
 		return err
 	}
 	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		killProcessTree(cmd)
 		_ = cmd.Wait()
 	}()
 

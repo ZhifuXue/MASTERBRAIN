@@ -573,12 +573,20 @@ export const App: React.FC = () => {
         st.latestManifest?.packages?.[st.recommendedKey]
       ) {
         silentDownloadRequestedKeyRef.current = key;
-        api<UpdateStatus>('/api/update/download', {
-          method: 'POST',
-          body: JSON.stringify({ packageKey: st.recommendedKey }),
-        })
-          .then((next) => setUpdateStatus(next))
-          .catch(() => {});
+        (async () => {
+          let proxyPayload: Record<string, any> = {};
+          try {
+            const p = await window.jetlite?.resolveProxy?.('https://evergreen-8b.vercel.app/masterbrain/manifest.json');
+            if (p && typeof p.resolved === 'boolean') {
+              proxyPayload = { proxyUrl: p.proxyUrl || '', proxyResolved: p.resolved };
+            }
+          } catch {}
+          const next = await api<UpdateStatus>('/api/update/download', {
+            method: 'POST',
+            body: JSON.stringify({ packageKey: st.recommendedKey, ...proxyPayload }),
+          });
+          setUpdateStatus(next);
+        })().catch(() => {});
       }
       return;
     }
@@ -609,11 +617,19 @@ export const App: React.FC = () => {
       if (!force && lastCheckedAt > 0 && Date.now() - lastCheckedAt < effectiveGap) return;
       inFlight = true;
       try {
+        let proxyPayload: Record<string, any> = {};
+        try {
+          const p = await window.jetlite?.resolveProxy?.('https://evergreen-8b.vercel.app/masterbrain/manifest.json');
+          if (p && typeof p.resolved === 'boolean') {
+            proxyPayload = { proxyUrl: p.proxyUrl || '', proxyResolved: p.resolved };
+          }
+        } catch {}
         const st = await api<UpdateStatus>('/api/update/check', {
           method: 'POST',
           body: JSON.stringify({
             autoDownload: true,
             skippedBuildKey: getSkippedUpdateKey(),
+            ...proxyPayload,
           }),
         });
         lastCheckedAt = Date.now();

@@ -10,7 +10,8 @@ export interface JetLiteDesktopBridge {
   injectToPersistentWebSession?: (url: string, text: string, autoSend?: boolean) => Promise<{ ok: boolean; injected: boolean; sent: boolean }>;
   getMemoryInfo: () => Promise<{ electronMB: number; privateMB?: number; rendererHeapMB?: number }>;
   trimMemory?: () => Promise<{ electronMB: number }>;
-  quitForUpdate?: () => Promise<{ ok: boolean }>;
+  resolveProxy?: (url?: string) => Promise<{ proxyUrl: string; resolved: boolean }>;
+  quitForUpdate?: (opts?: { scriptPath?: string; launchByHost?: boolean; strategy?: string }) => Promise<{ ok: boolean }>;
   setNativeTheme?: (opts: { dark: boolean; bgColor: string; symbolColor: string }) => Promise<void>;
   windowControl?: (action: 'minimize' | 'maximize' | 'fullscreen' | 'close') => Promise<void>;
   reloadWindow?: () => Promise<{ ok: boolean; action?: string }>;

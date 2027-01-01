@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jetlite-core/internal/sysproc"
 )
 
 // ==================== LOCAL HISTORY (INTELLIJ SIGNATURE FEATURE) ====================
@@ -272,6 +274,7 @@ func FormatCode(language, content string) (string, string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin)
+			sysproc.HideWindow(cmd)
 			cmd.Stdin = strings.NewReader(content)
 			var out, stderr bytes.Buffer
 			cmd.Stdout = &out
@@ -294,6 +297,7 @@ func FormatCode(language, content string) (string, string, error) {
 			if bin, err := exec.LookPath(tool.bin); err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				cmd := exec.CommandContext(ctx, bin, tool.args...)
+				sysproc.HideWindow(cmd)
 				cmd.Stdin = strings.NewReader(content)
 				var out, stderr bytes.Buffer
 				cmd.Stdout = &out
@@ -311,6 +315,7 @@ func FormatCode(language, content string) (string, string, error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin)
+			sysproc.HideWindow(cmd)
 			cmd.Stdin = strings.NewReader(content)
 			var out bytes.Buffer
 			cmd.Stdout = &out
@@ -330,6 +335,7 @@ func FormatCode(language, content string) (string, string, error) {
 			if bin, err := exec.LookPath("prettier"); err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				cmd := exec.CommandContext(ctx, bin, "--parser", parser)
+				sysproc.HideWindow(cmd)
 				cmd.Stdin = strings.NewReader(content)
 				var out bytes.Buffer
 				cmd.Stdout = &out
@@ -349,6 +355,7 @@ func FormatCode(language, content string) (string, string, error) {
 			if bin, err := exec.LookPath("clang-format"); err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				cmd := exec.CommandContext(ctx, bin)
+				sysproc.HideWindow(cmd)
 				cmd.Stdin = strings.NewReader(content)
 				var out bytes.Buffer
 				cmd.Stdout = &out

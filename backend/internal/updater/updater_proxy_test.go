@@ -4,8 +4,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"jetlite-core/internal/netproxy"
 )
 
 func TestParseOSSystemProxies(t *testing.T) {
@@ -107,6 +110,99 @@ func TestParallelCheckNowDoesNotStallOnBlockedMirror(t *testing.T) {
 		t.Fatalf("expected detected update v9.8.7, got %+v", st)
 	}
 	if elapsed > 3500*time.Millisecond {
-		t.Fatalf("expected parallel CheckNow to cancel blocked mirror within ~1.5s grace window, took %v", elapsed)
+		t.Fatalf("expected parallel CheckNow to cancel blocked mirror within grace window, took %v", elapsed)
 	}
 }
+
+func TestDefaultManifestURLsIncludeChinaCDNMirrors(t *testing.T) {
+	joined := strings.Join(DefaultManifestURLs, "\n")
+	for _, want := range []string{
+		"evergreen-8b.vercel.app/masterbrain/manifest.json",
+		"fastly.jsdelivr.net/gh/ZhifuXue/MASTERBRAIN@main/release-manifest.json",
+		"cdn.jsdelivr.net/gh/ZhifuXue/MASTERBRAIN@main/release-manifest.json",
+		"gcore.jsdelivr.net/gh/ZhifuXue/MASTERBRAIN@main/release-manifest.json",
+		"raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("expected DefaultManifestURLs to include %q, got %v", want, DefaultManifestURLs)
+		}
+	}
+}
+
+func TestWindowsUpdateScriptGeneration(t *testing.T) {
+	// 1. NSIS Setup .exe with Chinese Windows username & space-containing custom install dir
+	nsisScript := buildWindowsUpdateScript(
+		`C:\Users\张伟\.jetlite\updates\MASTERBRAIN-Setup-2.1.8-win-x64.exe`,
+		`C:\Users\张伟\.jetlite\updates`,
+		`D:\My Dev Tools\MASTERBRAIN`,
+	)
+	for _, must := range []string{
+		"@echo off\r\n",
+		"chcp 65001 > nul\r\n",
+		"setlocal EnableExtensions\r\n",
+		`tasklist /FI "IMAGENAME eq MASTERBRAIN.exe"`,
+		`tasklist /FI "IMAGENAME eq jetlite-core.exe"`,
+		`start /wait "" "%MB_DL%" /S /D=D:\My Dev Tools\MASTERBRAIN` + "\r\n",
+		`del /f /q "%MB_DL%"`,
+		`(goto) 2>nul & del /f /q "%~f0"`,
+	} {
+		if !strings.Contains(nsisScript, must) {
+			t.Fatalf("Windows NSIS update script missing %q:\n%s", must, nsisScript)
+		}
+	}
+
+	// 2. Portable ZIP update strategy uses PowerShell Expand-Archive + xcopy into running install dir
+	zipScript := buildWindowsUpdateScript(
+		`C:\Users\张伟\.jetlite\updates\MASTERBRAIN-2.1.8-win-x64.zip`,
+		`C:\Users\张伟\.jetlite\updates`,
+		`E:\Portable\MASTERBRAIN`,
+	)
+	for _, must := range []string{
+		"chcp 65001 > nul",
+		"Expand-Archive -LiteralPath $env:MB_DL -DestinationPath $env:MB_STAGE -Force",
+		`xcopy "%MB_STAGE%\*" "%MB_INSTALL%\" /E /I /H /Y`,
+		`start "" "%MB_INSTALL%\MASTERBRAIN.exe"`,
+	} {
+		if !strings.Contains(zipScript, must) {
+			t.Fatalf("Windows Portable ZIP update script missing %q:\n%s", must, zipScript)
+		}
+	}
+
+	// 3. Unsafe install dir containing shell metacharacters MUST NOT inject unquoted /D=
+	unsafeScript := buildWindowsUpdateScript(
+		`C:\Users\dev\.jetlite\updates\MASTERBRAIN-Setup-2.1.8-win-x64.exe`,
+		`C:\Users\dev\.jetlite\updates`,
+		`C:\Bad&Inject\MASTERBRAIN`,
+	)
+	if strings.Contains(unsafeScript, "/D=") {
+		t.Fatalf("expected unsafe installDir to omit unquoted /D=, got:\n%s", unsafeScript)
+	}
+}
+
+func TestDriveConfirmParserAndRuntimeProxyToggle(t *testing.T) {
+	html := `<form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+		<input type="hidden" value="abc-uuid-123" name="uuid">
+		<input type="hidden" name="id" value="FILE_ID_999">
+		<input type="hidden" name="export" value="download">
+		<input type="hidden" name="confirm" value="t">
+	</form>`
+	got := parseDriveConfirmURL(html, "")
+	if !strings.Contains(got, "id=FILE_ID_999") || !strings.Contains(got, "uuid=abc-uuid-123") || !strings.Contains(got, "confirm=t") {
+		t.Fatalf("unexpected parsed Drive confirm URL: %q", got)
+	}
+
+	defer netproxy.ResetRuntimeProxy()
+	eff := netproxy.SetRuntimeProxy("PROXY 127.0.0.1:7890; DIRECT", true)
+	if eff != "http://127.0.0.1:7890" || netproxy.CurrentRuntimeProxy() != "http://127.0.0.1:7890" {
+		t.Fatalf("expected runtime proxy http://127.0.0.1:7890, got eff=%q cur=%q", eff, netproxy.CurrentRuntimeProxy())
+	}
+	if !netproxy.HasActiveProxy() {
+		t.Fatalf("expected HasActiveProxy() == true when runtime proxy is set")
+	}
+	// Turning VPN OFF (explicit DIRECT) clears stale proxy immediately without restart
+	cleared := netproxy.SetRuntimeProxy("", true)
+	if cleared != "" || netproxy.CurrentRuntimeProxy() != "" {
+		t.Fatalf("expected runtime proxy cleared to direct, got cleared=%q cur=%q", cleared, netproxy.CurrentRuntimeProxy())
+	}
+}
+

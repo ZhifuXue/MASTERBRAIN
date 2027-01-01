@@ -3487,6 +3487,98 @@ try {
 			t.Fatalf("expected superseded v2.9.0 installer %s to be auto-deleted (zero disk garbage)", ready1.DownloadedPath)
 		}
 	})
+
+	t.Run("TC259_LiveSystemProxySyncAndHostManagedUpdateApply", func(t *testing.T) {
+		// 1. Live OS/PAC proxy toggle via /api/system/proxy (simulates turning Clash/v2rayN ON then OFF without restart)
+		var setResp map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/system/proxy", map[string]any{
+			"proxyUrl": "PROXY 127.0.0.1:7890; DIRECT",
+			"resolved": true,
+		}, tok), &setResp)
+		if setResp["proxyUrl"] != "http://127.0.0.1:7890" || setResp["active"] != true {
+			t.Fatalf("expected /api/system/proxy to activate http://127.0.0.1:7890, got %+v", setResp)
+		}
+
+		// Clear back to explicit DIRECT
+		var clearResp map[string]any
+		mustDecodeJSON(t, reqJSON(t, h, http.MethodPost, "/api/system/proxy", map[string]any{
+			"proxyUrl": "",
+			"resolved": true,
+		}, tok), &clearResp)
+		if clearResp["proxyUrl"] != "" {
+			t.Fatalf("expected /api/system/proxy explicit DIRECT to clear proxyUrl, got %+v", clearResp)
+		}
+
+		// 2. Verify /api/update/check accepts proxyUrl + proxyResolved and gracefully degrades on unreachable URL with structured checkError
+		var errSt map[string]any
+		rr := reqJSON(t, h, http.MethodPost, "/api/update/check", map[string]any{
+			"manifestUrl":   "http://127.0.0.1:1/unreachable-manifest.json",
+			"autoDownload":  false,
+			"proxyUrl":      "",
+			"proxyResolved": true,
+		}, tok)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected graceful HTTP 200 on unreachable update check, got %d: %s", rr.Code, rr.Body.String())
+		}
+		mustDecodeJSON(t, rr, &errSt)
+		if strings.TrimSpace(fmt.Sprintf("%v", errSt["checkError"])) == "" {
+			t.Fatalf("expected non-empty checkError on unreachable manifest, got %+v", errSt)
+		}
+
+		// 3. Verify /api/update/apply honors launchByHost flag (prevents Windows taskkill /T killing updater script)
+		cfgDir := t.TempDir()
+		t.Setenv("MASTERBRAIN_CONFIG_DIR", cfgDir)
+		wsDir := t.TempDir()
+		sLocal := server.New(wsDir, tok, "")
+		defer sLocal.Updater.Stop()
+		hLocal := sLocal.Handler()
+
+		payload := []byte("MASTERBRAIN-TC259-HOST-LAUNCH-PACKAGE")
+		sum := sha256.Sum256(payload)
+		shaHex := hex.EncodeToString(sum[:])
+		var mockSrv *httptest.Server
+		mockSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/pkg.bin" {
+				_, _ = w.Write(payload)
+				return
+			}
+			recKey := sLocal.Updater.Status().RecommendedKey
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"app":              "MASTERBRAIN",
+				"version":          "3.1.0",
+				"buildTimestamp":   1900099999,
+				"portalUrl":        "https://evergreen-8b.vercel.app/masterbrain",
+				"preserveUserData": true,
+				"packages": map[string]any{
+					recKey: map[string]any{
+						"name":      "MASTERBRAIN-3.1.0-test.bin",
+						"url":       mockSrv.URL + "/pkg.bin",
+						"sizeBytes": len(payload),
+						"sha256":    shaHex,
+					},
+				},
+			})
+		}))
+		defer mockSrv.Close()
+
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/update/check", map[string]any{
+			"manifestUrl":  mockSrv.URL + "/manifest.json",
+			"autoDownload": false,
+		}, tok), &map[string]any{})
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/update/download", map[string]any{
+			"sync": true,
+		}, tok), &map[string]any{})
+
+		var applyResp map[string]any
+		mustDecodeJSON(t, reqJSON(t, hLocal, http.MethodPost, "/api/update/apply", map[string]any{
+			"dryRun":       true,
+			"launchByHost": true,
+		}, tok), &applyResp)
+		if applyResp["ok"] != true || applyResp["preservedDir"] != cfgDir {
+			t.Fatalf("expected /api/update/apply with launchByHost=true to succeed and preserve %s, got %+v", cfgDir, applyResp)
+		}
+	})
 }
+
 
 

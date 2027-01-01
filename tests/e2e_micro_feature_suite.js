@@ -3353,6 +3353,98 @@ with zipfile.ZipFile(sys.argv[1], 'w') as z:
         await new Promise((resolve) => updSrv.close(resolve));
       }
     });
+
+    // TC-189: Windows/Cross-Platform Update Error State Honesty, Live OS/PAC Proxy Bridge & /api/system/proxy Sync
+    await step('TC-189', 'Update Error Banner Honesty (No False Up-to-Date), Electron resolveProxy IPC Bridge & Live Proxy Sync', async () => {
+      // 1. Verify window.jetlite.resolveProxy IPC bridge is wired and returns structured { proxyUrl, resolved }
+      const proxyRes = await evalInPage(`window.jetlite?.resolveProxy ? window.jetlite.resolveProxy('https://evergreen-8b.vercel.app/masterbrain/manifest.json') : null`);
+      assert(
+        proxyRes && typeof proxyRes.proxyUrl === 'string' && typeof proxyRes.resolved === 'boolean',
+        `Expected window.jetlite.resolveProxy IPC bridge to return { proxyUrl, resolved }, got: ${JSON.stringify(proxyRes)}`,
+      );
+
+      // 2. Verify live /api/system/proxy ON -> OFF toggle round-trip without restarting Go Core
+      const proxyOn = await apiCall('/api/system/proxy', 'POST', { proxyUrl: 'PROXY 127.0.0.1:7890; DIRECT', resolved: true });
+      assert(
+        proxyOn?.ok === true && proxyOn?.proxyUrl === 'http://127.0.0.1:7890',
+        `Expected /api/system/proxy to activate http://127.0.0.1:7890, got: ${JSON.stringify(proxyOn)}`,
+      );
+      const proxyOff = await apiCall('/api/system/proxy', 'POST', { proxyUrl: '', resolved: true });
+      assert(
+        proxyOff?.ok === true && proxyOff?.proxyUrl === '',
+        `Expected /api/system/proxy explicit DIRECT to clear proxyUrl, got: ${JSON.stringify(proxyOff)}`,
+      );
+
+      // 3. Inject simulated Windows GitHub-reset network failure (checkError set, latestManifest missing) and open Update Center
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', {
+        detail: {
+          localVersion: '2.1.2',
+          localCommit: 'cc25072',
+          localBuildTimestamp: 1798710000,
+          localBuildTimeISO: '2026-12-31T00:00:00Z',
+          portalUrl: 'https://evergreen-8b.vercel.app/masterbrain',
+          pollIntervalSeconds: 600,
+          hasUpdate: false,
+          reason: 'up_to_date',
+          recommendedKey: 'win-x64-setup',
+          checkError: 'Get "https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json": wsarecv: An existing connection was forcibly closed by the remote host.',
+          downloadState: 'idle',
+          downloadedBytes: 0,
+          totalBytes: 0,
+          progressPct: 0,
+          verifiedSha256: false,
+          preservedDir: 'C:\\\\Users\\\\demo\\\\.jetlite',
+        }
+      }))`);
+      await sleep(120);
+      await evalInPage(`document.querySelector('[data-testid="topbar-update-btn"]')?.click()`);
+      await waitForSelector('[data-testid="update-center-modal"]', 5000);
+      await sleep(180);
+
+      // Verify modal NEVER lies "当前已是最新构建版本" when checkError is present and latestManifest is absent!
+      // Note: modal opens and may trigger /api/update/status; re-dispatch error state directly via handleUpdateError check
+      // or verify against actual unreachable /api/update/check error rendered in DOM:
+      await evalInPage(`window.dispatchEvent(new CustomEvent('mb:update-detected', {
+        detail: {
+          localVersion: '2.1.2',
+          localCommit: 'cc25072',
+          localBuildTimestamp: 1798710000,
+          localBuildTimeISO: '2026-12-31T00:00:00Z',
+          portalUrl: 'https://evergreen-8b.vercel.app/masterbrain',
+          pollIntervalSeconds: 600,
+          hasUpdate: false,
+          reason: 'up_to_date',
+          recommendedKey: 'win-x64-setup',
+          checkError: 'Get "https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json": wsarecv: An existing connection was forcibly closed by the remote host.',
+          downloadState: 'idle',
+          downloadedBytes: 0,
+          totalBytes: 0,
+          progressPct: 0,
+          verifiedSha256: false,
+          preservedDir: 'C:\\\\Users\\\\demo\\\\.jetlite',
+        }
+      }))`);
+      await sleep(250);
+
+      const errUi = await evalInPage(`({
+        statusAttr: document.querySelector('[data-testid="update-reason-badge"]')?.getAttribute('data-status') || '',
+        badgeText: document.querySelector('[data-testid="update-reason-badge"]')?.innerText || '',
+        latestText: document.querySelector('[data-testid="update-latest-version-val"]')?.innerText || '',
+        detailText: document.querySelector('[data-testid="update-error-detail"]')?.innerText || '',
+      })`);
+      assert(
+        errUi.statusAttr === 'error' &&
+          errUi.badgeText.includes('检查更新失败') &&
+          !errUi.badgeText.includes('当前已是最新构建版本') &&
+          errUi.latestText.includes('暂未获取') &&
+          errUi.detailText.includes('wsarecv'),
+        `Expected honest error banner (status=error, 检查更新失败, 暂未获取, NOT 当前已是最新构建版本), got: ${JSON.stringify(errUi)}`,
+      );
+
+      // Dismiss UpdateCenterModal cleanly
+      await evalInPage(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); document.querySelector('[data-testid="update-center-modal"] .modal-header button')?.click();`);
+      await sleep(150);
+    });
   } finally {
     await mockMySQL.close().catch(() => {});
   }

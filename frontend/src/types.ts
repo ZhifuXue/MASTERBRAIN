@@ -612,6 +612,7 @@ export interface UpdateApplyResult {
   ok: boolean;
   dryRun: boolean;
   relaunching: boolean;
+  launchByHost?: boolean;
   strategy: string;
   installer: string;
   scriptPath?: string;

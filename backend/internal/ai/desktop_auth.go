@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"jetlite-core/internal/sysproc"
 )
 
 // DesktopAppDetection represents a locally installed AI Desktop app, CLI session, or local AI gateway.
@@ -775,7 +777,9 @@ func (m *Manager) LaunchDesktopApp(appID, workspacePath string) (string, error) 
 			return "", err
 		}
 	case "windows":
-		if err := exec.Command("cmd.exe", "/C", "start", "", target.DesktopAppPath).Start(); err != nil {
+		cmd := exec.Command("cmd.exe", "/C", "start", "", target.DesktopAppPath)
+		sysproc.HideWindow(cmd)
+		if err := cmd.Start(); err != nil {
 			return "", err
 		}
 	default:

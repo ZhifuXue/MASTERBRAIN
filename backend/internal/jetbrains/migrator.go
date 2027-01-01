@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jetlite-core/internal/netproxy"
 )
 
 // ==================== DISCOVERED LOCAL IDE INSTALLATIONS ====================
@@ -1616,7 +1618,7 @@ func (m *Manager) SearchMarketplace(ctx context.Context, query, source string) [
 		query = "theme"
 	}
 	source = strings.ToLower(strings.TrimSpace(source))
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := netproxy.NewClient(10 * time.Second)
 	var mu sync.Mutex
 	var out []MarketplaceItem
 	var wg sync.WaitGroup
@@ -1740,7 +1742,7 @@ func (m *Manager) InstallFromMarketplace(ctx context.Context, item MarketplaceIt
 	if item.DownloadURL == "" || (!strings.HasPrefix(item.DownloadURL, "https://") && !strings.HasPrefix(item.DownloadURL, "http://")) {
 		return nil, errors.New("invalid marketplace download URL")
 	}
-	client := &http.Client{Timeout: 45 * time.Second}
+	client := netproxy.NewClient(45 * time.Second)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, item.DownloadURL, nil)
 	if err != nil {
 		return nil, err

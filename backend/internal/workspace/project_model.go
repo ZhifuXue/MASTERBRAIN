@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jetlite-core/internal/sysproc"
 )
 
 type ProjectModule struct {
@@ -1021,6 +1023,7 @@ func (m *Manager) CompileProject(ctx context.Context, moduleRelPath string) *Com
 	}
 
 	cmd := exec.CommandContext(ctx, bin, cmdParts[1:]...)
+	sysproc.HideWindow(cmd)
 	cmd.Dir = cwd
 	env := os.Environ()
 	if jh := strings.TrimSpace(st.JavaHome); jh != "" {

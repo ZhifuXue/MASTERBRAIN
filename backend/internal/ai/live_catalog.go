@@ -13,6 +13,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"jetlite-core/internal/netproxy"
+	"jetlite-core/internal/sysproc"
 )
 
 const (
@@ -304,7 +307,7 @@ func (m *Manager) fetchLiveRegistryCatalog(ctx context.Context, forceRefresh boo
 	mdURL, orURL := m.getRegistryURLs()
 	fCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := netproxy.NewClient(5 * time.Second)
 
 	fetchBytes := func(u string, maxBytes int64) ([]byte, bool) {
 		if strings.TrimSpace(u) == "" {
@@ -450,7 +453,7 @@ func probeGoogleNativeModels(ctx context.Context, apiKey string) []ModelCatalogI
 	if err != nil {
 		return nil
 	}
-	client := &http.Client{Timeout: 6 * time.Second}
+	client := netproxy.NewClient(6 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil
@@ -558,7 +561,9 @@ func probeLocalCLIModels(ctx context.Context, providerID, binPath string) []Mode
 		if base == "agy" || base == "antigravity" {
 			pCtx, cancel := context.WithTimeout(ctx, 1800*time.Millisecond)
 			defer cancel()
-			out, err := exec.CommandContext(pCtx, binPath, "models").CombinedOutput()
+			cmd := exec.CommandContext(pCtx, binPath, "models")
+			sysproc.HideWindow(cmd)
+			out, err := cmd.CombinedOutput()
 			if err == nil && len(out) > 0 {
 				for _, match := range reCLIModelID.FindAllStringSubmatch(string(out), 40) {
 					addID(match[1])
@@ -683,7 +688,7 @@ func (m *Manager) FetchModelsWithOptions(ctx context.Context, cfg ProviderConfig
 	if shouldCallDirect {
 		fCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
 		defer cancel()
-		client := &http.Client{Timeout: 7 * time.Second}
+		client := netproxy.NewClient(7 * time.Second)
 
 		// Google Gemini native /v1beta/models returns ALL brand-new Gemini models with context length!
 		if (cfg.ID == "gemini" || strings.Contains(strings.ToLower(base), "generativelanguage.googleapis.com")) && apiKey != "" {

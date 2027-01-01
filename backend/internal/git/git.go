@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jetlite-core/internal/sysproc"
 )
 
 type Engine struct {
@@ -45,6 +47,7 @@ func (e *Engine) run(ctx context.Context, dir string, stdin string, args ...stri
 		"-c", "i18n.logOutputEncoding=utf-8",
 	}, args...)
 	cmd := exec.CommandContext(ctx, e.gitExe(), fullArgs...)
+	sysproc.HideWindow(cmd)
 	if dir != "" {
 		cmd.Dir = dir
 	}

@@ -115,6 +115,10 @@ function buildAugmentedEnv() {
       path.join(progFiles, 'nodejs'),
       path.join(progFiles, 'Git', 'cmd'),
       path.join(progFiles, 'Git', 'bin'),
+      path.join(localApp, 'Programs', 'Git', 'cmd'),
+      path.join(localApp, 'Programs', 'Git', 'bin'),
+      path.join(localApp, 'Programs', 'Antigravity', 'bin'),
+      path.join(home, '.claude', 'local'),
       path.join(home, '.local', 'bin'),
       path.join(home, '.cargo', 'bin'),
       path.join(home, 'go', 'bin'),
@@ -253,38 +257,90 @@ function pingCoreHealth(port, timeoutMs = 2000) {
   });
 }
 
-async function resolveSystemProxyForCore() {
-  if (process.env.MASTERBRAIN_E2E_SCRIPT || process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy) {
-    return '';
-  }
-  try {
-    const raw = await Promise.race([
-      session.defaultSession.resolveProxy('https://evergreen-8b.vercel.app/masterbrain/manifest.json'),
-      new Promise((resolve) => setTimeout(() => resolve(''), 800)),
-    ]);
-    if (!raw || typeof raw !== 'string') return '';
-    for (const entry of raw.split(';')) {
-      const t = entry.trim();
-      if (/^PROXY\s+/i.test(t)) {
-        const hostPort = t.replace(/^PROXY\s+/i, '').trim();
-        if (hostPort) return `http://${hostPort}`;
-      }
-      if (/^HTTPS\s+/i.test(t)) {
-        const hostPort = t.replace(/^HTTPS\s+/i, '').trim();
-        if (hostPort) return `https://${hostPort}`;
-      }
-      if (/^SOCKS5?\s+/i.test(t)) {
-        const hostPort = t.replace(/^SOCKS5?\s+/i, '').trim();
-        if (hostPort) return `socks5://${hostPort}`;
-      }
+function parseChromiumProxyString(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  for (const entry of raw.split(';')) {
+    const t = entry.trim();
+    if (!t || /^DIRECT$/i.test(t)) continue;
+    if (/^PROXY\s+/i.test(t)) {
+      const hostPort = t.replace(/^PROXY\s+/i, '').trim();
+      if (hostPort) return `http://${hostPort}`;
     }
-  } catch {}
+    if (/^HTTPS\s+/i.test(t)) {
+      const hostPort = t.replace(/^HTTPS\s+/i, '').trim();
+      if (hostPort) return `https://${hostPort}`;
+    }
+    if (/^SOCKS[45]?\s+/i.test(t)) {
+      const hostPort = t.replace(/^SOCKS[45]?\s+/i, '').trim();
+      if (hostPort) return `socks5://${hostPort}`;
+    }
+  }
   return '';
+}
+
+async function resolveLiveSystemProxy(targetUrl = '') {
+  if (process.env.MASTERBRAIN_E2E_SCRIPT) {
+    return { proxyUrl: '', resolved: false };
+  }
+  const probes = [];
+  if (targetUrl && /^https?:\/\//i.test(targetUrl)) probes.push(targetUrl);
+  for (const u of [
+    'https://evergreen-8b.vercel.app/masterbrain/manifest.json',
+    'https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json',
+    'https://drive.usercontent.google.com/',
+  ]) {
+    if (!probes.includes(u)) probes.push(u);
+  }
+  let anyResolved = false;
+  for (const probeUrl of probes) {
+    try {
+      const raw = await Promise.race([
+        session.defaultSession.resolveProxy(probeUrl),
+        new Promise((resolve) => setTimeout(() => resolve(''), 700)),
+      ]);
+      if (typeof raw === 'string' && raw.trim() !== '') {
+        anyResolved = true;
+        const parsed = parseChromiumProxyString(raw);
+        if (parsed) {
+          return { proxyUrl: parsed, resolved: true };
+        }
+      }
+    } catch {}
+  }
+  return { proxyUrl: '', resolved: anyResolved };
+}
+
+let lastProxySyncAt = 0;
+async function syncSystemProxyToCore(force = false) {
+  if (process.env.MASTERBRAIN_E2E_SCRIPT || !corePort || corePort <= 0) return;
+  const now = Date.now();
+  if (!force && now - lastProxySyncAt < 12000) return;
+  lastProxySyncAt = now;
+  const res = await resolveLiveSystemProxy();
+  if (!res.resolved) return;
+  try {
+    const payload = JSON.stringify({ proxyUrl: res.proxyUrl || '', resolved: true });
+    const req = http.request({
+      host: '127.0.0.1',
+      port: corePort,
+      path: '/api/system/proxy',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(payload),
+        'X-JetLite-Token': sessionToken,
+      },
+      timeout: 1500,
+    }, (r) => r.resume());
+    req.on('error', () => {});
+    req.write(payload);
+    req.end();
+  } catch {}
 }
 
 async function startCoreBackend(initialWorkspace, preferredPort = 0) {
   if (initialWorkspace) lastWorkspaceArg = initialWorkspace;
-  const resolvedProxy = await resolveSystemProxyForCore();
+  const resolvedProxyInfo = await resolveLiveSystemProxy();
   return new Promise((resolve, reject) => {
     const binPath = resolveCoreBinary();
     if (process.platform !== 'win32') {
@@ -304,10 +360,10 @@ async function startCoreBackend(initialWorkspace, preferredPort = 0) {
     }
 
     const env = buildAugmentedEnv();
-    if (resolvedProxy && !env.HTTPS_PROXY && !env.https_proxy) {
-      env.HTTPS_PROXY = resolvedProxy;
-      env.HTTP_PROXY = resolvedProxy;
-      env.NO_PROXY = env.NO_PROXY ? `${env.NO_PROXY},127.0.0.1,localhost,::1` : '127.0.0.1,localhost,::1';
+    env.MASTERBRAIN_APP_EXE = process.execPath;
+    if (resolvedProxyInfo.proxyUrl) {
+      // Pass via MASTERBRAIN_SYSTEM_PROXY instead of static HTTPS_PROXY so live VPN ON/OFF toggles work without restart!
+      env.MASTERBRAIN_SYSTEM_PROXY = resolvedProxyInfo.proxyUrl;
     }
 
     const proc = spawn(binPath, args, {
@@ -927,6 +983,7 @@ function createWindow() {
 
   mainWindow.on('focus', () => {
     if (isQuitting || process.env.MASTERBRAIN_E2E_SCRIPT) return;
+    syncSystemProxyToCore(false).catch(() => {});
     // After sitting in background > 20s (or overnight), verify renderer + core are healthy & repaint compositor
     const idleMs = lastBlurAt > 0 ? Date.now() - lastBlurAt : 0;
     if (idleMs > 20000) {
@@ -1295,10 +1352,61 @@ ipcMain.handle('metrics:trim', async () => {
   return computePrivateMemoryMB();
 });
 
-ipcMain.handle('update:quitAndInstall', () => {
+ipcMain.handle('net:resolveProxy', async (_event, targetUrl) => {
+  return resolveLiveSystemProxy(typeof targetUrl === 'string' ? targetUrl : '');
+});
+
+function launchDetachedUpdateScript(scriptPath) {
+  if (!scriptPath || typeof scriptPath !== 'string') return false;
+  try {
+    const configRoot = process.env.MASTERBRAIN_CONFIG_DIR || path.join(app.getPath('home'), '.jetlite');
+    const allowedDir = path.resolve(configRoot, 'updates');
+    const resolved = path.resolve(scriptPath);
+    const normAllowed = process.platform === 'win32' ? allowedDir.toLowerCase() : allowedDir;
+    const normResolved = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    const sep = path.sep;
+    if (!normResolved.startsWith(normAllowed + sep) || !fs.existsSync(resolved)) {
+      return false;
+    }
+    if (process.platform === 'win32') {
+      if (!normResolved.endsWith('.cmd') && !normResolved.endsWith('.bat')) return false;
+      const comspec = process.env.ComSpec || 'cmd.exe';
+      const child = spawn(comspec, ['/D', '/C', resolved], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+      return true;
+    }
+    if (process.platform === 'darwin') {
+      if (!normResolved.endsWith('.sh')) return false;
+      const child = spawn('/bin/bash', [resolved], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      return true;
+    }
+  } catch (err) {
+    console.error('[masterbrain] Failed to spawn detached updater script:', err);
+  }
+  return false;
+}
+
+ipcMain.handle('update:quitAndInstall', (_event, opts) => {
   if (!process.env.MASTERBRAIN_E2E_SCRIPT) {
     isQuitting = true;
-    setTimeout(() => app.quit(), 120);
+    const shouldLaunch = Boolean(opts && opts.launchByHost && opts.scriptPath);
+    if (shouldLaunch) {
+      // CRITICAL (Windows): terminate jetlite-core.exe FIRST (taskkill /T) BEFORE launching
+      // apply-seamless-update.cmd detached, so killing the core tree can NEVER kill the updater!
+      terminateCore();
+      launchDetachedUpdateScript(opts.scriptPath);
+      setTimeout(() => app.exit(0), 120);
+    } else {
+      setTimeout(() => app.quit(), 120);
+    }
   }
   return { ok: true };
 });
@@ -1413,6 +1521,7 @@ if (!gotSingleLock) {
       if (!process.env.MASTERBRAIN_E2E_SCRIPT && powerMonitor) {
         const notifyUpdateCheckAfterWake = () => {
           setTimeout(() => {
+            syncSystemProxyToCore(true).catch(() => {});
             try {
               if (mainWindow && !mainWindow.isDestroyed()) {
                 mainWindow.webContents.send('jetlite:check-updates');

@@ -35,7 +35,7 @@ Section "MASTERBRAIN" SecMain
   Sleep 800
   nsExec::ExecToLog 'taskkill /F /IM jetlite-core.exe /T'
   nsExec::ExecToLog 'taskkill /F /IM MASTERBRAIN.exe /T'
-  Sleep 350
+  Sleep 1000
 
   ; Overwrite ONLY program binaries in $INSTDIR; NEVER touch %USERPROFILE%\.jetlite or %APPDATA%\MASTERBRAIN
   SetOverwrite on

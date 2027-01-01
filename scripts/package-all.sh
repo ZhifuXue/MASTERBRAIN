@@ -50,6 +50,7 @@ npx electron-builder --win zip --x64
 # Inject UltraLite (~18MB native-core + system Edge/Chrome App-Mode launcher) into Windows unpacked folder before NSIS
 cat > "$ROOT/dist/installers/win-unpacked/MASTERBRAIN-UltraLite.cmd" <<'EOF'
 @echo off
+chcp 65001 > nul
 setlocal
 set "DIR=%~dp0"
 start "" /B "%DIR%resources\bin\jetlite-core.exe" --host 127.0.0.1 --port 47921 --static "%DIR%resources\renderer"

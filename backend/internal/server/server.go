@@ -26,6 +26,8 @@ import (
 	"jetlite-core/internal/diagnostics"
 	"jetlite-core/internal/git"
 	"jetlite-core/internal/jetbrains"
+	"jetlite-core/internal/netproxy"
+	"jetlite-core/internal/sysproc"
 	"jetlite-core/internal/toolchain"
 	"jetlite-core/internal/updater"
 	"jetlite-core/internal/workspace"
@@ -311,7 +313,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/ai/checkpoints", s.handleAICheckpoints)
 	mux.HandleFunc("/api/ai/rollback", s.handleAIRollback)
 
-	// Seamless Dual-Check Auto-Updater (1-Hour Poll + Version & BuildTimestamp Comparison)
+	// Seamless Dual-Check Auto-Updater (10-Min Poll + Version & BuildTimestamp Comparison) + Live System Proxy Sync
+	mux.HandleFunc("/api/system/proxy", s.handleSystemProxy)
 	mux.HandleFunc("/api/update/status", s.handleUpdateStatus)
 	mux.HandleFunc("/api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("/api/update/download", s.handleUpdateDownload)
@@ -1039,18 +1042,7 @@ func (s *Server) handleFSReveal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if os.Getenv("MASTERBRAIN_E2E_CLEAN_BOOT") != "1" {
-		switch runtime.GOOS {
-		case "darwin":
-			_ = exec.Command("open", "-R", abs).Start()
-		case "windows":
-			_ = exec.Command("explorer.exe", "/select,", abs).Start()
-		default:
-			target := abs
-			if st, sErr := os.Stat(abs); sErr == nil && !st.IsDir() {
-				target = filepath.Dir(abs)
-			}
-			_ = exec.Command("xdg-open", target).Start()
-		}
+		_ = sysproc.RevealInFileManager(abs)
 	}
 	writeJSON(w, map[string]interface{}{"ok": true, "path": abs})
 }
@@ -3296,6 +3288,7 @@ func (s *Server) handleSystemOpenURL(w http.ResponseWriter, r *http.Request) {
 	default:
 		cmd = exec.Command("xdg-open", raw)
 	}
+	sysproc.HideWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -4143,6 +4136,31 @@ func (s *Server) handleWorkspaceSession(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, saved)
 }
 
+func (s *Server) handleSystemProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, map[string]interface{}{
+			"proxyUrl": netproxy.CurrentRuntimeProxy(),
+			"active":   netproxy.HasActiveProxy(),
+		})
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	var body struct {
+		ProxyURL string `json:"proxyUrl"`
+		Resolved bool   `json:"resolved"`
+	}
+	_ = decodeJSON(r, &body)
+	effective := netproxy.SetRuntimeProxy(body.ProxyURL, body.Resolved || body.ProxyURL != "")
+	writeJSON(w, map[string]interface{}{
+		"ok":       true,
+		"proxyUrl": effective,
+		"active":   netproxy.HasActiveProxy(),
+	})
+}
+
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.Updater.Status())
 }
@@ -4152,8 +4170,13 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 		ManifestURL     string `json:"manifestUrl"`
 		AutoDownload    *bool  `json:"autoDownload"`
 		SkippedBuildKey string `json:"skippedBuildKey"`
+		ProxyURL        string `json:"proxyUrl"`
+		ProxyResolved   bool   `json:"proxyResolved"`
 	}
 	_ = decodeJSON(r, &body)
+	if body.ProxyResolved || strings.TrimSpace(body.ProxyURL) != "" {
+		netproxy.SetRuntimeProxy(body.ProxyURL, body.ProxyResolved)
+	}
 	st, err := s.Updater.CheckNow(body.ManifestURL)
 	if err != nil && st.LatestManifest == nil {
 		// Return 200 with structured checkError so offline IDEs degrade gracefully without console errors
@@ -4172,10 +4195,15 @@ func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		PackageKey string `json:"packageKey"`
-		Sync       bool   `json:"sync"`
+		PackageKey    string `json:"packageKey"`
+		Sync          bool   `json:"sync"`
+		ProxyURL      string `json:"proxyUrl"`
+		ProxyResolved bool   `json:"proxyResolved"`
 	}
 	_ = decodeJSON(r, &body)
+	if body.ProxyResolved || strings.TrimSpace(body.ProxyURL) != "" {
+		netproxy.SetRuntimeProxy(body.ProxyURL, body.ProxyResolved)
+	}
 	st, err := s.Updater.DownloadPackage(body.PackageKey, body.Sync)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -4186,10 +4214,14 @@ func (s *Server) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		DryRun bool `json:"dryRun"`
+		DryRun       bool `json:"dryRun"`
+		LaunchByHost bool `json:"launchByHost"`
 	}
 	_ = decodeJSON(r, &body)
-	res, err := s.Updater.Apply(body.DryRun, s.WS.FlushState)
+	res, err := s.Updater.ApplyWithOptions(updater.ApplyOptions{
+		DryRun:       body.DryRun,
+		LaunchByHost: body.LaunchByHost,
+	}, s.WS.FlushState)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

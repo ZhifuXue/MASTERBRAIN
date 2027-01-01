@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"jetlite-core/internal/sysproc"
 )
 
 type CreateProjectRequest struct {
@@ -519,7 +521,9 @@ func TestSanity(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			venvPath := filepath.Join(projDir, ".venv")
-			if err := exec.CommandContext(ctx, pyBin, "-m", "venv", venvPath).Run(); err == nil {
+			venvCmd := exec.CommandContext(ctx, pyBin, "-m", "venv", venvPath)
+			sysproc.HideWindow(venvCmd)
+			if err := venvCmd.Run(); err == nil {
 				res.VenvCreated = true
 				if runtime.GOOS == "windows" {
 					res.VenvPython = filepath.Join(venvPath, "Scripts", "python.exe")
@@ -534,13 +538,11 @@ func TestSanity(t *testing.T) {
 	if req.InitGit {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := exec.CommandContext(ctx, "git", "init").Dir; true {
-			_ = err
-			cmd := exec.CommandContext(ctx, "git", "init")
-			cmd.Dir = projDir
-			if cmd.Run() == nil {
-				res.GitInited = true
-			}
+		cmd := exec.CommandContext(ctx, "git", "init")
+		sysproc.HideWindow(cmd)
+		cmd.Dir = projDir
+		if cmd.Run() == nil {
+			res.GitInited = true
 		}
 	}
 

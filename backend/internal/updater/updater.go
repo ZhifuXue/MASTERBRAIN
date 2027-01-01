@@ -19,6 +19,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"jetlite-core/internal/netproxy"
+	"jetlite-core/internal/sysproc"
 )
 
 // Compile-time injectable build identity (-ldflags "-X jetlite-core/internal/updater.Version=... -X jetlite-core/internal/updater.BuildTimestampStr=... -X jetlite-core/internal/updater.BuildCommit=...")
@@ -32,6 +35,9 @@ var (
 var DefaultManifestURLs = []string{
 	"https://evergreen-8b.vercel.app/masterbrain/manifest.json",
 	"https://evergreen-8b.vercel.app/masterbrain/live-manifest.json",
+	"https://fastly.jsdelivr.net/gh/ZhifuXue/MASTERBRAIN@main/release-manifest.json",
+	"https://cdn.jsdelivr.net/gh/ZhifuXue/MASTERBRAIN@main/release-manifest.json",
+	"https://gcore.jsdelivr.net/gh/ZhifuXue/MASTERBRAIN@main/release-manifest.json",
 	"https://raw.githubusercontent.com/ZhifuXue/MASTERBRAIN/main/release-manifest.json",
 }
 
@@ -90,10 +96,16 @@ type UpdateStatus struct {
 	PreservedDir         string `json:"preservedDir"`
 }
 
+type ApplyOptions struct {
+	DryRun       bool
+	LaunchByHost bool
+}
+
 type ApplyResult struct {
 	OK           bool   `json:"ok"`
 	DryRun       bool   `json:"dryRun"`
 	Relaunching  bool   `json:"relaunching"`
+	LaunchByHost bool   `json:"launchByHost,omitempty"`
 	Strategy     string `json:"strategy"`
 	Installer    string `json:"installer"`
 	ScriptPath   string `json:"scriptPath,omitempty"`
@@ -114,6 +126,8 @@ type Manager struct {
 	lastSilentFailAt    time.Time
 	httpClient          *http.Client
 	dlClient            *http.Client
+	directHTTPClient    *http.Client
+	directDLClient      *http.Client
 	stopCh              chan struct{}
 	stopOnce            sync.Once
 }
@@ -130,15 +144,18 @@ func NewManager(configDir string) *Manager {
 
 	recKey := RecommendedPackageKey(runtime.GOOS, runtime.GOARCH)
 	transport := buildProxyAwareTransport()
+	directTransport := buildDirectTransport()
 	m := &Manager{
-		configDir:   configDir,
-		updatesDir:  updatesDir,
-		localVer:    ver,
-		localCommit: commit,
-		localTS:     ts,
-		httpClient:  &http.Client{Timeout: 8 * time.Second, Transport: transport},
-		dlClient:    &http.Client{Timeout: 25 * time.Minute, Transport: transport},
-		stopCh:      make(chan struct{}),
+		configDir:        configDir,
+		updatesDir:       updatesDir,
+		localVer:         ver,
+		localCommit:      commit,
+		localTS:          ts,
+		httpClient:       &http.Client{Timeout: 8 * time.Second, Transport: transport},
+		dlClient:         &http.Client{Timeout: 25 * time.Minute, Transport: transport},
+		directHTTPClient: &http.Client{Timeout: 6 * time.Second, Transport: directTransport},
+		directDLClient:   &http.Client{Timeout: 25 * time.Minute, Transport: directTransport},
+		stopCh:           make(chan struct{}),
 		status: UpdateStatus{
 			LocalVersion:        ver,
 			LocalCommit:         commit,
@@ -172,7 +189,7 @@ func (m *Manager) CleanupStaleArtifacts() int {
 			}
 		}
 	}
-	// Also clean stale .app.new bundles or leftover temp installer folders if writable
+	// Also clean stale .app.new bundles or leftover temp installer logs if writable
 	if runtime.GOOS == "darwin" {
 		home, _ := os.UserHomeDir()
 		for _, stale := range []string{
@@ -184,6 +201,13 @@ func (m *Manager) CleanupStaleArtifacts() int {
 				if os.RemoveAll(stale) == nil {
 					removed++
 				}
+			}
+		}
+	} else if runtime.GOOS == "windows" {
+		staleLog := filepath.Join(os.TempDir(), "masterbrain-update.log")
+		if _, err := os.Stat(staleLog); err == nil {
+			if os.Remove(staleLog) == nil {
+				removed++
 			}
 		}
 	}
@@ -398,32 +422,21 @@ func (m *Manager) SetLocalIdentityForTest(ver string, ts int64) {
 	}
 }
 
-func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
-	urls := []string{}
-	if strings.TrimSpace(overrideURL) != "" {
-		urls = append(urls, strings.TrimSpace(overrideURL))
-	} else if envURL := strings.TrimSpace(os.Getenv("MASTERBRAIN_UPDATE_MANIFEST_URL")); envURL != "" {
-		urls = append(urls, envURL)
-	} else {
-		urls = append(urls, DefaultManifestURLs...)
-	}
-
+func (m *Manager) fetchBestManifest(urls []string, client *http.Client, timeout time.Duration, grace time.Duration) (*ReleaseManifest, string, error) {
 	type fetchRes struct {
 		url      string
 		manifest *ReleaseManifest
 		err      error
 	}
 
-	// Fetch all manifest mirrors concurrently so a blocked mirror (e.g. raw.githubusercontent.com in China)
-	// NEVER blocks the check for 12+ seconds once the primary Vercel portal mirror already succeeded!
-	ctx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	ch := make(chan fetchRes, len(urls))
 	for _, u := range urls {
 		target := u
 		go func() {
-			mf, err := m.fetchManifest(ctx, target)
+			mf, err := m.fetchManifestWithClient(ctx, client, target)
 			ch <- fetchRes{url: target, manifest: mf, err: err}
 		}()
 	}
@@ -446,9 +459,9 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 			if best == nil {
 				best = res.manifest
 				bestSource = res.url
-				// Once the first mirror succeeds, give remaining mirrors at most 1.5s to return a newer build
+				// Once the first mirror succeeds, give remaining mirrors a short grace window to return a newer build
 				if received < len(urls) && graceTimer == nil {
-					graceTimer = time.NewTimer(1500 * time.Millisecond)
+					graceTimer = time.NewTimer(grace)
 					graceCh = graceTimer.C
 				}
 			} else if isNewer, _ := CompareBuilds(best.Version, best.BuildTimestamp, res.manifest.Version, res.manifest.BuildTimestamp); isNewer {
@@ -464,6 +477,31 @@ func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
 	}
 	if graceTimer != nil {
 		graceTimer.Stop()
+	}
+	return best, bestSource, lastErr
+}
+
+func (m *Manager) CheckNow(overrideURL string) (UpdateStatus, error) {
+	urls := []string{}
+	if strings.TrimSpace(overrideURL) != "" {
+		urls = append(urls, strings.TrimSpace(overrideURL))
+	} else if envURL := strings.TrimSpace(os.Getenv("MASTERBRAIN_UPDATE_MANIFEST_URL")); envURL != "" {
+		urls = append(urls, envURL)
+	} else {
+		urls = append(urls, DefaultManifestURLs...)
+	}
+
+	// Fetch all manifest mirrors concurrently (Vercel + China-friendly jsDelivr CDNs + GitHub Raw)
+	// so blocked mirrors NEVER stall the check!
+	best, bestSource, lastErr := m.fetchBestManifest(urls, m.httpClient, 9*time.Second, 2000*time.Millisecond)
+	// If every mirror failed while a proxy was active (e.g. crashed/closed Clash still enabled in Windows Internet Settings),
+	// retry once directly so direct CDN/portal mirrors still succeed seamlessly.
+	if best == nil && m.directHTTPClient != nil && netproxy.HasActiveProxy() {
+		if dBest, dSrc, _ := m.fetchBestManifest(urls, m.directHTTPClient, 6*time.Second, 1500*time.Millisecond); dBest != nil {
+			best = dBest
+			bestSource = dSrc
+			lastErr = nil
+		}
 	}
 
 	nowISO := time.Now().UTC().Format(time.RFC3339)
@@ -564,6 +602,13 @@ func (m *Manager) EnsureSilentDownload(skippedBuildKey string) UpdateStatus {
 }
 
 func (m *Manager) fetchManifest(ctx context.Context, rawURL string) (*ReleaseManifest, error) {
+	return m.fetchManifestWithClient(ctx, m.httpClient, rawURL)
+}
+
+func (m *Manager) fetchManifestWithClient(ctx context.Context, client *http.Client, rawURL string) (*ReleaseManifest, error) {
+	if client == nil {
+		client = m.httpClient
+	}
 	reqURL := rawURL
 	if strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://") {
 		if !strings.Contains(rawURL, "t=") {
@@ -581,7 +626,7 @@ func (m *Manager) fetchManifest(ctx context.Context, rawURL string) (*ReleaseMan
 	req.Header.Set("Cache-Control", "no-cache")
 	req.Header.Set("User-Agent", "MASTERBRAIN-Updater/2.1")
 
-	resp, err := m.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -606,8 +651,62 @@ func (m *Manager) fetchManifest(ctx context.Context, rawURL string) (*ReleaseMan
 	return &manifest, nil
 }
 
-var uuidAttrRe = regexp.MustCompile(`name="uuid"\s+value="([^"]+)"`)
-var idAttrRe = regexp.MustCompile(`name="id"\s+value="([^"]+)"`)
+var (
+	uuidAttrRe    = regexp.MustCompile(`name=["']uuid["']\s+value=["']([^"']+)["']`)
+	idAttrRe      = regexp.MustCompile(`name=["']id["']\s+value=["']([^"']+)["']`)
+	formActionRe  = regexp.MustCompile(`(?i)action=["']([^"']+)["']`)
+	hiddenInputRe = regexp.MustCompile(`(?i)<input[^>]+type=["']hidden["'][^>]*>`)
+	attrNameRe    = regexp.MustCompile(`(?i)name=["']([^"']+)["']`)
+	attrValueRe   = regexp.MustCompile(`(?i)value=["']([^"']*)["']`)
+)
+
+func parseDriveConfirmURL(htmlStr, fallbackFileID string) string {
+	params := url.Values{}
+	for _, tag := range hiddenInputRe.FindAllString(htmlStr, -1) {
+		nm := attrNameRe.FindStringSubmatch(tag)
+		if len(nm) < 2 || nm[1] == "" {
+			continue
+		}
+		val := ""
+		if vm := attrValueRe.FindStringSubmatch(tag); len(vm) >= 2 {
+			val = vm[1]
+		}
+		params.Set(nm[1], val)
+	}
+	if params.Get("uuid") == "" {
+		if m := uuidAttrRe.FindStringSubmatch(htmlStr); len(m) > 1 {
+			params.Set("uuid", m[1])
+		}
+	}
+	fileID := strings.TrimSpace(fallbackFileID)
+	if fileID == "" {
+		fileID = params.Get("id")
+	}
+	if fileID == "" {
+		if m := idAttrRe.FindStringSubmatch(htmlStr); len(m) > 1 {
+			fileID = m[1]
+		}
+	}
+	if fileID == "" || (params.Get("uuid") == "" && params.Get("confirm") == "") {
+		return ""
+	}
+	params.Set("id", fileID)
+	if params.Get("export") == "" {
+		params.Set("export", "download")
+	}
+	if params.Get("confirm") == "" {
+		params.Set("confirm", "t")
+	}
+	baseAction := "https://drive.usercontent.google.com/download"
+	if am := formActionRe.FindStringSubmatch(htmlStr); len(am) > 1 && strings.HasPrefix(am[1], "http") {
+		baseAction = strings.ReplaceAll(am[1], "&amp;", "&")
+	}
+	sep := "?"
+	if strings.Contains(baseAction, "?") {
+		sep = "&"
+	}
+	return baseAction + sep + params.Encode()
+}
 
 // DownloadPackage downloads the requested installer into ~/.jetlite/updates/<filename>
 // without touching any user config or workspace files, verifying SHA-256 integrity.
@@ -726,21 +825,53 @@ func (m *Manager) performBinaryDownload(asset PackageAsset, destPath string) err
 		return errors.New("package has no download URL")
 	}
 
-	var lastErr error
-	for _, dlURL := range candidates {
-		_ = os.Remove(partPath)
-		if err := m.downloadSingleMirror(dlURL, asset, partPath); err == nil {
-			_ = os.Remove(destPath)
-			return os.Rename(partPath, destPath)
-		} else {
-			lastErr = err
+	tryWithClient := func(client *http.Client) error {
+		var lastErr error
+		for _, dlURL := range candidates {
+			for attempt := 0; attempt < 2; attempt++ {
+				_ = os.Remove(partPath)
+				if err := m.downloadSingleMirror(client, dlURL, asset, partPath); err == nil {
+					_ = os.Remove(destPath)
+					return os.Rename(partPath, destPath)
+				} else {
+					lastErr = err
+				}
+				if attempt == 0 {
+					time.Sleep(600 * time.Millisecond)
+				}
+			}
+		}
+		return lastErr
+	}
+
+	err := tryWithClient(m.dlClient)
+	if err != nil && m.directDLClient != nil && netproxy.HasActiveProxy() {
+		if dErr := tryWithClient(m.directDLClient); dErr == nil {
+			return nil
 		}
 	}
-	return lastErr
+	return err
 }
 
-func (m *Manager) downloadSingleMirror(targetURL string, asset PackageAsset, partPath string) error {
-	resp, err := m.openDownloadStream(targetURL)
+func extractCookieHeader(resp *http.Response) string {
+	if resp == nil {
+		return ""
+	}
+	cookies := resp.Cookies()
+	if len(cookies) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(cookies))
+	for _, c := range cookies {
+		if c.Name != "" {
+			parts = append(parts, c.Name+"="+c.Value)
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (m *Manager) downloadSingleMirror(client *http.Client, targetURL string, asset PackageAsset, partPath string) error {
+	resp, err := m.openDownloadStream(client, targetURL, "")
 	if err != nil {
 		return err
 	}
@@ -749,25 +880,18 @@ func (m *Manager) downloadSingleMirror(targetURL string, asset PackageAsset, par
 	// Automatically follow Google Drive >100MB virus-scan HTML confirmation form if returned
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
 		htmlBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		cookieHdr := extractCookieHeader(resp)
 		_ = resp.Body.Close()
-		htmlStr := string(htmlBytes)
-		uuidM := uuidAttrRe.FindStringSubmatch(htmlStr)
-		idM := idAttrRe.FindStringSubmatch(htmlStr)
-		fileID := asset.FileID
-		if fileID == "" && len(idM) > 1 {
-			fileID = idM[1]
-		}
-		if fileID != "" && len(uuidM) > 1 {
-			confirmedURL := fmt.Sprintf(
-				"https://drive.usercontent.google.com/download?id=%s&export=download&confirm=t&uuid=%s",
-				url.QueryEscape(fileID),
-				url.QueryEscape(uuidM[1]),
-			)
-			resp, err = m.openDownloadStream(confirmedURL)
+		confirmedURL := parseDriveConfirmURL(string(htmlBytes), asset.FileID)
+		if confirmedURL != "" {
+			resp, err = m.openDownloadStream(client, confirmedURL, cookieHdr)
 			if err != nil {
 				return err
 			}
 			defer resp.Body.Close()
+			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+				return errors.New("download endpoint returned HTML after confirmation instead of binary installer")
+			}
 		} else {
 			return errors.New("download endpoint returned HTML instead of binary installer")
 		}
@@ -842,13 +966,19 @@ func (m *Manager) downloadSingleMirror(targetURL string, asset PackageAsset, par
 	return nil
 }
 
-func (m *Manager) openDownloadStream(targetURL string) (*http.Response, error) {
+func (m *Manager) openDownloadStream(client *http.Client, targetURL string, cookieHeader string) (*http.Response, error) {
+	if client == nil {
+		client = m.dlClient
+	}
 	req, err := http.NewRequest(http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "MASTERBRAIN-Updater/2.1")
-	resp, err := m.dlClient.Do(req)
+	if cookieHeader != "" {
+		req.Header.Set("Cookie", cookieHeader)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -859,9 +989,141 @@ func (m *Manager) openDownloadStream(targetURL string) (*http.Response, error) {
 	return resp, nil
 }
 
+func escapeBatchVar(v string) string {
+	v = strings.ReplaceAll(v, "\r", "")
+	v = strings.ReplaceAll(v, "\n", "")
+	v = strings.ReplaceAll(v, `"`, "")
+	v = strings.ReplaceAll(v, "%", "%%")
+	return strings.TrimRight(v, `\`)
+}
+
+func isSafeWindowsNSISDir(dir string) bool {
+	d := strings.TrimSpace(dir)
+	if len(d) < 3 {
+		return false
+	}
+	// Require drive letter path like C:\... (avoid UNC or shell metacharacters since NSIS /D= must be unquoted!)
+	if !((d[0] >= 'A' && d[0] <= 'Z') || (d[0] >= 'a' && d[0] <= 'z')) || d[1] != ':' || (d[2] != '\\' && d[2] != '/') {
+		return false
+	}
+	return !strings.ContainsAny(d, "\"%&|<>^\r\n")
+}
+
+func detectWindowsInstallDir() string {
+	if appExe := strings.TrimSpace(os.Getenv("MASTERBRAIN_APP_EXE")); appExe != "" {
+		if strings.EqualFold(filepath.Base(appExe), "MASTERBRAIN.exe") {
+			dir := filepath.Clean(filepath.Dir(appExe))
+			if st, err := os.Stat(filepath.Join(dir, "MASTERBRAIN.exe")); err == nil && !st.IsDir() {
+				return dir
+			}
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		for i := 0; i < 4; i++ {
+			if st, err := os.Stat(filepath.Join(dir, "MASTERBRAIN.exe")); err == nil && !st.IsDir() {
+				return filepath.Clean(dir)
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	return ""
+}
+
+// buildWindowsUpdateScript generates a UTF-8 (chcp 65001) detached Windows updater batch script
+// that cleanly waits for MASTERBRAIN.exe & jetlite-core.exe to release file locks, runs either
+// NSIS Setup (/S /D=<installDir>) or Portable ZIP in-place replacement, guarantees relaunch,
+// purges all downloaded installer garbage, and self-deletes.
+func buildWindowsUpdateScript(dlPath, updatesDir, installDir string) string {
+	safeDL := escapeBatchVar(dlPath)
+	safeUpdates := escapeBatchVar(updatesDir)
+	safeInstall := escapeBatchVar(installDir)
+	isZip := strings.HasSuffix(strings.ToLower(strings.TrimSpace(dlPath)), ".zip")
+
+	var b strings.Builder
+	b.WriteString("@echo off\r\n")
+	b.WriteString("chcp 65001 > nul\r\n")
+	b.WriteString("setlocal EnableExtensions\r\n\r\n")
+	b.WriteString(fmt.Sprintf("set \"MB_DL=%s\"\r\n", safeDL))
+	b.WriteString(fmt.Sprintf("set \"MB_UPDATES=%s\"\r\n", safeUpdates))
+	if safeInstall != "" {
+		b.WriteString(fmt.Sprintf("set \"MB_INSTALL=%s\"\r\n", safeInstall))
+	} else {
+		b.WriteString("set \"MB_INSTALL=%LOCALAPPDATA%\\Programs\\MASTERBRAIN\"\r\n")
+	}
+	b.WriteString("set \"MB_LOG=%TEMP%\\masterbrain-update.log\"\r\n")
+	b.WriteString("echo === MASTERBRAIN Windows Seamless Update === > \"%MB_LOG%\" 2>&1\r\n\r\n")
+
+	// 1. Wait cleanly for MASTERBRAIN.exe & jetlite-core.exe handles to close (up to 10s)
+	b.WriteString("set /a MB_WAIT=0\r\n")
+	b.WriteString(":wait_loop\r\n")
+	b.WriteString("set \"MB_RUNNING=\"\r\n")
+	b.WriteString("tasklist /FI \"IMAGENAME eq MASTERBRAIN.exe\" /NH 2>nul | find /I \"MASTERBRAIN.exe\" >nul && set \"MB_RUNNING=1\"\r\n")
+	b.WriteString("tasklist /FI \"IMAGENAME eq jetlite-core.exe\" /NH 2>nul | find /I \"jetlite-core.exe\" >nul && set \"MB_RUNNING=1\"\r\n")
+	b.WriteString("if not defined MB_RUNNING goto wait_done\r\n")
+	b.WriteString("set /a MB_WAIT+=1\r\n")
+	b.WriteString("if %MB_WAIT% GEQ 5 (\r\n")
+	b.WriteString("  taskkill /F /IM jetlite-core.exe /T >nul 2>&1\r\n")
+	b.WriteString("  taskkill /F /IM MASTERBRAIN.exe /T >nul 2>&1\r\n")
+	b.WriteString(")\r\n")
+	b.WriteString("if %MB_WAIT% GEQ 10 goto wait_done\r\n")
+	b.WriteString("ping 127.0.0.1 -n 2 > nul\r\n")
+	b.WriteString("goto wait_loop\r\n")
+	b.WriteString(":wait_done\r\n")
+	b.WriteString("ping 127.0.0.1 -n 2 > nul\r\n\r\n")
+
+	// 2. Apply installer (NSIS Setup .exe OR Portable .zip)
+	if isZip {
+		b.WriteString("set \"MB_STAGE=%MB_UPDATES%\\win-stage\"\r\n")
+		b.WriteString("if exist \"%MB_STAGE%\" rmdir /s /q \"%MB_STAGE%\" >nul 2>&1\r\n")
+		b.WriteString("mkdir \"%MB_STAGE%\" >nul 2>&1\r\n")
+		b.WriteString("powershell -NoProfile -ExecutionPolicy Bypass -Command \"Expand-Archive -LiteralPath $env:MB_DL -DestinationPath $env:MB_STAGE -Force\" >> \"%MB_LOG%\" 2>&1\r\n")
+		b.WriteString("if exist \"%MB_STAGE%\\MASTERBRAIN.exe\" (\r\n")
+		b.WriteString("  xcopy \"%MB_STAGE%\\*\" \"%MB_INSTALL%\\\" /E /I /H /Y >> \"%MB_LOG%\" 2>&1\r\n")
+		b.WriteString(") else if exist \"%MB_STAGE%\\win-unpacked\\MASTERBRAIN.exe\" (\r\n")
+		b.WriteString("  xcopy \"%MB_STAGE%\\win-unpacked\\*\" \"%MB_INSTALL%\\\" /E /I /H /Y >> \"%MB_LOG%\" 2>&1\r\n")
+		b.WriteString(")\r\n")
+		b.WriteString("if exist \"%MB_STAGE%\" rmdir /s /q \"%MB_STAGE%\" >nul 2>&1\r\n")
+		b.WriteString("if exist \"%MB_INSTALL%\\MASTERBRAIN.exe\" start \"\" \"%MB_INSTALL%\\MASTERBRAIN.exe\"\r\n\r\n")
+	} else {
+		// NSIS requires /D=<dir> UNQUOTED and as the VERY LAST parameter even when the directory contains spaces
+		if isSafeWindowsNSISDir(installDir) {
+			nsisDir := strings.ReplaceAll(strings.TrimRight(strings.TrimSpace(installDir), `\/`), "/", `\`)
+			b.WriteString(fmt.Sprintf("start /wait \"\" \"%%MB_DL%%\" /S /D=%s\r\n", nsisDir))
+		} else {
+			b.WriteString("start /wait \"\" \"%MB_DL%\" /S\r\n")
+		}
+		// Give NSIS .onInstSuccess 2s to relaunch; if not running yet, explicitly start MASTERBRAIN.exe
+		b.WriteString("ping 127.0.0.1 -n 3 > nul\r\n")
+		b.WriteString("tasklist /FI \"IMAGENAME eq MASTERBRAIN.exe\" /NH 2>nul | find /I \"MASTERBRAIN.exe\" >nul || (\r\n")
+		b.WriteString("  if exist \"%MB_INSTALL%\\MASTERBRAIN.exe\" (\r\n")
+		b.WriteString("    start \"\" \"%MB_INSTALL%\\MASTERBRAIN.exe\"\r\n")
+		b.WriteString("  ) else if exist \"%LOCALAPPDATA%\\Programs\\MASTERBRAIN\\MASTERBRAIN.exe\" (\r\n")
+		b.WriteString("    start \"\" \"%LOCALAPPDATA%\\Programs\\MASTERBRAIN\\MASTERBRAIN.exe\"\r\n")
+		b.WriteString("  )\r\n")
+		b.WriteString(")\r\n\r\n")
+	}
+
+	// 3. Zero-garbage cleanup of downloaded installers, partial artifacts, log, and self script
+	b.WriteString("del /f /q \"%MB_DL%\" > nul 2>&1\r\n")
+	b.WriteString("del /f /q \"%MB_UPDATES%\\*.part\" \"%MB_UPDATES%\\*.zip\" \"%MB_UPDATES%\\*.exe\" > nul 2>&1\r\n")
+	b.WriteString("if exist \"%MB_UPDATES%\\win-stage\" rmdir /s /q \"%MB_UPDATES%\\win-stage\" > nul 2>&1\r\n")
+	b.WriteString("del /f /q \"%MB_LOG%\" > nul 2>&1\r\n")
+	b.WriteString("(goto) 2>nul & del /f /q \"%~f0\"\r\n")
+	return b.String()
+}
+
 // Apply triggers non-destructive OS-native replacement of MASTERBRAIN binaries while leaving
 // ~/.jetlite (configs, AI keys, DB connections, plugins, open projects & tabs) 100% untouched.
 func (m *Manager) Apply(dryRun bool, flushSessionFn func()) (*ApplyResult, error) {
+	return m.ApplyWithOptions(ApplyOptions{DryRun: dryRun}, flushSessionFn)
+}
+
+func (m *Manager) ApplyWithOptions(opts ApplyOptions, flushSessionFn func()) (*ApplyResult, error) {
 	if flushSessionFn != nil {
 		flushSessionFn()
 	}
@@ -877,37 +1139,49 @@ func (m *Manager) Apply(dryRun bool, flushSessionFn func()) (*ApplyResult, error
 		return nil, fmt.Errorf("downloaded installer missing on disk: %s", dlPath)
 	}
 
+	dryRun := opts.DryRun
+	launchByHost := opts.LaunchByHost
+
 	switch runtime.GOOS {
 	case "windows":
 		scriptPath := filepath.Join(m.updatesDir, "apply-seamless-update.cmd")
-		script := fmt.Sprintf(
-			"@echo off\r\nping 127.0.0.1 -n 3 > nul\r\nstart /wait \"\" \"%s\" /S\r\ndel /f /q \"%s\" > nul 2>&1\r\ndel /f /q \"%s\\*.part\" \"%s\\*.zip\" \"%s\\*.exe\" > nul 2>&1\r\n(goto) 2>nul & del /f /q \"%%~f0\"\r\n",
-			dlPath, dlPath, m.updatesDir, m.updatesDir, m.updatesDir,
-		)
+		installDir := detectWindowsInstallDir()
+		script := buildWindowsUpdateScript(dlPath, m.updatesDir, installDir)
 		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 			return nil, err
 		}
-		if !dryRun {
-			cmd := exec.Command("cmd.exe", "/C", "start", "", "/B", scriptPath)
+		if !dryRun && !launchByHost {
+			// Launch in a truly detached hidden process group so parent exit never kills the updater script
+			cmd := exec.Command("cmd.exe", "/D", "/C", scriptPath)
+			sysproc.ConfigureDetached(cmd)
 			if err := cmd.Start(); err != nil {
 				return nil, err
 			}
+		}
+		strategy := "windows-nsis-silent-preserve-userdata"
+		if strings.HasSuffix(strings.ToLower(dlPath), ".zip") {
+			strategy = "windows-portable-zip-preserve-userdata"
 		}
 		return &ApplyResult{
 			OK:           true,
 			DryRun:       dryRun,
 			Relaunching:  !dryRun,
-			Strategy:     "windows-nsis-silent-preserve-userdata",
+			LaunchByHost: launchByHost,
+			Strategy:     strategy,
 			Installer:    dlPath,
 			ScriptPath:   scriptPath,
 			PreservedDir: m.configDir,
-			Message:      "Windows 静默无感升级已就绪：自动覆盖程序、删除旧安装包与临时脚本并重启，100% 保留配置与已打开项目状态。",
+			Message:      "Windows 静默无感升级已就绪：自动等待进程退出、覆盖当前安装目录、删除旧安装包与临时脚本并重启，100% 保留配置与已打开项目状态。",
 		}, nil
 
 	case "darwin":
 		scriptPath := filepath.Join(m.updatesDir, "apply-seamless-update.sh")
 		appDst := "/Applications/MASTERBRAIN.app"
-		if exe, err := os.Executable(); err == nil {
+		if appExe := strings.TrimSpace(os.Getenv("MASTERBRAIN_APP_EXE")); appExe != "" {
+			if idx := strings.Index(appExe, ".app/"); idx > 0 {
+				appDst = appExe[:idx+4]
+			}
+		} else if exe, err := os.Executable(); err == nil {
 			if idx := strings.Index(exe, ".app/"); idx > 0 {
 				appDst = exe[:idx+4]
 			}
@@ -979,7 +1253,7 @@ rm -f "$LOG" "$0" 2>/dev/null || true
 		if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
 			return nil, err
 		}
-		if !dryRun {
+		if !dryRun && !launchByHost {
 			// Launch detached via nohup so quitting MASTERBRAIN / jetlite-core NEVER terminates the updater script!
 			cmd := exec.Command("/bin/bash", "-c", fmt.Sprintf("nohup /bin/bash %q >/tmp/masterbrain-update.log 2>&1 </dev/null &", scriptPath))
 			if err := cmd.Start(); err != nil {
@@ -990,6 +1264,7 @@ rm -f "$LOG" "$0" 2>/dev/null || true
 			OK:           true,
 			DryRun:       dryRun,
 			Relaunching:  !dryRun,
+			LaunchByHost: launchByHost,
 			Strategy:     "macos-atomic-bundle-swap-preserve-userdata",
 			Installer:    dlPath,
 			ScriptPath:   scriptPath,

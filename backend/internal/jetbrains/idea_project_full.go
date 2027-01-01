@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"jetlite-core/internal/netproxy"
 )
 
 // FullIdeaProjectConfig captures the complete native configuration of a JetBrains
@@ -980,7 +982,7 @@ func ExecuteHTTPRequestWithOpts(raw string, opts HTTPExecOptions) (*HTTPRequestR
 		req.Header.Set(k, v)
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := netproxy.NewClient(30 * time.Second)
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
